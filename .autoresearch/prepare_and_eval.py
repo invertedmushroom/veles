@@ -18,7 +18,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
-import subprocess
+import re
 import sys
 import time
 from pathlib import Path
@@ -28,6 +28,12 @@ TRACES_DIR = ROOT / ".autoresearch" / "traces"
 PARETO_FILE = ROOT / ".autoresearch" / "pareto_frontier.json"
 TASKS_FILE = ROOT / ".autoresearch" / "tasks.json"
 
+_process_spec = importlib.util.spec_from_file_location("evaluator_task_process", ROOT / ".autoresearch/task_process.py")
+task_process = None
+if Path(_process_spec.origin).is_file():
+    task_process = importlib.util.module_from_spec(_process_spec)
+    _process_spec.loader.exec_module(task_process)
+
 _routing_spec = importlib.util.spec_from_file_location("evaluator_routing", ROOT / ".harness/gates/routing.py")
 routing = None
 if Path(_routing_spec.origin).is_file():
@@ -35,6 +41,7 @@ if Path(_routing_spec.origin).is_file():
     _routing_spec.loader.exec_module(routing)
 
 REQUIRED_FILES = [
+    ROOT / ".autoresearch" / "task_process.py",
     ROOT / "CONSTITUTION.md",
     ROOT / ".harness" / "router" / "sot-paradigm-router.md",
     ROOT / ".harness" / "specialists" / "system-architect-atam.md",
@@ -165,49 +172,48 @@ def validate_static_architecture() -> list[str]:
     return errors
 
 
-def run_behavioral_tasks(run_dir: Path, timeout_sec: int = 120) -> dict[str, float]:
-    """Execute verifiable tasks from `.autoresearch/tasks.json` and log raw traces."""
-    task_scores: dict[str, float] = {}
-    if not TASKS_FILE.exists():
-        return task_scores
+def _task_command(task: dict, run_dir: Path):
+    argv, legacy = task.get("test_argv"), task.get("test_command")
+    if (argv is None) == (legacy is None):
+        raise ValueError("Each task needs exactly one of test_argv or test_command")
+    if legacy is not None:
+        if not isinstance(legacy, str) or not legacy.strip():
+            raise ValueError("test_command must be a non-empty string")
+        return legacy
+    task_process.validate_argv(argv)
+    for key, value in {"{python}": sys.executable, "{repo_root}": str(ROOT), "{trace_dir}": str(run_dir)}.items():
+        argv = [arg.replace(key, value) for arg in argv]
+    return argv
 
-    try:
-        tasks = json.loads(TASKS_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return task_scores
 
+def _load_tasks(run_dir: Path, timeout_sec: int) -> list[dict]:
+    if not TASKS_FILE.is_file():
+        return []
+    tasks = json.loads(TASKS_FILE.read_text(encoding="utf-8"))
+    if not isinstance(tasks, list):
+        raise ValueError("tasks.json must be a list")
+    seen = set()
     for task in tasks:
-        task_id = task.get("task_id", "unknown")
-        cmd = task.get("test_command")
-        if not cmd:
-            continue
+        task_id = task.get("task_id") if isinstance(task, dict) else None
+        if not isinstance(task_id, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", task_id) is None or task_id in seen:
+            raise ValueError("task_id must be unique and contain only letters, digits, underscores, or hyphens")
+        seen.add(task_id)
+        _task_command(task, run_dir)
+        task_process.positive_timeout(task.get("timeout_sec", timeout_sec))
+    return tasks
 
-        t0 = time.time()
-        proc = subprocess.run(
-            cmd,
-            shell=True,
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_sec,
-            check=False,
-        )
-        elapsed = round(time.time() - t0, 3)
-        passed = 1.0 if proc.returncode == 0 else 0.0
-        task_scores[task_id] = passed
 
-        # Meta-Harness raw trace retention (uncompressed stdout/stderr + metadata)
-        trace_log = (
-            f"=== TASK: {task_id} ===\n"
-            f"COMMAND: {cmd}\n"
-            f"EXIT_CODE: {proc.returncode} | ELAPSED_SEC: {elapsed}\n"
-            f"--- STDOUT ---\n{proc.stdout}\n"
-            f"--- STDERR ---\n{proc.stderr}\n"
-        )
-        (run_dir / f"trace_{task_id}.log").write_text(trace_log, encoding="utf-8")
-
+def run_behavioral_tasks(run_dir: Path, timeout_sec: int = 120) -> dict[str, float]:
+    """Run configured tasks; failures retain logs and score zero without aborting."""
+    task_scores = {}
+    for task in _load_tasks(run_dir, timeout_sec):
+        task_id = task["task_id"]
+        command = _task_command(task, run_dir)
+        log_dir = run_dir / task_id
+        result = task_process.run_process(command, ROOT, task.get("timeout_sec", timeout_sec), log_dir)
+        task_scores[task_id] = 1.0 if task_process.passed(result) else 0.0
+        result["log_dir"] = str(log_dir)
+        (run_dir / f"trace_{task_id}.log").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return task_scores
 
 
@@ -265,33 +271,24 @@ def update_gepa_pareto_frontier(new_entry: dict) -> list[dict]:
     return non_dominated
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Locked Evaluator & GEPA Pareto Tracker")
-    parser.add_argument("--candidate", default="baseline", help="Candidate identifier")
-    parser.add_argument("--check-only", action="store_true", help="Run static validation without writing traces or Pareto data")
-    args = parser.parse_args()
-
-    errors = validate_static_architecture()
-    if args.check_only:
-        if errors:
-            for err in errors:
-                print(f"[FAIL] {err}", file=sys.stderr)
-            return 1
-        print(f"[PASS] Static architecture verified (hash={compute_harness_hash()})")
-        return 0
-
+def evaluate_candidate(candidate: str, errors: list[str]) -> int:
     TRACES_DIR.mkdir(parents=True, exist_ok=True)
-    run_dir = TRACES_DIR / f"{int(time.time())}_{args.candidate}"
+    run_dir = TRACES_DIR / f"{time.time_ns()}_{candidate}"
     run_dir.mkdir(parents=True, exist_ok=True)
 
     static_score = 1.0 if not errors else 0.0
-    task_scores = run_behavioral_tasks(run_dir) if static_score == 1.0 else {}
+    task_scores = {}
+    if static_score == 1.0:
+        try:
+            task_scores = run_behavioral_tasks(run_dir)
+        except (OSError, ValueError) as exc:
+            errors.append(f"BEHAVIORAL_TASK_CONFIG: {exc}")
 
     task_vector = {"__static_architecture__": static_score, **task_scores}
     avg_score = round(sum(task_vector.values()) / len(task_vector), 4)
 
     trace_payload = {
-        "candidate_id": args.candidate,
+        "candidate_id": candidate,
         "harness_hash": compute_harness_hash(),
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "average_score": avg_score,
@@ -307,11 +304,29 @@ def main() -> int:
         return 1
 
     frontier = update_gepa_pareto_frontier(trace_payload)
+    passed = all(score == 1.0 for score in task_scores.values())
     print(
-        f"[PASS] Candidate '{args.candidate}' (hash={trace_payload['harness_hash']}) "
+        f"[{'PASS' if passed else 'FAIL'}] Candidate '{candidate}' (hash={trace_payload['harness_hash']}) "
         f"| avg_score={avg_score} | pareto_frontier_size={len(frontier)} "
         f"| traces -> {run_dir.relative_to(ROOT)}"
     )
+    return 0 if passed else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Locked Evaluator & GEPA Pareto Tracker")
+    parser.add_argument("--candidate", default="baseline", help="Candidate identifier")
+    parser.add_argument("--check-only", action="store_true", help="Run static validation without writing traces or Pareto data")
+    args = parser.parse_args()
+
+    errors = validate_static_architecture()
+    if not args.check_only:
+        return evaluate_candidate(args.candidate, errors)
+    if errors:
+        for err in errors:
+            print(f"[FAIL] {err}", file=sys.stderr)
+        return 1
+    print(f"[PASS] Static architecture verified (hash={compute_harness_hash()})")
     return 0
 
 

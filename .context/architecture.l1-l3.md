@@ -32,6 +32,10 @@ rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/ke
 | DEV-HARNESS | `.harness/`, context server, evaluator | Versioned instructions/configuration | [Tooling](subsystems/tooling.md), [gates](subsystems/decision-gates.md) |
 
 Domain reference pages describe conditional guidance, not implemented features.
+Optional skill evaluations connect task argv to isolated fixture workspaces,
+snapshotted guidance, headless runners, and external grading. The evaluator
+records per-task scores; `.autoresearch/task_process.py` bounds subprocesses and
+retains raw output. This harness flow is separate from application verification.
 
 ## L3: Target integration flows and invariants
 

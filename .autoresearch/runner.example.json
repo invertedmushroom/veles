@@ -1,0 +1,7 @@
+{
+  "argv": [
+    "codex", "exec", "--sandbox", "workspace-write",
+    "--skip-git-repo-check", "--ephemeral", "--json", "-"
+  ],
+  "timeout_sec": 600
+}

@@ -66,6 +66,10 @@ Keep `CONSTITUTION.md`, `AGENTS.md`, and `CLAUDE.md` byte-identical. The browser
 the skill and runs explicitly in temporary workspaces. Its intentionally incomplete
 fixtures are not Veles application tests.
 
+Optional headless runs and per-case Pareto recording are described in that guide.
+Copy the example task/runner configs only when enabling model runs; static checks
+do not launch agents.
+
 Install RTK, uv, and ast-grep on PATH. Open the agent client at the Veles repository
 root so `.mcp.json` and `.codex/config.toml` launch the local servers correctly.
 The context server declares its MCP dependency inline for uv. Verify hook discovery

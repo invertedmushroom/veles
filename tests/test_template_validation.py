@@ -258,6 +258,67 @@ class StaticValidationTests(unittest.TestCase):
         frontier = json.loads((self.root / ".autoresearch/pareto_frontier.json").read_text(encoding="utf-8"))
         self.assertEqual(frontier[0]["candidate_id"], "regression-test")
 
+    def test_task_failures_record_vectors_and_return_failure(self):
+        tasks = [
+            {"task_id": "pass", "test_argv": ["{python}", "-c", "print('ok')"]},
+            {"task_id": "fail", "test_argv": ["{python}", "-c", "raise SystemExit(3)"]},
+        ]
+        (self.root / ".autoresearch/tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
+        result = self.run_evaluator("--candidate", "mixed")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("[FAIL]", result.stdout)
+        frontier = json.loads((self.root / ".autoresearch/pareto_frontier.json").read_text(encoding="utf-8"))
+        self.assertEqual(frontier[0]["task_vector"], {"__static_architecture__": 1.0, "pass": 1.0, "fail": 0.0})
+        self.assertTrue(list((self.root / ".autoresearch/traces").glob("*/pass/stdout.log")))
+
+    def test_check_only_never_launches_configured_tasks(self):
+        marker = self.root / "must-not-exist"
+        tasks = [{"task_id": "sentinel", "test_argv": ["{python}", "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"]}]
+        (self.root / ".autoresearch/tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
+        before = self.snapshot()
+        result = self.run_evaluator("--check-only")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(marker.exists())
+
+    def test_malformed_tasks_fail_without_updating_frontier(self):
+        (self.root / ".autoresearch/tasks.json").write_text("{broken", encoding="utf-8")
+        result = self.run_evaluator("--candidate", "invalid")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("BEHAVIORAL_TASK_CONFIG", result.stderr)
+        self.assertFalse((self.root / ".autoresearch/pareto_frontier.json").exists())
+
+    def test_missing_process_helper_is_reported_by_check_only(self):
+        (self.root / ".autoresearch/task_process.py").unlink()
+        result = self.run_evaluator("--check-only")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("MISSING_REQUIRED_FILE", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for end-to-end fixture grading")
+    def test_example_headless_tasks_record_real_pareto_dimensions(self):
+        conditions = self.gates_config["gates"]["prompt_skill_router"]["conditions"]
+        if not any(item["id"] == "typescript-browser-apps" for item in conditions):
+            self.skipTest("Optional browser domain pack is not registered")
+        bundle = Path(".context/evals/typescript-browser-apps")
+        shutil.copytree(REPO_ROOT / bundle, self.root / bundle)
+        shutil.copyfile(REPO_ROOT / ".autoresearch/tasks.example.json", self.root / ".autoresearch/tasks.json")
+        runner = {"argv": [sys.executable, "-c", "print('Fake solver: no changes')"], "timeout_sec": 5}
+        (self.root / ".autoresearch/runner.local.json").write_text(json.dumps(runner), encoding="utf-8")
+        with patch.dict(os.environ, {"TMP": self.temp.name, "TEMP": self.temp.name, "TMPDIR": self.temp.name}):
+            result = self.run_evaluator("--candidate", "headless-integration")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        frontier = json.loads((self.root / ".autoresearch/pareto_frontier.json").read_text(encoding="utf-8"))
+        self.assertEqual(frontier[0]["task_vector"], {
+            "__static_architecture__": 1.0, "browser-manifest": 0.0, "browser-storage": 0.0, "browser-camera": 0.0,
+        })
+        traces = self.root / frontier[0]["trace_dir"]
+        for case in ("manifest", "storage", "camera"):
+            record = json.loads((traces / f"browser-{case}-result/result.json").read_text(encoding="utf-8"))
+            self.assertEqual(record["solver"]["returncode"], 0)
+            self.assertNotEqual(record["grader"]["returncode"], 0)
+            self.assertFalse(Path(record["workspace"]).is_relative_to(self.root))
+
 
 class ProviderUrlTests(unittest.TestCase):
     def setUp(self):

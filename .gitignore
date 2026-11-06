@@ -19,3 +19,4 @@ wheels/
 
 # Rebuildable evaluation traces and live hook logs
 .autoresearch/traces/
+.autoresearch/runner.local.json

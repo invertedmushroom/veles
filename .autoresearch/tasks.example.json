@@ -1,0 +1,26 @@
+[
+  {
+    "task_id": "browser-manifest",
+    "test_argv": [
+      "{python}", ".context/evals/typescript-browser-apps/run.py", "headless", "manifest",
+      "--runner", ".autoresearch/runner.local.json", "--output", "{trace_dir}/browser-manifest-result"
+    ],
+    "timeout_sec": 660
+  },
+  {
+    "task_id": "browser-storage",
+    "test_argv": [
+      "{python}", ".context/evals/typescript-browser-apps/run.py", "headless", "storage",
+      "--runner", ".autoresearch/runner.local.json", "--output", "{trace_dir}/browser-storage-result"
+    ],
+    "timeout_sec": 660
+  },
+  {
+    "task_id": "browser-camera",
+    "test_argv": [
+      "{python}", ".context/evals/typescript-browser-apps/run.py", "headless", "camera",
+      "--runner", ".autoresearch/runner.local.json", "--output", "{trace_dir}/browser-camera-result"
+    ],
+    "timeout_sec": 660
+  }
+]

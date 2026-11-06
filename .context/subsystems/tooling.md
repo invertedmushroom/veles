@@ -52,6 +52,36 @@ Tests cover native client adapters, routing, mocked provider protocols, MCP
 configuration parity, and static checks. Specialist evaluations in
 `.context/evals/typescript-browser-apps/` run explicitly in temporary workspaces.
 
+## Behavioral evaluation seam
+
+`.autoresearch/prepare_and_eval.py` loads optional `tasks.json`. No active task
+configuration ships in the template. A task has a unique alphanumeric/hyphen/
+underscore `task_id`, exactly one of `test_argv` or legacy `test_command`, and an
+optional integer `timeout_sec` from 1 to 86400 (default 120). Argv commands bypass
+the shell and expand `{python}`, `{repo_root}`, and `{trace_dir}` literally within
+each element. Legacy command strings retain their shell behavior.
+
+`.autoresearch/task_process.py` owns subprocess lifecycle and raw output files.
+It feeds UTF-8 input when requested, sets Python subprocess I/O to UTF-8, and
+records launch errors and timeouts. Timeout cleanup attempts process-tree
+termination, with immediate-process termination as fallback. Task validation
+completes before any configured command starts. Failures score zero and later
+tasks continue; malformed configuration fails without updating the frontier.
+Normal evaluation records per-task Pareto vectors and exits nonzero when any
+task fails. Static checks neither launch tasks nor create evaluation artifacts.
+
+Optional domain adapters can prepare fixture workspaces, snapshot mutable skill
+guidance, invoke a configured headless runner, then grade with fixed external
+checks. The browser adapter and example configs are described in its
+[evaluation guide](../evals/typescript-browser-apps/EVALUATION.md). Solver failure
+skips grading. Workspaces and raw results are retained for review; an isolated
+working directory alone does not enforce filesystem access restrictions.
+
+Compare candidates under the same task IDs, grading checks, and runner/model
+settings. Keep reusable docs free of run scores; inspect ignored traces instead.
+The example JSON files are inert. `runner.local.json` is ignored; credentials
+come from the installed runner's environment or login.
+
 ## Subsystem contract authoring
 
 The constitution's Trigger Table requires the architecture specialist and
