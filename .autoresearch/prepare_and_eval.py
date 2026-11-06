@@ -36,6 +36,7 @@ REQUIRED_FILES = [
     ROOT / ".harness" / "specialists" / "typescript-browser-apps.md",
     ROOT / ".harness" / "review-tribunal" / "00-orchestrator.md",
     ROOT / ".harness" / "tools" / "ast-grep.md",
+    ROOT / ".harness" / "templates" / "00-subsystem-template.md",
     ROOT / ".harness" / "gates" / "decision-gates.json",
     ROOT / ".harness" / "gates" / "run_gate.py",
     ROOT / ".harness" / "gates" / "copilot_gate.py",

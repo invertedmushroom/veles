@@ -28,5 +28,11 @@ For every architectural proposal, output an explicit **ATAM Decision Matrix**:
 - **Risks & Non-Risks:** Unverified assumptions vs. mechanically proven bounds.
 
 ## Step 4: Codify in Tier 3 Cold Memory
+Before creating or substantially revising a subsystem contract, read the
+[subsystem authoring template](../templates/00-subsystem-template.md)
+and use its coverage checklist. Worked examples are illustrative: replace sample
+paths, state names, decision IDs, and thresholds with project requirements and
+evidence. Keep target design distinct from implemented and verified behavior.
+
 Record accepted trade-offs in `.context/design-lore-taxonomy.json` and update `.context/architecture.l1-l3.md` before implementation begins.
 

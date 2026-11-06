@@ -52,6 +52,18 @@ Tests cover native client adapters, routing, mocked provider protocols, MCP
 configuration parity, and static checks. Specialist evaluations in
 `.context/evals/typescript-browser-apps/` run explicitly in temporary workspaces.
 
+## Subsystem contract authoring
+
+The constitution's Trigger Table requires the architecture specialist and
+`.harness/templates/00-subsystem-template.md` before creating or substantially revising a
+subsystem contract. The specialist links to that same guide. Treat its worked
+examples as illustrative and fill contracts with project-specific evidence.
+
+Template folders have no automatic discovery behavior. Tier 3 MCP search indexes
+subsystem pages, architecture, and troubleshooting; templates outside that scope
+are loaded through these explicit instructions. Static validation requires the
+registered authoring guide to remain present.
+
 ## Memory maintenance
 
 Keep current contracts and actionable recovery rules in context. Keep development

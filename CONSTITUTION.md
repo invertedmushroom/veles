@@ -20,6 +20,7 @@ Before modifying files or finalizing an output, match observable task signals ag
 | **Pre-Task** | Any multi-step reasoning, planning, or analysis | `router/sot-paradigm-router.md` | `architecture.l1-l3.md` (L1 View) |
 | **Pre-Change** | Unfamiliar directory or cross-subsystem impact | Call `suggest_agent(task)` via MCP | Call `find_relevant_context(task)` |
 | **Pre-Change** | System decomposition, new seams, or NFR trade-offs | `specialists/system-architect-atam.md` | `architecture.l1-l3.md` (L2), `design-lore-taxonomy.json` |
+| **Pre-Change** | Creating or substantially revising a subsystem contract in `.context/subsystems/` | `specialists/system-architect-atam.md`, `templates/00-subsystem-template.md` | Owning subsystem contract; `architecture.l1-l3.md` (L2) |
 | **Pre-Change / In-Flight** | Browser runtime inputs, IndexedDB/OPFS, Workers, resource lifetimes, capabilities, iframe sandboxes, PWA delivery; `src/kernel/**`, `src/ui/**`, `src/protocol/**` | `specialists/typescript-browser-apps.md` | `subsystems/browser-runtime.md`, `subsystems/pwa-delivery.md` (delivery only); owning kernel/protocol contract |
 | **Pre-Change** | Structural code search, repeated codemods, or executable lint rules | `tools/ast-grep.md` | `subsystems/tooling.md` |
 | **In-Flight** | Complex implementation, math/state logic, or synthesis | `specialists/cmcts-solver.md` | `subsystems/<target>.md` |
