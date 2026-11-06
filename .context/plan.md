@@ -1,13 +1,16 @@
 # Veles implementation frontier
-@META tier=3 | status=IN_PROGRESS | current_milestone=M1 | last_updated=2026-11-06
+@META tier=3 | status=IN_PROGRESS | current_milestone=M1_Browser_Adapters_to_M2 | last_updated=2026-11-06
 
 ## Current frontier
 
 - **Objective:** Browser-owned durable agent state with ephemeral remote execution.
-- **Blocker:** Both application suites fail during TypeScript parsing. Examples include `ProtocolCommandRequest<TPayload unknown>` and `Promise<Uint8Array null |>`; related declarations in `src/kernel/journal.ts` also need repair.
-- **Next task:** Repair syntax in the existing protocol/kernel files, then execute both suites and address failures before claiming M0/M1 completion.
-- **Present drafts:** `src/protocol/types.ts`, `src/protocol/validation.ts`, `src/kernel/journal.ts`, `src/kernel/blobs.ts`, `src/kernel/lock.ts`.
-- **Verified, 2026-11-06:** Static harness validation and six harness integration tests pass, including isolated skill-eval preparation. Application assertions do not execute.
+- **Verified baseline (2026-11-06):**
+  - Static harness validation (`prepare_and_eval.py --check-only`) passes.
+  - Python harness & browser-skill routing suite (`unittest discover -s tests -v`) passes (6/6).
+  - Protocol & M1 memory-backed kernel suites (`tests/protocol.test.ts`, `tests/kernel-m1.test.ts`) execute and pass (9/9) using Web-standard Base64/Crypto APIs.
+- **Next task (Active Slice):**
+  1. **M1 Browser Persistence Adapters (`src/kernel/idb-storage.ts`, `src/kernel/opfs-blobs.ts`):** Implement concrete `IndexedDB` (`JournalStorageBackend` awaiting `transaction.oncomplete`) and `OPFS` (`BlobBackend` via `navigator.storage.getDirectory()`) adapters behind the existing `src/kernel/` ports.
+  2. **M2 Web Worker Agent Runtime (`src/kernel/runtime.ts`, `src/inference/openai-compatible.ts`):** Build the Worker command/event loop, `ContextBuilder` (reconstructing LLM messages strictly from committed `RunJournalRecord[]`), and `OpenAICompatibleAdapter` streaming with `AbortController` cancellation.
 
 ```sh
 rtk proxy python .autoresearch/prepare_and_eval.py --check-only
@@ -18,22 +21,30 @@ rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/ke
 Update this frontier, milestones, and verification results at handoff. Mark
 completion only after the corresponding check executes successfully.
 
+## Active slice target seams (M1.B & M2)
+
+- `src/kernel/idb-storage.ts`: Implements `JournalStorageBackend` (`commitAtomic` & `replaceWorkspaceAtomic` inside a single IndexedDB `readwrite` transaction across `workspaces`, `journal`, and `tree_manifests` object stores; resolve only on `tx.oncomplete`).
+- `src/kernel/opfs-blobs.ts`: Implements `BlobBackend` (`opfs://blobs/<sha256>`). Write to a temporary file or flush before closing so failed writes never leave partial blobs.
+- `src/kernel/runtime.ts`: Owns the run loop (`created -> preparing -> inferring -> awaiting_tool/approval -> executing_tool -> completed`) and boot recovery (`resolveUnfinishedRunTail`).
+- `src/inference/openai-compatible.ts`: Pure streaming adapter normalizing SSE chunks into `{ deltaText, toolCalls, usage, finishReason }` with `AbortSignal`.
+
 ## Milestones
 
 | Milestone | Present | Remaining |
 | :--- | :--- | :--- |
-| M0: Protocol | Draft types, validators, transitions, recovery resolver; `tests/protocol.test.ts` | Syntax repair, passing suite, validation coverage review |
-| M1: Workspace | Draft store, blobs, memory backends, Web Locks adapter; `tests/kernel-m1.test.ts` | Passing suite; IndexedDB/OPFS backends; real browser durability and coordination |
-| M2: Agent loop | Protocol definitions | Worker loop, committed-state context builder, provider adapter, cancellation |
-| M3: Tools/preview | Target approval and protocol contracts | Tool registry, intent/dispatched checkpoints, approvals, isolated iframe |
-| M4: Gateway | Target protocol contract | Ephemeral HTTP streaming, independent capability enforcement, bounded execution/cleanup |
-| M5: UI/integration | No UI source | Worker-connected UI and end-to-end scenarios |
+| M0: Protocol | `src/protocol/types.ts`, `validation.ts`; passing `tests/protocol.test.ts` (5/5) | Complete for v0.1 baseline |
+| M1: Workspace | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`; passing memory-backed `tests/kernel-m1.test.ts` (4/4) | `idb-storage.ts` & `opfs-blobs.ts` browser adapters; real browser durability & cross-tab check |
+| M2: Agent loop | Protocol definitions & state transitions | `src/kernel/runtime.ts` Worker loop, committed-state context builder, `src/inference/openai-compatible.ts`, cancellation |
+| M3: Tools/preview | Target approval and protocol contracts | Tool registry (`effectClass`), intent/dispatched checkpoints, approvals, isolated `<iframe sandbox="allow-scripts">` |
+| M4: Gateway | Target protocol contract | Ephemeral HTTP/SSE streaming (`services/gateway/`), capability enforcement, bounded execution/cleanup |
+| M5: UI/integration | No UI source | Worker-connected UI (`src/ui/`) and end-to-end scenarios |
 
 - [x] Harness mirror, required-file, and injection-path validation.
 - [x] Five browser specialist routing/registration tests and one isolated evaluation-preparation test.
-- [ ] Protocol suite executes and passes.
-- [ ] Kernel suite executes and passes with memory backends.
-- [ ] Real browser persistence and cross-tab integration checks pass.
+- [x] Protocol suite executes and passes (`tests/protocol.test.ts`).
+- [x] Kernel suite executes and passes with memory backends (`tests/kernel-m1.test.ts`).
+- [ ] Real browser persistence (`IndexedDB`/`OPFS`) and cross-tab integration checks pass.
+- [ ] M2 Worker agent loop & streaming inference suite passes (Scenarios 3 & 9).
 
 ## Acceptance scenarios
 
@@ -41,19 +52,18 @@ completion only after the corresponding check executes successfully.
 | :--- | :--- | :--- |
 | 1 | Gateway loss during inference recovers deterministically | Not implemented |
 | 2 | Gateway loss during tool execution has a defined outcome | Not implemented |
-| 3 | Reload preserves committed state and interrupts the active run | Worker/persistence integration pending |
-| 4 | Dispatched non-idempotent tools are never blindly replayed after gateway restart | Draft protocol assertions; suite cannot parse |
-| 5 | A second tab is a read-only observer and cannot mutate the workspace | Draft memory-lock test; browser check pending |
-| 6 | Quota failure preserves committed metadata and file mappings | Draft memory-backend test; browser storage check pending |
-| 7 | Corrupt archives are rejected without publishing invalid state | Draft kernel test; suite cannot parse |
-| 8 | Preview origin isolation and gateway capability enforcement hold | Draft lexical path test; iframe/gateway pending |
-| 9 | Provider/model switching preserves run isolation | Not implemented |
-| 10 | Gateway expiry retains no user content | Not implemented |
+| 3 | Reload preserves committed state and interrupts the active run | Memory reload verified; Worker/stream interruption pending (M2) |
+| 4 | Dispatched non-idempotent tools are never blindly replayed after gateway restart | Protocol resolver verified (`tests/protocol.test.ts`); gateway integration pending |
+| 5 | A second tab is a read-only observer and cannot mutate the workspace | Verified with `InMemoryLockProvider` (`tests/kernel-m1.test.ts`); browser check pending |
+| 6 | Quota failure preserves committed metadata and file mappings | Verified with `InMemoryBlobBackend` & `InMemoryJournalBackend` (`tests/kernel-m1.test.ts`) |
+| 7 | Corrupt archives are rejected without publishing invalid state | Verified with SHA-256 tamper & rollback test (`tests/kernel-m1.test.ts`) |
+| 8 | Preview origin isolation and gateway capability enforcement hold | Lexical path confinement verified (`tests/protocol.test.ts`); iframe/gateway pending |
+| 9 | Provider/model switching preserves run isolation | Pending M2 (`src/inference/openai-compatible.ts`) |
+| 10 | Gateway expiry retains no user content | Not implemented (M4) |
 
 ## Decisions and handoff notes
 
 - Keep `src/protocol/` and `src/kernel/` seams until a second consumer justifies more packages.
 - Preserve distinct `ToolIntentLogged` and `ToolDispatched` records for crash recovery.
-- Archive methods are drafted in `WorkspaceKernelStore`; no separate `archive.ts` exists.
-- The browser skill retains its supporting evaluation suite in `.context/evals/typescript-browser-apps/`; blank authoring scaffolds remain in the separate template.
-- Earlier M0 completion claims were not supported by this checkout's executable tests; this plan records the observed baseline.
+- Archive methods live in `WorkspaceKernelStore` using Web-standard Base64 (`btoa`/`atob`); no Node `Buffer` dependency remains in `src/kernel/`.
+- The browser skill retains its supporting evaluation suite in `.context/evals/typescript-browser-apps/`.
