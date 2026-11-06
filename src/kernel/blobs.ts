@@ -14,7 +14,7 @@ export class StorageQuotaError extends Error {
 }
 
 export interface BlobBackend {
-  readBytes(sha256: Sha256Hex): Promise<Uint8Array null |>;
+  readBytes(sha256: Sha256Hex): Promise<Uint8Array | null>;
   writeBytes(sha256: Sha256Hex, data: Uint8Array): Promise<void>;
   listHashes(): Promise<Sha256Hex[]>;
 }
@@ -30,6 +30,23 @@ export async function computeSha256Hex(data: Uint8Array): Promise<Sha256Hex> {
     hex += bytes[i]!.toString(16).padStart(2, "0");
   }
   return hex;
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return globalThis.btoa(binary);
+}
+
+export function base64ToBytes(b64: string): Uint8Array {
+  const binary = globalThis.atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }
 
 export class ContentAddressedBlobStore {
@@ -78,7 +95,7 @@ export class ContentAddressedBlobStore {
     const out: Record<Sha256Hex, string> = {};
     for (const h of hashes) {
       const bytes = await this.getBytesVerified(h);
-      out[h] = Buffer.from(bytes).toString("base64");
+      out[h] = bytesToBase64(bytes);
     }
     return out;
   }
@@ -100,7 +117,7 @@ export class InMemoryBlobBackend implements BlobBackend {
     this.maxTotalBytes = limitBytes;
   }
 
-  public async readBytes(sha256: Sha256Hex): Promise<Uint8Array null |> {
+  public async readBytes(sha256: Sha256Hex): Promise<Uint8Array | null> {
     const found = this.blobs.get(sha256);
     return found ? new Uint8Array(found) : null;
   }

@@ -18,6 +18,7 @@ import { isValidStateTransition } from "../protocol/validation.ts";
 import {
   ContentAddressedBlobStore,
   StorageQuotaError,
+  base64ToBytes,
   computeSha256Hex,
 } from "./blobs.ts";
 import type { WorkspaceLease } from "./lock.ts";
@@ -40,18 +41,18 @@ export interface WorkspaceArchiveBundle {
   readonly blobsBase64: Readonly<Record<Sha256Hex, string>>;
 }
 
-export interface AppendJournalInput<TPayload Record<string, unknown>> {
+export interface AppendJournalInput<TPayload = Record<string, unknown>> {
   readonly eventId: EventId;
   readonly runId: RunId;
   readonly type: JournalEventType;
   readonly nextState: RunState;
   readonly relatedOperationId?: OperationId | null;
   readonly payload: TPayload;
-  readonly fileUpdates?: Readonly<Record<string, Uint8Array string |>>;
+  readonly fileUpdates?: Readonly<Record<string, Uint8Array | string>>;
 }
 
 export interface JournalStorageBackend {
-  getMetadata(workspaceId: WorkspaceId): Promise<WorkspaceMetadata null |>;
+  getMetadata(workspaceId: WorkspaceId): Promise<WorkspaceMetadata | null>;
   getJournalRecords(workspaceId: WorkspaceId): Promise<RunJournalRecord[]>;
   getFileTree(workspaceId: WorkspaceId): Promise<Record<string, Sha256Hex>>;
   commitAtomic(
@@ -81,7 +82,7 @@ export class InMemoryJournalBackend implements JournalStorageBackend {
     this.failNextCommitWithQuota = fail;
   }
 
-  public async getMetadata(workspaceId: WorkspaceId): Promise<WorkspaceMetadata null |> {
+  public async getMetadata(workspaceId: WorkspaceId): Promise<WorkspaceMetadata | null> {
     const m = this.metaMap.get(workspaceId);
     return m ? { ...m } : null;
   }
@@ -252,7 +253,7 @@ export class WorkspaceKernelStore {
     return this.blobStore.getTextVerified(hash);
   }
 
-  public async getMetadata(): Promise<WorkspaceMetadata null |> {
+  public async getMetadata(): Promise<WorkspaceMetadata | null> {
     return this.journalBackend.getMetadata(this.lease.workspaceId);
   }
 
@@ -311,7 +312,7 @@ export class WorkspaceKernelStore {
       if (typeof b64 !== "string") {
         throw new Error(`ERR_IMPORT_INVALID_BLOB_ENCODING: ${expectedHash}`);
       }
-      const bytes = new Uint8Array(Buffer.from(b64, "base64"));
+      const bytes = base64ToBytes(b64);
       const actualHash = await computeSha256Hex(bytes);
       if (actualHash !== expectedHash) {
         throw new Error(

@@ -72,7 +72,7 @@ export interface CapabilityScope {
   readonly writablePaths: readonly string[];
 }
 
-export interface ProtocolCommandRequest<TPayload unknown> {
+export interface ProtocolCommandRequest<TPayload = unknown> {
   readonly protocolVersion: ProtocolVersion;
   readonly operationId: OperationId;
   readonly runId: RunId;
@@ -119,7 +119,7 @@ export type JournalEventType =
   | "RunCancelled"
   | "RunFailed";
 
-export interface RunJournalRecord<TPayload Record<string, unknown>> {
+export interface RunJournalRecord<TPayload = Record<string, unknown>> {
   readonly eventId: EventId;
   readonly workspaceId: WorkspaceId;
   readonly runId: RunId;
