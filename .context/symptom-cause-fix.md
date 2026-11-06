@@ -1,8 +1,7 @@
 # Veles operational notes
 @META tier=3 | owner=grounded-prm-debugger | last_verified=2026-11-06
 
-Keep project observations and actionable local constraints here. Template bootstrap
-history and benchmark results are maintained with the separate template.
+Keep project observations and actionable local constraints here.
 
 | Area | Observed symptom | Verified cause / status | Action / probe |
 | :--- | :--- | :--- | :--- |

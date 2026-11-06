@@ -6,13 +6,18 @@
 - Constitution mirrors: byte-identical Tier 1 entry points.
 - `.harness/`: Tier 2 specialists, procedures, and gate implementation.
 - `.context/`: Veles plan, contracts, decisions, conditional reference, troubleshooting.
-- `tests/test_browser_skill.py`: five routing/registration checks.
+- `tests/test_browser_skill.py`: five routing/registration checks and one isolated skill-evaluation preparation check.
 - `.autoresearch/prepare_and_eval.py --check-only`: required-file, mirror, and injection-path validation without evaluation writes.
 - `pyproject.toml`: non-package Python tooling; no TypeScript build or committed uv lockfile.
 - `.vscode/settings.json`: checkout-local virtual-environment preference; create one with `uv sync` if needed.
 - Graphs, environments, traces, and local credentials are ignored runtime artifacts.
 
-Authoring scaffolds and specialist benchmarks are maintained in the separate template.
+Skill instructions, references, and evaluations form one logical bundle across
+tiers. The browser specialist's supporting suite lives in
+`.context/evals/typescript-browser-apps/` and is linked from its Tier 2 entry point.
+It runs explicitly in temporary workspaces. Normal MCP context lookup searches
+subsystem pages, architecture, and operational notes, not this evaluation folder.
+Blank authoring scaffolds remain in the separate template.
 
 ## MCP and hooks
 

@@ -12,6 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 SPECIALIST = ".harness/specialists/typescript-browser-apps.md"
 REFERENCES = (".context/subsystems/browser-runtime.md", ".context/subsystems/pwa-delivery.md")
+EVAL_ROOT = ROOT / ".context/evals/typescript-browser-apps"
 
 
 def load_script(name, path):
@@ -67,6 +68,22 @@ class BrowserSkillTests(unittest.TestCase):
         required = {path.relative_to(ROOT).as_posix() for path in evaluator.REQUIRED_FILES}
         self.assertTrue({SPECIALIST, *REFERENCES}.issubset(required))
         self.assertEqual(evaluator.validate_static_architecture(), [])
+
+    def test_eval_preparation_points_to_the_ported_specialist(self):
+        evaluator = load_script("browser_skill_fixtures", EVAL_ROOT / "run.py")
+        with tempfile.TemporaryDirectory(prefix="browser-skill-test-") as temporary:
+            target = Path(temporary) / "tasks"
+            output = StringIO()
+            with patch.object(evaluator.tempfile, "mkdtemp", return_value=str(target)), redirect_stdout(output):
+                evaluator.prepare()
+            tasks = json.loads(output.getvalue())["tasks"]
+            self.assertEqual({task["id"] for task in tasks}, {"manifest", "storage", "camera"})
+            for task in tasks:
+                with self.subTest(task=task["id"]):
+                    self.assertIn(str(ROOT / SPECIALIST), task["request"])
+                    self.assertNotIn(".agents/skills", task["request"])
+                    self.assertTrue((Path(task["workspace"]) / "REQUEST.md").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

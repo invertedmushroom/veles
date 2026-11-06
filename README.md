@@ -12,7 +12,7 @@ execution. See the [architecture](.context/architecture.l1-l3.md).
 | Protocol | Types, validators, transitions, recovery decisions | Draft; TypeScript parse errors block tests |
 | Kernel | Journal, blobs, memory backends, leases, archive methods | Draft; browser persistence is not implemented |
 | Worker loop, UI, gateway | Design contracts | Planned |
-| Development harness | Instructions, routing, context retrieval | Static validation and five Python routing tests pass |
+| Development harness | Instructions, routing, context retrieval, skill eval preparation | Static validation and six Python integration tests pass |
 
 Both application suites currently stop before assertions execute. The
 [active plan](.context/plan.md) records the syntax blocker and next development task.
@@ -42,8 +42,11 @@ reproduces application syntax failures; application behavior is not verified.
 - [Development tooling](.context/subsystems/tooling.md): MCP, graph maintenance, and local artifacts.
 - [Decision gates](.context/subsystems/decision-gates.md): routing and client hook boundaries.
 
-Keep `CONSTITUTION.md`, `AGENTS.md`, and `CLAUDE.md` byte-identical. Reusable
-scaffolding and specialist benchmarks live in the separate template repository.
+Keep `CONSTITUTION.md`, `AGENTS.md`, and `CLAUDE.md` byte-identical. Blank authoring
+scaffolds remain in the separate template. The browser specialist's
+[evaluation suite](.context/evals/typescript-browser-apps/EVALUATION.md) stays with
+the skill and runs explicitly in temporary workspaces. Its intentionally incomplete
+fixtures are not Veles application tests.
 
 Install RTK, uv, and ast-grep on PATH. Open the agent client at the Veles repository
 root so `.mcp.json` and `.codex/config.toml` launch the local servers correctly.

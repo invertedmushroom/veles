@@ -7,7 +7,7 @@
 - **Blocker:** Both application suites fail during TypeScript parsing. Examples include `ProtocolCommandRequest<TPayload unknown>` and `Promise<Uint8Array null |>`; related declarations in `src/kernel/journal.ts` also need repair.
 - **Next task:** Repair syntax in the existing protocol/kernel files, then execute both suites and address failures before claiming M0/M1 completion.
 - **Present drafts:** `src/protocol/types.ts`, `src/protocol/validation.ts`, `src/kernel/journal.ts`, `src/kernel/blobs.ts`, `src/kernel/lock.ts`.
-- **Verified, 2026-11-06:** Static harness validation and five browser-routing tests pass. Application assertions do not execute.
+- **Verified, 2026-11-06:** Static harness validation and six harness integration tests pass, including isolated skill-eval preparation. Application assertions do not execute.
 
 ```sh
 rtk proxy python .autoresearch/prepare_and_eval.py --check-only
@@ -30,7 +30,7 @@ completion only after the corresponding check executes successfully.
 | M5: UI/integration | No UI source | Worker-connected UI and end-to-end scenarios |
 
 - [x] Harness mirror, required-file, and injection-path validation.
-- [x] Five browser specialist routing/registration tests.
+- [x] Five browser specialist routing/registration tests and one isolated evaluation-preparation test.
 - [ ] Protocol suite executes and passes.
 - [ ] Kernel suite executes and passes with memory backends.
 - [ ] Real browser persistence and cross-tab integration checks pass.
@@ -55,5 +55,5 @@ completion only after the corresponding check executes successfully.
 - Keep `src/protocol/` and `src/kernel/` seams until a second consumer justifies more packages.
 - Preserve distinct `ToolIntentLogged` and `ToolDispatched` records for crash recovery.
 - Archive methods are drafted in `WorkspaceKernelStore`; no separate `archive.ts` exists.
-- Reusable skill benchmarks and blank authoring scaffolds are maintained in the separate template.
+- The browser skill retains its supporting evaluation suite in `.context/evals/typescript-browser-apps/`; blank authoring scaffolds remain in the separate template.
 - Earlier M0 completion claims were not supported by this checkout's executable tests; this plan records the observed baseline.

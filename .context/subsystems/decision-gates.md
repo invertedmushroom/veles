@@ -32,6 +32,7 @@ rtk proxy python .autoresearch/prepare_and_eval.py --check-only
 ```
 
 Five Python tests cover browser/unrelated prompts, combined debugging, injection,
-and required specialist/reference registration. Live MCP lookup was checked during
-integration. Provider regressions and synthetic skill benchmarks remain in the
-separate template and are not current Veles test coverage.
+and required specialist/reference registration. A sixth test verifies isolated
+preparation of the browser skill's local evaluation suite. Live MCP lookup was
+checked during integration. The skill's explicitly invoked synthetic benchmarks
+are separate from application coverage; provider regressions remain in the template.
