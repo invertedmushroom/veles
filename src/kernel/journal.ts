@@ -1,0 +1,352 @@
+/**
+ * @module SYS-KERNEL/journal
+ * Deep module owning durable workspace metadata, monotonic RunJournal,
+ * content-addressed file manifests, and atomic workspace export/import.
+ * Enforces !INVARIANT [KERN-INV-01], [KERN-INV-04], and Scenarios 5, 6, 7.
+ */
+import {
+  type EventId,
+  type JournalEventType,
+  type OperationId,
+  type RunId,
+  type RunJournalRecord,
+  type RunState,
+  type Sha256Hex,
+  type WorkspaceId,
+} from "../protocol/types.ts";
+import { isValidStateTransition } from "../protocol/validation.ts";
+import {
+  ContentAddressedBlobStore,
+  StorageQuotaError,
+  computeSha256Hex,
+} from "./blobs.ts";
+import type { WorkspaceLease } from "./lock.ts";
+
+export interface WorkspaceMetadata {
+  readonly workspaceId: WorkspaceId;
+  readonly title: string;
+  readonly headSeq: number;
+  readonly activeRunId: RunId | null;
+  readonly runState: RunState | null;
+  readonly updatedAtMs: number;
+}
+
+export interface WorkspaceArchiveBundle {
+  readonly archiveVersion: 1;
+  readonly exportedAtMs: number;
+  readonly metadata: WorkspaceMetadata;
+  readonly journal: readonly RunJournalRecord[];
+  readonly fileTree: Readonly<Record<string, Sha256Hex>>;
+  readonly blobsBase64: Readonly<Record<Sha256Hex, string>>;
+}
+
+export interface AppendJournalInput<TPayload Record<string, unknown>> {
+  readonly eventId: EventId;
+  readonly runId: RunId;
+  readonly type: JournalEventType;
+  readonly nextState: RunState;
+  readonly relatedOperationId?: OperationId | null;
+  readonly payload: TPayload;
+  readonly fileUpdates?: Readonly<Record<string, Uint8Array string |>>;
+}
+
+export interface JournalStorageBackend {
+  getMetadata(workspaceId: WorkspaceId): Promise<WorkspaceMetadata null |>;
+  getJournalRecords(workspaceId: WorkspaceId): Promise<RunJournalRecord[]>;
+  getFileTree(workspaceId: WorkspaceId): Promise<Record<string, Sha256Hex>>;
+  commitAtomic(
+    workspaceId: WorkspaceId,
+    metadata: WorkspaceMetadata,
+    newRecord: RunJournalRecord | null,
+    updatedFileTree: Record<string, Sha256Hex>,
+  ): Promise<void>;
+  replaceWorkspaceAtomic(
+    workspaceId: WorkspaceId,
+    metadata: WorkspaceMetadata,
+    journal: readonly RunJournalRecord[],
+    fileTree: Record<string, Sha256Hex>,
+  ): Promise<void>;
+}
+
+/**
+ * In-memory transactional backend (local-substitutable stand-in for IndexedDB).
+ */
+export class InMemoryJournalBackend implements JournalStorageBackend {
+  private readonly metaMap = new Map<WorkspaceId, WorkspaceMetadata>();
+  private readonly journalMap = new Map<WorkspaceId, RunJournalRecord[]>();
+  private readonly treeMap = new Map<WorkspaceId, Record<string, Sha256Hex>>();
+  private failNextCommitWithQuota = false;
+
+  public simulateQuotaFailureOnNextCommit(fail = true): void {
+    this.failNextCommitWithQuota = fail;
+  }
+
+  public async getMetadata(workspaceId: WorkspaceId): Promise<WorkspaceMetadata null |> {
+    const m = this.metaMap.get(workspaceId);
+    return m ? { ...m } : null;
+  }
+
+  public async getJournalRecords(workspaceId: WorkspaceId): Promise<RunJournalRecord[]> {
+    return [...(this.journalMap.get(workspaceId) ?? [])];
+  }
+
+  public async getFileTree(workspaceId: WorkspaceId): Promise<Record<string, Sha256Hex>> {
+    return { ...(this.treeMap.get(workspaceId) ?? {}) };
+  }
+
+  public async commitAtomic(
+    workspaceId: WorkspaceId,
+    metadata: WorkspaceMetadata,
+    newRecord: RunJournalRecord | null,
+    updatedFileTree: Record<string, Sha256Hex>,
+  ): Promise<void> {
+    if (this.failNextCommitWithQuota) {
+      this.failNextCommitWithQuota = false;
+      throw new StorageQuotaError();
+    }
+    const existing = this.journalMap.get(workspaceId) ?? [];
+    if (newRecord !== null) {
+      if (newRecord.seq !== existing.length + 1) {
+        throw new Error(
+          `ERR_NON_MONOTONIC_SEQ: Expected seq ${existing.length + 1}, got ${newRecord.seq}`,
+        );
+      }
+      this.journalMap.set(workspaceId, [...existing, newRecord]);
+    } else if (!this.journalMap.has(workspaceId)) {
+      this.journalMap.set(workspaceId, []);
+    }
+    this.metaMap.set(workspaceId, { ...metadata });
+    this.treeMap.set(workspaceId, { ...updatedFileTree });
+  }
+
+  public async replaceWorkspaceAtomic(
+    workspaceId: WorkspaceId,
+    metadata: WorkspaceMetadata,
+    journal: readonly RunJournalRecord[],
+    fileTree: Record<string, Sha256Hex>,
+  ): Promise<void> {
+    if (this.failNextCommitWithQuota) {
+      this.failNextCommitWithQuota = false;
+      throw new StorageQuotaError();
+    }
+    this.metaMap.set(workspaceId, { ...metadata });
+    this.journalMap.set(workspaceId, [...journal]);
+    this.treeMap.set(workspaceId, { ...fileTree });
+  }
+}
+
+export class WorkspaceKernelStore {
+  private readonly journalBackend: JournalStorageBackend;
+  private readonly blobStore: ContentAddressedBlobStore;
+  private readonly lease: WorkspaceLease;
+
+  constructor(
+    journalBackend: JournalStorageBackend,
+    blobStore: ContentAddressedBlobStore,
+    lease: WorkspaceLease,
+  ) {
+    this.journalBackend = journalBackend;
+    this.blobStore = blobStore;
+    this.lease = lease;
+  }
+
+  private assertLeaderWriteAuthority(): void {
+    if (this.lease.mode !== "ReadWrite_Leader") {
+      throw new Error(
+        "ERR_WORKSPACE_LOCKED_BY_OTHER_TAB: Secondary observer tab cannot mutate workspace state",
+      );
+    }
+  }
+
+  public async initWorkspace(title: string): Promise<WorkspaceMetadata> {
+    this.assertLeaderWriteAuthority();
+    const existing = await this.journalBackend.getMetadata(this.lease.workspaceId);
+    if (existing !== null) return existing;
+
+    const initialMeta: WorkspaceMetadata = {
+      workspaceId: this.lease.workspaceId,
+      title,
+      headSeq: 0,
+      activeRunId: null,
+      runState: null,
+      updatedAtMs: Date.now(),
+    };
+    await this.journalBackend.commitAtomic(this.lease.workspaceId, initialMeta, null, {});
+    return initialMeta;
+  }
+
+  /**
+   * Atomically writes any updated files to content-addressed OPFS blobs first,
+   * validates state transition legality, and commits the monotonic journal event.
+   */
+  public async appendEvent(input: AppendJournalInput): Promise<RunJournalRecord> {
+    this.assertLeaderWriteAuthority();
+    const wsId = this.lease.workspaceId;
+    const meta = await this.journalBackend.getMetadata(wsId);
+    if (meta === null) {
+      throw new Error(`ERR_WORKSPACE_NOT_FOUND: ${wsId}`);
+    }
+
+    if (meta.runState === null || meta.activeRunId !== input.runId) {
+      if (input.nextState !== "created" && input.nextState !== "preparing") {
+        throw new Error(`ERR_INVALID_INITIAL_RUN_STATE: ${input.nextState}`);
+      }
+    } else if (
+      meta.runState !== input.nextState &&
+      !isValidStateTransition(meta.runState, input.nextState)
+    ) {
+      throw new Error(
+        `ERR_ILLEGAL_STATE_TRANSITION: Cannot transition from ${meta.runState} to ${input.nextState}`,
+      );
+    }
+
+    // Step 1: Write content-addressed blobs BEFORE committing the journal transaction
+    const tree = await this.journalBackend.getFileTree(wsId);
+    if (input.fileUpdates) {
+      for (const [relPath, content] of Object.entries(input.fileUpdates)) {
+        if (relPath.startsWith("/") || relPath.includes("..") || relPath.includes("\\")) {
+          throw new Error(`ERR_UNSAFE_FILE_PATH: ${relPath}`);
+        }
+        const sha256 =
+          typeof content === "string"
+            ? await this.blobStore.putText(content)
+            : await this.blobStore.putBytes(content);
+        tree[relPath] = sha256;
+      }
+    }
+
+    const nextSeq = meta.headSeq + 1;
+    const now = Date.now();
+    const record: RunJournalRecord = {
+      eventId: input.eventId,
+      workspaceId: wsId,
+      runId: input.runId,
+      seq: nextSeq,
+      type: input.type,
+      schemaVersion: 1,
+      timestampMs: now,
+      relatedOperationId: input.relatedOperationId ?? null,
+      committedState: input.nextState,
+      payload: input.payload,
+    };
+
+    const nextMeta: WorkspaceMetadata = {
+      ...meta,
+      headSeq: nextSeq,
+      activeRunId: input.runId,
+      runState: input.nextState,
+      updatedAtMs: now,
+    };
+
+    // Step 2: Commit metadata + journal record + updated file tree atomically
+    await this.journalBackend.commitAtomic(wsId, nextMeta, record, tree);
+    return record;
+  }
+
+  public async readFileText(relPath: string): Promise<string> {
+    const tree = await this.journalBackend.getFileTree(this.lease.workspaceId);
+    const hash = tree[relPath];
+    if (!hash) {
+      throw new Error(`ERR_FILE_NOT_FOUND: ${relPath}`);
+    }
+    return this.blobStore.getTextVerified(hash);
+  }
+
+  public async getMetadata(): Promise<WorkspaceMetadata null |> {
+    return this.journalBackend.getMetadata(this.lease.workspaceId);
+  }
+
+  public async getJournal(): Promise<RunJournalRecord[]> {
+    return this.journalBackend.getJournalRecords(this.lease.workspaceId);
+  }
+
+  public async exportWorkspaceBundle(): Promise<WorkspaceArchiveBundle> {
+    const wsId = this.lease.workspaceId;
+    const meta = await this.journalBackend.getMetadata(wsId);
+    if (!meta) throw new Error(`ERR_WORKSPACE_NOT_FOUND: ${wsId}`);
+    const journal = await this.journalBackend.getJournalRecords(wsId);
+    const fileTree = await this.journalBackend.getFileTree(wsId);
+    const blobsBase64 = await this.blobStore.exportAllBlobs();
+
+    return {
+      archiveVersion: 1,
+      exportedAtMs: Date.now(),
+      metadata: meta,
+      journal,
+      fileTree,
+      blobsBase64,
+    };
+  }
+
+  /**
+   * Validates and atomically imports a workspace archive bundle (Scenario 7).
+   * Rejects tampered blob hashes, non-monotonic sequences, or schema mismatches
+   * before touching committed workspace state.
+   */
+  public async importWorkspaceBundle(rawBundle: unknown): Promise<WorkspaceMetadata> {
+    this.assertLeaderWriteAuthority();
+    if (typeof rawBundle !== "object" || rawBundle === null) {
+      throw new Error("ERR_IMPORT_INVALID_ARCHIVE: Bundle must be an object");
+    }
+    const bundle = rawBundle as Partial<WorkspaceArchiveBundle>;
+    if (bundle.archiveVersion !== 1 || !bundle.metadata || !Array.isArray(bundle.journal)) {
+      throw new Error("ERR_IMPORT_SCHEMA_MISMATCH: Invalid archiveVersion or missing fields");
+    }
+
+    // Verify monotonic sequence numbers in the journal
+    for (let i = 0; i < bundle.journal.length; i++) {
+      const rec = bundle.journal[i]!;
+      if (rec.seq !== i + 1 || rec.schemaVersion !== 1) {
+        throw new Error(`ERR_IMPORT_CORRUPT_JOURNAL: Invalid sequence at index ${i}`);
+      }
+    }
+    if (bundle.metadata.headSeq !== bundle.journal.length) {
+      throw new Error("ERR_IMPORT_HEAD_SEQ_MISMATCH: headSeq does not match journal length");
+    }
+
+    // Verify every blob's cryptographic SHA-256 digest BEFORE writing anything
+    const blobsMap = bundle.blobsBase64 ?? {};
+    const verifiedBlobs = new Map<Sha256Hex, Uint8Array>();
+    for (const [expectedHash, b64] of Object.entries(blobsMap)) {
+      if (typeof b64 !== "string") {
+        throw new Error(`ERR_IMPORT_INVALID_BLOB_ENCODING: ${expectedHash}`);
+      }
+      const bytes = new Uint8Array(Buffer.from(b64, "base64"));
+      const actualHash = await computeSha256Hex(bytes);
+      if (actualHash !== expectedHash) {
+        throw new Error(
+          `ERR_IMPORT_HASH_MISMATCH: Blob ${expectedHash} Tampered (computed ${actualHash})`,
+        );
+      }
+      verifiedBlobs.set(expectedHash, bytes);
+    }
+
+    // Verify every file in fileTree points to a verified blob
+    const fileTree = bundle.fileTree ?? {};
+    for (const [relPath, hash] of Object.entries(fileTree)) {
+      if (relPath.startsWith("/") || relPath.includes("..")) {
+        throw new Error(`ERR_IMPORT_UNSAFE_PATH: ${relPath}`);
+      }
+      if (!verifiedBlobs.has(hash)) {
+        throw new Error(`ERR_IMPORT_DANGLING_FILE_HASH: ${relPath} -> ${hash}`);
+      }
+    }
+
+    // All checks passed: write blobs and atomically replace workspace metadata/journal
+    for (const [, bytes] of verifiedBlobs) {
+      await this.blobStore.putBytes(bytes);
+    }
+
+    const importedMeta: WorkspaceMetadata = {
+      ...bundle.metadata,
+      workspaceId: this.lease.workspaceId,
+    };
+    await this.journalBackend.replaceWorkspaceAtomic(
+      this.lease.workspaceId,
+      importedMeta,
+      bundle.journal,
+      { ...fileTree },
+    );
+    return importedMeta;
+  }
+}
