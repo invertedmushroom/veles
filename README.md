@@ -3,6 +3,20 @@
 The template keeps project instructions in `CONSTITUTION.md`, task-specific guidance in `.harness/`, and versioned subsystem contracts in `.context/`.
 `AGENTS.md` and `CLAUDE.md` contain the same constitution; keep all three entry points synchronized.
 
+## Bootstrap a checkout
+
+Run from the repository root with Python 3.13 or newer and the tools below on PATH:
+
+```sh
+rtk proxy uv sync --locked
+rtk proxy uv run python .autoresearch/prepare_and_eval.py --check-only
+rtk proxy uv run python -m unittest discover -s tests -v
+```
+
+This creates `.venv` without building an application package. The template contains harness scripts, not an installable `src/three` module; add packaging metadata when a real application requires it. VS Code selects the checkout's `.venv`. The committed `uv.lock` records the project environment; standalone MCP script dependencies are declared inline and resolved separately by uv.
+
+When copying the template into a new project, use a new Git history and customize `pyproject.toml`, [.context/plan.md](.context/plan.md), and [.context/architecture.l1-l3.md](.context/architecture.l1-l3.md). The subsystem authoring template contains illustrative state machines and paths to replace with actual project contracts. Graph databases, virtual environments, and evaluation traces are local artifacts.
+
 ## Tool setup
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/), [RTK](https://github.com/rtk-ai/rtk), and [ast-grep](https://ast-grep.github.io/guide/quick-start.html) on your PATH. RTK and ast-grep are command-line development tools.
@@ -15,7 +29,7 @@ rtk proxy ast-grep --version
 
 ### code-review-graph
 
-The project `.mcp.json` runs `code-review-graph==2.3.9` through `uvx`. MCP clients that support this configuration file can load it from the repository root. For other clients, add its server entry to the client's MCP configuration and set the repository root as its working directory. Use an existing connection when the client already provides this server.
+The project `.mcp.json` runs `code-review-graph==2.3.9` through `uvx`. MCP clients that support this configuration file can load it from the repository root. Codex uses the matching server entries in `.codex/config.toml`. Both configurations inherit the client's working directory: open or launch the client at the repository root. Keep both launch definitions synchronized; regression tests check their parity. See the official [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp). Use an existing connection when the client already provides this server.
 
 Build the local graph before using it:
 
@@ -55,6 +69,16 @@ rtk proxy python -m unittest discover -s tests -v
 ```
 
 `--check-only` validates required files, byte-identical constitution entry points, and gate injection paths. It returns a failing exit code for drift, missing files, or invalid gate configuration without running behavioral tasks or creating evaluation traces or Pareto data. Omit the flag for normal evaluation and trace recording. Local hook logs and evaluation traces under `.autoresearch/traces/` are ignored by Git.
+
+## Codex and Claude hooks
+
+`.codex/hooks.json` and `.claude/settings.json` configure prompt routing, tool-use checks, and a stop guard using the shared runner. Codex loads project configuration only for trusted projects; review its hooks in the client's Hooks UI or CLI `/hooks`. See the official [hook reference](https://learn.chatgpt.com/docs/hooks). Open the intended checkout as the client workspace and verify hook discovery there.
+
+Without provider credentials, routing uses explicit whole-word keywords in `decision-gates.json`. Scores of `1.0` indicate a deterministic keyword match, not calibrated model confidence. Custom conditions without keyword metadata retain the original description-overlap fallback. This heuristic does not interpret negation or task intent.
+
+With an inherited `OPENAI_API_KEY`, the runner uses the [Decisions API](https://developers.openai.com/api/docs/guides/decisions): typed `questions`, batched predicates, and typed `answers`. URL/model overrides remain supported. Jev credentials take precedence when both providers are present. Provider failures are logged and do not block the prompt or stop event; deterministic tool-path checks remain local. Provider tests use mocked HTTP responses, so live account access is a separate check.
+
+`context_fold_relevance` is an unimplemented shadow-mode configuration example: no `PreCompact` handler is wired, and it does not fold context. The template's evaluator supports behavioral tasks supplied by each adopting project; no application-specific task set is included.
 
 ## Copilot hooks
 

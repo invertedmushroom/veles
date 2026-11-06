@@ -55,7 +55,7 @@ Operators: `->` sync call, `=>` async emission/return, `::` state read/write, `|
 
 ## 4. @ATAM_QUALITY_ATTRIBUTES (Sensitivity & Trade-off Points)
 - **Sensitivity Point (`SP-01`):** `MAX_BATCH_SIZE` (`src/subsystem/config.ext:12`). Raising above `256` increases lock hold time non-linearly, violating p99 latency.
-- **Trade-off Point (`TP-01`):** *Strict Serialization vs. Read Throughput* — Chose snapshot isolation for readers (`ReadProjection`) to prevent reader-writer blocking; readers tolerate up to `50ms` staleness (`lore_id: DL-0001`).
+- **Trade-off Point (`TP-01`, illustrative):** *Strict Serialization vs. Read Throughput* — Example: snapshot isolation for readers (`ReadProjection`) avoids reader-writer blocking; readers tolerate up to `50ms` staleness. Replace these values and add a real project entry to `design-lore-taxonomy.json`.
 
 ---
 

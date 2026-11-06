@@ -71,6 +71,42 @@ def _http_post_json(url: str, headers: dict[str, str], payload: dict[str, Any], 
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _probability(value: Any) -> float:
+    probability = float(value)
+    if not 0.0 <= probability <= 1.0:
+        raise ValueError("Decision probability must be between zero and one")
+    return probability
+
+
+def _openai_answers(context_text: str, questions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    data = _http_post_json(
+        os.environ.get("OPENAI_DECISIONS_URL", "https://api.openai.com/v1/decisions"),
+        {"Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"},
+        {"model": os.environ.get("OPENAI_DECISIONS_MODEL", "gpt-6-luna"), "input": context_text, "questions": questions},
+    )
+    answers = data.get("answers")
+    if not isinstance(answers, list):
+        raise ValueError("Decisions response must contain an answers array")
+    return answers
+
+
+def _openai_choice(context_text: str, question: str, choices: list[str]) -> dict[str, Any]:
+    answers = _openai_answers(context_text, [{
+        "type": "choice", "name": "classification", "instructions": question,
+        "choices": [{"value": choice, "description": choice.replace("_", " ")} for choice in choices],
+    }])
+    answer = next((item for item in answers if item.get("type") == "choice"), {})
+    top = answer.get("choice", choices[0])
+    if top not in choices:
+        raise ValueError("Decision choice was not one of the supplied choices")
+    return {
+        "provider": f"openai:{os.environ.get('OPENAI_DECISIONS_MODEL', 'gpt-6-luna')}",
+        "top_choice": top,
+        "probabilities": {item["value"]: _probability(item["probability"]) for item in answer.get("probabilities", [])},
+        "confidence": _probability(answer.get("confidence", 0.0)),
+    }
+
+
 def classify_choice(context_text: str, question: str, choices: list[str]) -> dict[str, Any]:
     """
     Evaluate a discrete N-way choice using Jev (`TYPESAFE_API_KEY`/`JEV_API_KEY`) or OpenAI Decisions API (`OPENAI_API_KEY`).
@@ -100,32 +136,32 @@ def classify_choice(context_text: str, question: str, choices: list[str]) -> dic
         }
 
     if oai_key:
-        url = os.environ.get("OPENAI_DECISIONS_URL", "https://api.openai.com/v1/decisions")
-        model = os.environ.get("OPENAI_DECISIONS_MODEL", "gpt-6-luna")
-        data = _http_post_json(
-            url,
-            {"Authorization": f"Bearer {oai_key}"},
-            {
-                "model": model,
-                "input": f"Context:\n{clean_ctx}\n\nQuestion: {question}",
-                "options": choices,
-            },
-        )
-        probs = data.get("probabilities") or data.get("scores") or {}
-        if not probs and "decision" in data:
-            probs = {opt: (1.0 if opt == data["decision"] else 0.0) for opt in choices}
-        top = max(probs, key=probs.get) if probs else choices[0]
-        return {
-            "provider": f"openai:{model}",
-            "top_choice": top,
-            "probabilities": probs,
-            "confidence": float(probs.get(top, 0.0)),
-        }
+        return _openai_choice(clean_ctx, question, choices)
 
     return {"provider": "none", "top_choice": choices[0], "probabilities": {}, "confidence": 0.0}
 
 
-def classify_predicates(context_text: str, conditions: list[dict[str, str]]) -> dict[str, float]:
+def _offline_predicate_score(prompt: str, condition: dict[str, Any]) -> float:
+    keywords = condition.get("keywords")
+    if keywords is not None:
+        return float(any(re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", prompt, re.IGNORECASE) for word in keywords))
+    # Custom conditions without keyword metadata retain the original fallback.
+    words = set(re.findall(r"[a-zA-Z]{4,}", condition["condition"].lower()))
+    return min(1.0, sum(word in prompt.lower() for word in words) / 3.0)
+
+
+def _openai_predicates(context_text: str, conditions: list[dict[str, Any]]) -> dict[str, float]:
+    questions = [{"type": "predicate", "name": item["id"], "instructions": item["condition"]} for item in conditions]
+    answers = _openai_answers(context_text, questions)
+    scores = {item["id"]: 0.0 for item in conditions}
+    for answer in answers:
+        name = answer.get("name")
+        if answer.get("type") == "predicate" and name in scores:
+            scores[name] = _probability(answer["probability"])
+    return scores
+
+
+def classify_predicates(context_text: str, conditions: list[dict[str, Any]]) -> dict[str, float]:
     """
     Evaluate multiple condition predicates in parallel against the user prompt.
     Returns a map of {condition_id: probability_true}.
@@ -134,17 +170,10 @@ def classify_predicates(context_text: str, conditions: list[dict[str, str]]) -> 
     jev_key = os.environ.get("TYPESAFE_API_KEY") or os.environ.get("JEV_API_KEY")
     jev_model = os.environ.get("JEV_MODEL", "jev-latest")
     oai_key = os.environ.get("OPENAI_API_KEY")
-    scores: dict[str, float] = {}
 
     # Tier 0 fast keyword check if no API key is configured
     if not jev_key and not oai_key:
-        lower = clean_ctx.lower()
-        for item in conditions:
-            cid = item["id"]
-            keywords = [w.lower() for w in re.findall(r"[a-zA-Z]{4,}", item["condition"])]
-            hits = sum(1 for k in set(keywords) if k in lower)
-            scores[cid] = min(1.0, hits / 3.0)
-        return scores
+        return {item["id"]: _offline_predicate_score(clean_ctx, item) for item in conditions}
 
     if jev_key:
         url = os.environ.get("JEV_API_URL", "https://api.typesafe.ai/v1/jev/decide")
@@ -160,26 +189,7 @@ def classify_predicates(context_text: str, conditions: list[dict[str, str]]) -> 
         )
         return {k: float(v) for k, v in (data.get("probabilities") or {}).items()}
 
-    # OpenAI /v1/decisions binary predicate evaluation per condition
-    url = os.environ.get("OPENAI_DECISIONS_URL", "https://api.openai.com/v1/decisions")
-    model = os.environ.get("OPENAI_DECISIONS_MODEL", "gpt-6-luna")
-    for item in conditions:
-        cid = item["id"]
-        try:
-            data = _http_post_json(
-                url,
-                {"Authorization": f"Bearer {oai_key}"},
-                {
-                    "model": model,
-                    "input": f"User Prompt:\n{clean_ctx}\n\nDoes this prompt satisfy: {item['condition']}?",
-                    "options": ["true", "false"],
-                },
-            )
-            probs = data.get("probabilities") or data.get("scores") or {}
-            scores[cid] = float(probs.get("true", 0.0))
-        except Exception:
-            scores[cid] = 0.0
-    return scores
+    return _openai_predicates(clean_ctx, conditions)
 
 
 # ---------------------------------------------------------------------------
@@ -197,6 +207,14 @@ def log_gate_event(trace_path: Path, record: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 # Gate Handlers
 # ---------------------------------------------------------------------------
+def _emit_prompt_context(matched: list[dict[str, Any]], scores: dict[str, float]) -> None:
+    if not matched:
+        return
+    pointers = [f"- Load `{item['inject_path']}` (Routing score: {scores[item['id']]:.2f})" for item in matched]
+    context = "[System-1 Conditional Router] Relevant skills detected for this prompt:\n" + "\n".join(pointers)
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}}))
+
+
 def handle_user_prompt_submit(payload: dict[str, Any], cfg: dict[str, Any], trace_path: Path) -> int:
     t0 = time.time()
     gate = cfg.get("gates", {}).get("prompt_skill_router", {})
@@ -215,11 +233,6 @@ def handle_user_prompt_submit(payload: dict[str, Any], cfg: dict[str, Any], trac
         return 0
 
     matched = [c for c in conditions if scores.get(c["id"], 0.0) >= threshold]
-    injected_Pointers = [
-        f"- Load `{c['inject_path']}` (Match confidence: {scores[c['id']]:.2f})"
-        for c in matched
-    ]
-
     log_gate_event(
         trace_path,
         {
@@ -232,19 +245,8 @@ def handle_user_prompt_submit(payload: dict[str, Any], cfg: dict[str, Any], trac
         },
     )
 
-    if mode == "active" and injected_Pointers:
-        context_msg = (
-            "[System-1 Conditional Router] Relevant skills detected for this prompt:\n"
-            + "\n".join(injected_Pointers)
-        )
-        print(
-            json.dumps({
-                "hookSpecificOutput": {
-                    "hookEventName": "UserPromptSubmit",
-                    "additionalContext": context_msg,
-                }
-            })
-        )
+    if mode == "active":
+        _emit_prompt_context(matched, scores)
     return 0
 
 
@@ -273,6 +275,16 @@ def handle_pre_tool_use(payload: dict[str, Any], cfg: dict[str, Any], trace_path
     return 0
 
 
+def _classify_stop(tail_paragraph: str, gate: dict[str, Any]) -> dict[str, Any]:
+    if ANNOUNCING_STOP_RE.search(tail_paragraph):
+        return {"provider": "tier0_regex", "top_choice": "announcing_unexecuted_work", "confidence": 0.99}
+    return classify_choice(
+        tail_paragraph,
+        gate.get("question", "How does the assistant's final paragraph end this turn?"),
+        gate.get("choices", ["completed_work_or_final_answer", "waiting_for_user_decision_or_clarification", "announcing_unexecuted_work"]),
+    )
+
+
 def handle_stop_gate(payload: dict[str, Any], cfg: dict[str, Any], trace_path: Path) -> int:
     t0 = time.time()
     if payload.get("stop_hook_active"):
@@ -290,27 +302,11 @@ def handle_stop_gate(payload: dict[str, Any], cfg: dict[str, Any], trace_path: P
     if QUESTION_ENDING_RE.search(tail_paragraph):
         return 0
 
-    # Tier 0 Fast-Path: Explicit regex match for "I will now run..." at the very end of the turn
-    tier0_hit = bool(ANNOUNCING_STOP_RE.search(tail_paragraph))
-
-    result = {"provider": "tier0_regex", "top_choice": "announcing_unexecuted_work", "confidence": 0.99}
-    if not tier0_hit:
-        try:
-            result = classify_choice(
-                tail_paragraph,
-                gate.get("question", "How does the assistant's final paragraph end this turn?"),
-                gate.get(
-                    "choices",
-                    [
-                        "completed_work_or_final_answer",
-                        "waiting_for_user_decision_or_clarification",
-                        "announcing_unexecuted_work",
-                    ],
-                ),
-            )
-        except Exception as exc:
-            log_gate_event(trace_path, {"hook": "Stop", "error": str(exc)})
-            return 0
+    try:
+        result = _classify_stop(tail_paragraph, gate)
+    except Exception as exc:
+        log_gate_event(trace_path, {"hook": "Stop", "error": str(exc)})
+        return 0
 
     should_block = (
         result["top_choice"] == gate.get("block_on", "announcing_unexecuted_work")

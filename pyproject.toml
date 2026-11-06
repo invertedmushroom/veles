@@ -1,0 +1,13 @@
+[project]
+name = "three"
+version = "0.1.0"
+description = "Reusable agent harness and project context template"
+readme = "README.md"
+authors = [
+    { name = "invertedmushroom", email = "u.zotler@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = []
+
+[tool.uv]
+package = false

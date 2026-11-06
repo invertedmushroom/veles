@@ -1,10 +1,14 @@
 # Development Tooling
-@META subsystem=tooling | globs=[".mcp.json", ".gitignore", ".harness/tools/**"] | specialist=".harness/tools/ast-grep.md"
+@META subsystem=tooling | globs=[".mcp.json", ".codex/config.toml", "pyproject.toml", ".vscode/**", ".gitignore", ".harness/tools/**"] | specialist=".harness/tools/ast-grep.md"
 
 ## Ownership and storage
 
 - `CONSTITUTION.md`, `AGENTS.md`, and `CLAUDE.md`: identical project instructions, including the RTK default and graph workflow pointer.
 - `.mcp.json`: project MCP server configuration; launches `code-review-graph==2.3.9` with `uvx` and `.context/mcp_context_server.py` with `uv run` from the repository root.
+- `.codex/config.toml`: matching Codex MCP launch definitions; omit `cwd` and open the client at the repository root. In the installed Codex runtime, `cwd = ".."` starts the context server outside the checkout: native MCP discovery returns zero tools. Removing that override restores all four tools. The client must trust the project before loading its configuration. Regression tests compare command/argument parity against `.mcp.json` and reject a working-directory override.
+- `pyproject.toml`: non-package uv project (`package = false`); `uv sync --locked` creates `.venv` without inventing an application module. `uv.lock` tracks project resolution; inline script dependencies remain separate.
+- `.vscode/settings.json`: `${workspaceFolder}/.venv` interpreter directory, portable between checkouts and operating systems.
+- `.context/plan.md`: required session handoff and adoption checklist. It is versioned input to static validation, not a generated local artifact.
 - `.code-review-graph/`: ignored, rebuildable local graph and generated artifacts. It is not the sole copy of a contract or architectural decision.
 - `.autoresearch/traces/`: ignored local evaluation traces and live hook logs.
 - `.context/**/*.md`: versioned subsystem contracts and operational knowledge.
@@ -19,6 +23,8 @@
 3. Use `query_graph_tool` for specific `callers_of`, `callees_of`, `references_to`, or `tests_for` relationships. Use `get_impact_radius_tool` before cross-file edits and `detect_changes_tool` for reviews.
 4. Set `detail_level="minimal"` where supported. Narrow targets, depth, and result limits; expand only when the initial result leaves a specific question unanswered.
 5. Verify findings against current source. Missing edges or an empty result do not establish that a change is safe.
+
+The local graph build indexes tracked source files. Newly created untracked tests may be absent from its coverage relationships even after a full rebuild; verify them through the current source and executable test results.
 
 The graph server exposes these seven tools: `build_or_update_graph_tool`, `get_minimal_context_tool`, `get_impact_radius_tool`, `query_graph_tool`, `detect_changes_tool`, `list_graph_stats_tool`, and `get_docs_section_tool`.
 
@@ -37,6 +43,7 @@ RTK and ast-grep use the executables on PATH. Graph embeddings and external mode
 ## Verification
 
 - Run the version, build, status, update, and structural-search commands in `README.md` from the repository root.
+- Run `rtk proxy uv sync --locked` and use `rtk proxy uv run python ...` for checks with the local interpreter.
 - Check that `.mcp.json` parses and that both servers initialize with their configured tool sets; exercise graph statistics, `suggest_agent`, and `find_relevant_context`.
 - Confirm that `.code-review-graph/` and `.autoresearch/traces/` are ignored.
 - Run `rtk proxy python .autoresearch/prepare_and_eval.py --check-only` for static checks without evaluation side effects. It enforces byte-identical constitution mirrors, required tooling files, and gate injection targets that are existing files within the repository.

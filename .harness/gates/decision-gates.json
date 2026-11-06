@@ -14,26 +14,31 @@
         {
           "id": "grounded-prm-debugger",
           "inject_path": ".harness/specialists/grounded-prm-debugger.md",
+          "keywords": ["bug", "bugs", "debug", "debugging", "failure", "failing", "flaky", "crash", "regression", "deadlock", "race condition", "slow"],
           "condition": "The user is reporting a bug, test failure, flaky behavior, crash, or performance regression that needs diagnosis."
         },
         {
           "id": "system-architect-atam",
           "inject_path": ".harness/specialists/system-architect-atam.md",
+          "keywords": ["design", "architecture", "architectural", "coupling", "cohesion", "seam", "seams", "trade-offs", "tradeoff", "non-functional"],
           "condition": "The user wants to design system architecture, evaluate module seams or coupling/cohesion, or analyze non-functional quality trade-offs."
         },
         {
           "id": "cmcts-solver",
           "inject_path": ".harness/specialists/cmcts-solver.md",
+          "keywords": ["implement", "implementing", "implementation", "state machine", "concurrency", "refactor", "refactoring", "complex feature"],
           "condition": "The request involves implementing a complex feature, state machine, concurrency logic, or multi-file refactoring."
         },
         {
           "id": "review-tribunal",
           "inject_path": ".harness/review-tribunal/00-orchestrator.md",
+          "keywords": ["review", "audit", "pull request", "git diff"],
           "condition": "The user is asking to review a pull request, audit a git diff, or check security boundaries and design trade-offs."
         },
         {
           "id": "ast-grep",
           "inject_path": ".harness/tools/ast-grep.md",
+          "keywords": ["ast", "ast-grep", "structural search", "codemod", "codemods", "lint rule"],
           "condition": "The user wants to perform syntax-aware structural code search, repeated AST codemods, or write an executable lint rule."
         }
       ]
