@@ -8,6 +8,11 @@ optional domain conditions. `.harness/gates/routing.py` supplies one determinist
 keyword/glob matcher to prompt routing and MCP recommendation. It contains no
 domain names or application path assumptions.
 
+Globs match slash-normalized, case-folded path tokens using Python `fnmatch`.
+A leading `**/` may also match zero directories: `**/sw.*` matches both `sw.js`
+and `public/sw.js`. Other pattern behavior retains `fnmatch` semantics; this is
+not a full gitignore matcher.
+
 Explicit keyword or glob matches score `1.0` offline. Custom prompt conditions
 without either retain description-overlap scoring. These heuristics do not
 interpret negation or provide calibrated confidence. MCP uses registered priority

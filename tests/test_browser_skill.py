@@ -53,6 +53,12 @@ class BrowserSkillTests(unittest.TestCase):
             with self.subTest(prompt=prompt):
                 self.assertNotIn("typescript-browser-apps", self.matched(prompt))
 
+    def test_root_and_nested_worker_paths_route_without_keywords(self):
+        for prompt in ("sw.js", "service-worker.mjs", "public/sw.js", r"public\service-worker.js", "Review `SW.JS`."):
+            with self.subTest(prompt=prompt):
+                self.assertIn("typescript-browser-apps", self.matched(prompt))
+                self.assertEqual(self.gate.routing.recommend(ROOT, prompt)["specialist"], SPECIALIST)
+
     def test_browser_and_debugger_can_load_together(self):
         self.assertTrue({"typescript-browser-apps", "grounded-prm-debugger"}.issubset(self.matched("Debug an IndexedDB crash.")))
 

@@ -63,6 +63,18 @@ class DomainRegistryTests(unittest.TestCase):
                 self.assertEqual(self.registry.offline_score(signal, self.domain), 1.0)
                 self.assertEqual(self.registry.recommend(self.root, signal)["specialist"], self.domain["inject_path"])
 
+    def test_leading_globstar_matches_root_and_nested_paths(self):
+        self.domain.update(keywords=[], globs=["**/artifact.rule"])
+        self.write_registry()
+        for signal in ("artifact.rule", "nested/artifact.rule", "deep/nested/artifact.rule", r"nested\artifact.rule", "Review `ARTIFACT.RULE`."):
+            with self.subTest(signal=signal):
+                self.assertTrue(self.registry.matches(signal, self.domain))
+                self.assertEqual(self.registry.offline_score(signal, self.domain), 1.0)
+                self.assertEqual(self.context_server().suggest_agent(signal)["specialist"], self.domain["inject_path"])
+        for signal in ("artifacts.rule", "nested/artifact.rules", "unrelated.txt"):
+            with self.subTest(signal=signal):
+                self.assertFalse(self.registry.matches(signal, self.domain))
+
     def test_unrelated_substrings_use_registered_fallback(self):
         self.assertFalse(self.registry.matches("borrow checkers", self.domain))
         self.assertEqual(self.registry.recommend(self.root, "plain prose")["specialist"], self.fallback["inject_path"])

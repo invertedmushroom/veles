@@ -52,6 +52,13 @@ Tests cover native client adapters, routing, mocked provider protocols, MCP
 configuration parity, and static checks. Specialist evaluations in
 `.context/evals/typescript-browser-apps/` run explicitly in temporary workspaces.
 
+Static-validation fixtures copy the evaluator and required files before importing
+the evaluator from that temporary checkout. Routing/process helpers and derived
+paths therefore bind to the fixture. Reassigning `ROOT` after import does not
+reload helper modules or recompute derived paths. If a test changes helper source
+or needs a missing helper to bind as `None`, import a fresh evaluator from the
+fixture. Required-file checks still detect deletion after a helper was loaded.
+
 ## Behavioral evaluation seam
 
 `.autoresearch/prepare_and_eval.py` loads optional `tasks.json`. No active task
@@ -103,7 +110,8 @@ new specialist without changing Python routing code.
 
 Each condition supplies `id`, `condition`, `inject_path`, and `cold_memory`.
 Optional `references` lists supporting files. `keywords` use case-insensitive
-word boundaries; `globs` use Python `fnmatch` semantics on slash-normalized path tokens. `priority` chooses a
+word boundaries; `globs` use Python `fnmatch` on slash-normalized path tokens,
+with a leading `**/` also matching zero directories. `priority` chooses a
 single MCP recommendation (higher wins; configuration order breaks ties).
 `paradigm` selects the reasoning notation; at most one condition can set
 `fallback: true`. Prompt hooks can inject several matching specialists.

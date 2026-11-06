@@ -83,8 +83,9 @@ def matches(signal: str, condition: dict[str, Any]) -> bool:
     )
     paths = [part.strip("\"'`.,;:()[]").replace("\\", "/").casefold() for part in signal.split()]
     glob_match = any(
-        fnmatch.fnmatchcase(path, pattern.casefold())
+        fnmatch.fnmatchcase(path, candidate)
         for path in paths for pattern in condition.get("globs", [])
+        for candidate in {pattern.casefold(), pattern.casefold().removeprefix("**/")}
     )
     return keyword_match or glob_match
 

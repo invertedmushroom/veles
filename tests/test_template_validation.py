@@ -36,9 +36,8 @@ class StaticValidationTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="three-validation-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / "repo"
-        self.module = load_script("evaluator_under_test", REPO_ROOT / EVALUATOR_PATH)
-        core = [path.relative_to(REPO_ROOT) for path in self.module.REQUIRED_FILES]
-        required = [path.relative_to(REPO_ROOT) for path in self.module.get_required_files()]
+        source_evaluator = load_script("evaluator_source", REPO_ROOT / EVALUATOR_PATH)
+        required = [path.relative_to(REPO_ROOT) for path in source_evaluator.get_required_files()]
         paths = set(required) | set(TOOLING_FILES) | {
             EVALUATOR_PATH, Path("AGENTS.md"), Path("CLAUDE.md")
         }
@@ -46,8 +45,7 @@ class StaticValidationTests(unittest.TestCase):
             destination = self.root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO_ROOT / relative, destination)
-        self.module.ROOT = self.root
-        self.module.REQUIRED_FILES = [self.root / path for path in core]
+        self.module = load_script("evaluator_under_test", self.root / EVALUATOR_PATH)
         self.gates_path = self.root / ".harness/gates/decision-gates.json"
         self.gates_config = json.loads(self.gates_path.read_text(encoding="utf-8"))
 
@@ -72,6 +70,28 @@ class StaticValidationTests(unittest.TestCase):
 
     def test_valid_template_passes(self):
         self.assertEqual(self.module.validate_static_architecture(), [])
+
+    def test_evaluator_helpers_are_bound_to_fixture(self):
+        self.assertEqual(self.module.ROOT, self.root)
+        self.assertEqual(self.module.TRACES_DIR, self.root / ".autoresearch/traces")
+        for helper, relative in ((self.module.routing, ".harness/gates/routing.py"), (self.module.task_process, ".autoresearch/task_process.py")):
+            with self.subTest(helper=relative):
+                self.assertEqual(Path(helper.__file__).resolve(), (self.root / relative).resolve())
+
+    def test_missing_helpers_are_reported_in_process_and_on_fresh_import(self):
+        for attribute, relative in (("routing", ".harness/gates/routing.py"), ("task_process", ".autoresearch/task_process.py")):
+            with self.subTest(helper=relative):
+                path = self.root / relative
+                original = path.read_bytes()
+                path.unlink()
+                try:
+                    errors = self.module.validate_static_architecture()
+                    self.assertTrue(any("MISSING_REQUIRED_FILE" in error and path.name in error for error in errors), errors)
+                    fresh = load_script("evaluator_missing_helper", self.root / EVALUATOR_PATH)
+                    self.assertIsNone(getattr(fresh, attribute))
+                    self.assertTrue(any("MISSING_REQUIRED_FILE" in error and path.name in error for error in fresh.validate_static_architecture()))
+                finally:
+                    path.write_bytes(original)
 
     def install_domain(self):
         condition = {
