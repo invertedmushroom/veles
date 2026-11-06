@@ -63,6 +63,9 @@ def find_relevant_context(query: str) -> list[dict[str, str]]:
 def suggest_agent(task_or_file_path: str) -> dict[str, str]:
     """Recommend the Tier 2 Specialist and Tier 3 spec based on task signals or file paths."""
     signal = task_or_file_path.lower()
+    browser_route = _browser_specialist_route(signal)
+    if browser_route:
+        return browser_route
     if any(k in signal for k in ("bug", "fail", "flaky", "regression", "slow", "error")):
         return {
             "specialist": ".harness/specialists/grounded-prm-debugger.md",
@@ -85,6 +88,24 @@ def suggest_agent(task_or_file_path: str) -> dict[str, str]:
         "specialist": ".harness/specialists/cmcts-solver.md",
         "cold_memory": ".context/architecture.l1-l3.md",
         "paradigm": "CHUNKED_SYMBOLISM",
+    }
+
+
+def _browser_specialist_route(signal: str) -> dict[str, str] | None:
+    """Reuse the prompt router's browser keywords instead of maintaining a second list."""
+    config_path = REPO_ROOT / ".harness" / "gates" / "decision-gates.json"
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        conditions = config["gates"]["prompt_skill_router"]["conditions"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    browser = next((item for item in conditions if item.get("id") == "typescript-browser-apps"), {})
+    if not any(re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", signal, re.IGNORECASE) for word in browser.get("keywords", [])):
+        return None
+    return {
+        "specialist": browser["inject_path"],
+        "cold_memory": ".context/subsystems/browser-runtime.md",
+        "paradigm": "CONCEPTUAL_CHAINING",
     }
 
 

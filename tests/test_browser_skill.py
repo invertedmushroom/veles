@@ -1,0 +1,72 @@
+from contextlib import redirect_stdout
+import importlib.util
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SPECIALIST = ".harness/specialists/typescript-browser-apps.md"
+REFERENCES = (".context/subsystems/browser-runtime.md", ".context/subsystems/pwa-delivery.md")
+
+
+def load_script(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class BrowserSkillTests(unittest.TestCase):
+    def setUp(self):
+        self.gate = load_script("browser_skill_gate", ROOT / ".harness/gates/run_gate.py")
+        self.config = self.gate.load_configuration()
+        self.conditions = self.config["gates"]["prompt_skill_router"]["conditions"]
+
+    def matched(self, prompt):
+        with patch.dict(os.environ, {}, clear=True):
+            scores = self.gate.classify_predicates(prompt, self.conditions)
+        threshold = self.config["gates"]["prompt_skill_router"]["threshold"]
+        return {key for key, value in scores.items() if value >= threshold}
+
+    def test_browser_boundaries_route_without_credentials(self):
+        prompts = (
+            "Fix IndexedDB migration.", "Handle OPFS quota failure.",
+            "Dispose Web Workers when the panel closes.", "Update the PWA installation flow.",
+            "Release the camera after disposal.", "Restrict iframe access to browser storage.",
+            "Change MessagePort input validation.", "Review src/kernel/journal.ts.",
+            "Implement service worker update handling.", "Change the web app manifest identity.",
+        )
+        for prompt in prompts:
+            with self.subTest(prompt=prompt):
+                self.assertIn("typescript-browser-apps", self.matched(prompt))
+
+    def test_unrelated_work_does_not_load_browser_specialist(self):
+        for prompt in ("Refactor a TypeScript sorting helper.", "Edit the Cargo manifest.", "Resume the project plan."):
+            with self.subTest(prompt=prompt):
+                self.assertNotIn("typescript-browser-apps", self.matched(prompt))
+
+    def test_browser_and_debugger_can_load_together(self):
+        self.assertTrue({"typescript-browser-apps", "grounded-prm-debugger"}.issubset(self.matched("Debug an IndexedDB crash.")))
+
+    def test_prompt_hook_injects_existing_specialist(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+            output = StringIO()
+            with redirect_stdout(output):
+                self.gate.handle_user_prompt_submit({"prompt": "Fix OPFS quota handling."}, self.config, Path(temporary) / "trace.jsonl")
+            decision = json.loads(output.getvalue())
+        self.assertIn(SPECIALIST, decision["hookSpecificOutput"]["additionalContext"])
+        self.assertTrue((ROOT / SPECIALIST).is_file())
+
+    def test_validator_requires_specialist_and_domain_references(self):
+        evaluator = load_script("browser_skill_evaluator", ROOT / ".autoresearch/prepare_and_eval.py")
+        required = {path.relative_to(ROOT).as_posix() for path in evaluator.REQUIRED_FILES}
+        self.assertTrue({SPECIALIST, *REFERENCES}.issubset(required))
+        self.assertEqual(evaluator.validate_static_architecture(), [])
+
+if __name__ == "__main__":
+    unittest.main()

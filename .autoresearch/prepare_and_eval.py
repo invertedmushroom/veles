@@ -33,6 +33,7 @@ REQUIRED_FILES = [
     ROOT / ".harness" / "specialists" / "system-architect-atam.md",
     ROOT / ".harness" / "specialists" / "cmcts-solver.md",
     ROOT / ".harness" / "specialists" / "grounded-prm-debugger.md",
+    ROOT / ".harness" / "specialists" / "typescript-browser-apps.md",
     ROOT / ".harness" / "review-tribunal" / "00-orchestrator.md",
     ROOT / ".harness" / "tools" / "ast-grep.md",
     ROOT / ".harness" / "gates" / "decision-gates.json",
@@ -44,10 +45,11 @@ REQUIRED_FILES = [
     ROOT / ".context" / "plan.md",
     ROOT / ".context" / "design-lore-taxonomy.json",
     ROOT / ".context" / "symptom-cause-fix.md",
-    ROOT / ".context" / "subsystems" / "00-subsystem-template.md",
     ROOT / ".context" / "subsystems" / "tooling.md",
     ROOT / ".context" / "subsystems" / "browser-kernel.md",
     ROOT / ".context" / "subsystems" / "execution-protocol.md",
+    ROOT / ".context" / "subsystems" / "browser-runtime.md",
+    ROOT / ".context" / "subsystems" / "pwa-delivery.md",
 ]
 
 

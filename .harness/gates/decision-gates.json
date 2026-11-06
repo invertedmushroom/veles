@@ -12,6 +12,12 @@
       "description": "Zero-context-load pointer router: evaluates specialist trigger conditions outside the main LLM context and injects only matching .harness/ files.",
       "conditions": [
         {
+          "id": "typescript-browser-apps",
+          "inject_path": ".harness/specialists/typescript-browser-apps.md",
+          "keywords": ["typescript-browser-apps", "indexeddb", "opfs", "web worker", "web workers", "service worker", "service workers", "pwa", "browser storage", "browser persistence", "browser runtime", "browser lifecycle", "browser capabilities", "browser kernel", "src/kernel", "src/ui", "src/protocol", "postmessage", "messageport", "iframe", "camera", "wake lock", "fullscreen", "manifest.webmanifest", "web app manifest", "installed app"],
+          "condition": "The task changes a TypeScript browser app's runtime input validation, browser storage or migrations (IndexedDB/OPFS), Worker/message boundaries, resource lifetimes, suspend/resume or device capabilities, iframe sandboxes, or PWA manifest, installation, caching, offline behavior, or service-worker updates."
+        },
+        {
           "id": "grounded-prm-debugger",
           "inject_path": ".harness/specialists/grounded-prm-debugger.md",
           "keywords": ["bug", "bugs", "debug", "debugging", "failure", "failing", "flaky", "crash", "regression", "deadlock", "race condition", "slow"],

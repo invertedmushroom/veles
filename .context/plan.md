@@ -1,76 +1,59 @@
-# Active Implementation Plan & Cross-Harness Frontier (`plan.md`)
+# Veles implementation frontier
 @META tier=3 | status=IN_PROGRESS | current_milestone=M1 | last_updated=2026-11-06
 
-<!--
-CROSS-HARNESS RESUMPTION RULE:
-1. This file is the single source of truth for execution progress across sessions and harnesses.
-2. `.context/architecture.l1-l3.md` and `.context/subsystems/*.md` define the target/implemented contracts.
-3. Before ending a session or completing a milestone slice, update:
-   - `@CURRENT_FRONTIER` (what is next + exact verification command)
-   - `@MILESTONE_CHECKLIST` (`[x]` only when verified by an executable test)
-   - `@DEVIATIONS_LOG` (any deliberate departure from the initial plan)
--->
+## Current frontier
 
-## 1. @CURRENT_FRONTIER (Start Here in a Fresh Session)
-- **Active Milestone:** `M1 — Browser-Owned Workspace & Single-Writer Kernel Store`
-- **Last Completed Slice:** `M0` — Protocol types (`src/protocol/types.ts`), runtime validators (`src/protocol/validation.ts`), and crash-window unit tests (`tests/protocol.test.ts`).
-- **First Command to Run on Resume:**
-  ```bash
-  rtk proxy python .autoresearch/prepare_and_eval.py --check-only && rtk proxy npx tsx --test tests/protocol.test.ts
-  ```
-- **Immediate Next Deliverable (`M1.1`):**
-  Implement `src/kernel/journal.ts` and `src/kernel/opfs-blobs.ts` (Monotonic `RunJournal` + SHA-256 content-addressed blob store with an in-memory/IndexedDB adapter for Node/browser tests).
+- **Objective:** Browser-owned durable agent state with ephemeral remote execution.
+- **Blocker:** Both application suites fail during TypeScript parsing. Examples include `ProtocolCommandRequest<TPayload unknown>` and `Promise<Uint8Array null |>`; related declarations in `src/kernel/journal.ts` also need repair.
+- **Next task:** Repair syntax in the existing protocol/kernel files, then execute both suites and address failures before claiming M0/M1 completion.
+- **Present drafts:** `src/protocol/types.ts`, `src/protocol/validation.ts`, `src/kernel/journal.ts`, `src/kernel/blobs.ts`, `src/kernel/lock.ts`.
+- **Verified, 2026-11-06:** Static harness validation and five browser-routing tests pass. Application assertions do not execute.
 
----
+```sh
+rtk proxy python .autoresearch/prepare_and_eval.py --check-only
+rtk proxy python -m unittest discover -s tests -v
+rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-m1.test.ts
+```
 
-## 2. @MILESTONE_CHECKLIST (Grounded in Draft v0.1 + 10 Verification Scenarios)
+Update this frontier, milestones, and verification results at handoff. Mark
+completion only after the corresponding check executes successfully.
 
-### M0 — Repository Adoption & Protocol Contract `[COMPLETED]`
-- [x] 3-Tier Notebook-Native harness (`CONSTITUTION.md`, `.harness/`, `.context/`, `.autoresearch/`).
-- [x] Tier 3 specs for `SYS-KERNEL` (`.context/subsystems/browser-kernel.md`) and `SYS-PROTO` (`.context/subsystems/execution-protocol.md`).
-- [x] Pure TypeScript wire protocol & COMET state transitions (`src/protocol/types.ts`, `src/protocol/validation.ts`).
-- [x] Basis-path tests for state transitions, Stage-4 spoofing rejection, path confinement, and Scenario 4 crash-recovery matrix (`tests/protocol.test.ts`).
+## Milestones
 
-### M1 — Browser-Owned Workspace (`src/kernel/`) `[ACTIVE]`
-- [ ] `M1.1`: Monotonic `RunJournal` store + schema validation (`src/kernel/journal.ts`).
-- [ ] `M1.2`: Content-addressed SHA-256 blob store (`src/kernel/blobs.ts`) + tree manifest snapshots.
-- [ ] `M1.3`: Multi-tab single-writer coordinator (`src/kernel/lock.ts` using `navigator.locks` + `BroadcastChannel` read-only observer fallback).
-- [ ] `M1.4`: Atomic workspace export/import bundle (`src/kernel/archive.ts`).
-- [ ] **Locked Acceptance Scenarios:**
-  - [ ] **Scenario 5:** Opening the same workspace in two tabs forces Tab 2 into `ReadOnly_Observer` mode (`ERR_WORKSPACE_LOCKED_BY_OTHER_TAB` on writes).
-  - [ ] **Scenario 6:** Storage quota exceeded / denied aborts transaction cleanly without corrupting `headSeq` or falsely reporting save success.
-  - [ ] **Scenario 7:** Corrupted or schema-invalid workspace import bundle is rejected atomically.
+| Milestone | Present | Remaining |
+| :--- | :--- | :--- |
+| M0: Protocol | Draft types, validators, transitions, recovery resolver; `tests/protocol.test.ts` | Syntax repair, passing suite, validation coverage review |
+| M1: Workspace | Draft store, blobs, memory backends, Web Locks adapter; `tests/kernel-m1.test.ts` | Passing suite; IndexedDB/OPFS backends; real browser durability and coordination |
+| M2: Agent loop | Protocol definitions | Worker loop, committed-state context builder, provider adapter, cancellation |
+| M3: Tools/preview | Target approval and protocol contracts | Tool registry, intent/dispatched checkpoints, approvals, isolated iframe |
+| M4: Gateway | Target protocol contract | Ephemeral HTTP streaming, independent capability enforcement, bounded execution/cleanup |
+| M5: UI/integration | No UI source | Worker-connected UI and end-to-end scenarios |
 
-### M2 — Browser-Native Agent Loop (`src/kernel/runtime.ts` & `src/inference/`) `[PENDING]`
-- [ ] `M2.1`: Web Worker `BrowserKernel` command/event loop (`src/kernel/runtime.ts`).
-- [ ] `M2.2`: `ContextBuilder` reconstructing LLM messages strictly from committed journal state.
-- [ ] `M2.3`: `OpenAICompatibleAdapter` (`src/inference/openai-compatible.ts`) normalizing text deltas, tool calls, usage, and `AbortController` cancellation.
-- [ ] **Locked Acceptance Scenarios:**
-  - [ ] **Scenario 3:** Reloading browser mid-stream preserves committed messages and transitions the in-flight run to `interrupted`.
-  - [ ] **Scenario 9:** Switching inference providers/models between runs works without state leakage.
+- [x] Harness mirror, required-file, and injection-path validation.
+- [x] Five browser specialist routing/registration tests.
+- [ ] Protocol suite executes and passes.
+- [ ] Kernel suite executes and passes with memory backends.
+- [ ] Real browser persistence and cross-tab integration checks pass.
 
-### M3 — Local Tool Execution, Approvals, & Sandboxed Preview `[PENDING]`
-- [ ] `M3.1`: Tool registry with `effectClass: "pure_read" | "idempotent_write" | "non_idempotent"` (`src/tools/`).
-- [ ] `M3.2`: `awaiting_approval` state gate + `ToolIntentLogged` pre-effect checkpointing.
-- [ ] `M3.3`: Isolated preview host (`<iframe sandbox="allow-scripts">` without `allow-same-origin`).
-- [ ] **Locked Acceptance Scenarios:**
-  - [ ] **Scenario 4 (Local):** Tab closure after `ToolIntentLogged` / `ToolDispatched` never auto-replays a `non_idempotent` tool.
-  - [ ] **Scenario 8 (Local):** Preview iframe cannot access `indexedDB` or `navigator.storage` or bypass tool approval.
+## Acceptance scenarios
 
-### M4 — Ephemeral Execution Gateway (`services/gateway/`) `[PENDING]`
-- [ ] `M4.1`: Stateless HTTP/SSE gateway with per-boot `gatewayInstanceId` and capability scope enforcement.
-- [ ] `M4.2`: Sandboxed subprocess execution with timeout, output byte cap, and ephemeral temp-dir reaper.
-- [ ] **Locked Acceptance Scenarios:**
-  - [ ] **Scenario 1 & 2:** Killing gateway during inference or tool execution recovers deterministically on reconnect.
-  - [ ] **Scenario 4 (Gateway):** Browser crash before Stage-4 ack reconciles via `execution.status(opId)` if gateway is alive, or transitions to `uncertain_tool_outcome` if gateway restarted.
-  - [ ] **Scenario 8 (Gateway) & 10:** Unauthorized tool scopes rejected; zero user content retained after operation expiry.
+| Scenario | Required observation | Current evidence |
+| :--- | :--- | :--- |
+| 1 | Gateway loss during inference recovers deterministically | Not implemented |
+| 2 | Gateway loss during tool execution has a defined outcome | Not implemented |
+| 3 | Reload preserves committed state and interrupts the active run | Worker/persistence integration pending |
+| 4 | Dispatched non-idempotent tools are never blindly replayed after gateway restart | Draft protocol assertions; suite cannot parse |
+| 5 | A second tab is a read-only observer and cannot mutate the workspace | Draft memory-lock test; browser check pending |
+| 6 | Quota failure preserves committed metadata and file mappings | Draft memory-backend test; browser storage check pending |
+| 7 | Corrupt archives are rejected without publishing invalid state | Draft kernel test; suite cannot parse |
+| 8 | Preview origin isolation and gateway capability enforcement hold | Draft lexical path test; iframe/gateway pending |
+| 9 | Provider/model switching preserves run isolation | Not implemented |
+| 10 | Gateway expiry retains no user content | Not implemented |
 
-### M5 — End-to-End UI & Hardening `[PENDING]`
-- [ ] Minimal web UI (`src/ui/`) connected via `MessagePort` to the Web Worker Kernel.
-- [ ] Full 10-scenario regression drill wired into `.autoresearch/tasks.json`.
+## Decisions and handoff notes
 
----
-
-## 3. @DEVIATIONS_LOG (Deliberate Departures & Review Hardening)
-- **`2026-11-06 [Module Layout]`:** Collapsed the 5 proposed packages (`agent`, `workspace`, `inference`, `tools`, `protocol`) into `src/protocol/` and `src/kernel/` for M0–M2 to minimize cross-package coupling and diff heterogeneity until a second consumer exists.
-- **`2026-11-06 [State Machine]`:** Added explicit `ToolIntentLogged` vs. `ToolDispatched` journal events so Crash Scenario 4 can distinguish pre-dispatch crashes from in-flight gateway crashes.
+- Keep `src/protocol/` and `src/kernel/` seams until a second consumer justifies more packages.
+- Preserve distinct `ToolIntentLogged` and `ToolDispatched` records for crash recovery.
+- Archive methods are drafted in `WorkspaceKernelStore`; no separate `archive.ts` exists.
+- Reusable skill benchmarks and blank authoring scaffolds are maintained in the separate template.
+- Earlier M0 completion claims were not supported by this checkout's executable tests; this plan records the observed baseline.
