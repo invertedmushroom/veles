@@ -1,54 +1,54 @@
-# Living Architecture: Browser-Native Agent Harness
-@META tier=3 | standard=ISO_42010_COMET | foundation=invertedmushroom/three | primary_lang=TypeScript
+# Veles architecture
+@META tier=3 | primary_lang=TypeScript | status=Draft_Implementation
 
-## LEVEL 1: System Context & Authority Invariant
-- **System Purpose:** Browser-native AI agent harness with browser-owned durable state (`IndexedDB` + `OPFS`) and stateless, ephemeral remote execution (`Gateway`).
-- **Core Authority Law:** The browser Web Worker is the single durable authority for conversations, workspace files, checkpoints, approvals, and the run journal. The gateway is strictly ephemeral and must never be required to reconstruct a committed workspace.
-- **Quality Attribute Priority (ATAM):** `1. Crash/Recovery Integrity > 2. Origin & Capability Security > 3. Provider/Model Independence > 4. Latency`
-- **Verification Gate Commands:**
-  - `Static Harness Check`: `rtk proxy python .autoresearch/prepare_and_eval.py --check-only`
-  - `Type & Lint Check`: `rtk pnpm typecheck`
-  - `Scenario Suite`: `rtk pnpm test:scenarios`
+## L1: Purpose and observed status
 
----
+**Target:** A browser Worker owns durable workspace and agent state in IndexedDB
+and OPFS. UI code consumes typed projections. Remote inference/tool execution is
+ephemeral and cannot become the authority for committed state.
 
-## LEVEL 2: Deep Module Seam Map (Coupling Target: `Data Coupled` Only)
+**Priorities:** Crash/recovery integrity, origin/capability isolation, provider
+independence, then latency.
 
-| Subsystem ID | Path Glob | Runtime Host | Public Seam / Port | Single-Writer Authority | Detailed Spec |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `SYS-KERNEL` | `src/kernel/**` | Browser Web Worker | `dispatch(cmd: KernelCmd) -> AsyncIterable<KernelEvent>` | `navigator.locks("ws:<id>")` -> `IndexedDB` + `OPFS` | `subsystems/browser-kernel.md` |
-| `SYS-PROTO` | `src/protocol/**` | Shared (Pure TS) | `validateCmd()`, `validateEvent()`, `ProtocolEnvelope` | Stateless Pure Schema | `subsystems/execution-protocol.md` |
-| `SYS-GATEWAY` | `services/gateway/**` | Ephemeral Node/Bun/Rust | `POST /v1/inference`, `POST /v1/tools/execute`, `GET /v1/operations/:id` | Ephemeral Process Memory (`gatewayInstanceId`) | `subsystems/execution-protocol.md` |
-| `SYS-UI` | `src/ui/**` | Browser Main Thread | `MessagePort` to Worker + `<iframe sandbox="allow-scripts">` | Ephemeral View Projection | `subsystems/browser-kernel.md` |
+Five TypeScript files contain protocol/kernel drafts. Both application test files
+stop at malformed declarations. Browser storage adapters, a Worker loop, gateway,
+and UI are not implemented. Harness checks are separate from application proof.
 
----
-
-## LEVEL 3: COMET Run Statechart & Crash-Window Flows (`@FLOW` & `!INV`)
-
-### Run Lifecycle Statechart (`State --event[guard] / journal_action--> NextState`)
-```text
-[created] --start[lock_acquired] / append(RunPreparing)--> [preparing]
-[preparing] --ctx_ready / append(CheckpointCommitted)--> [inferring]
-[inferring] --tool_call[policy==auto] / append(ToolIntentLogged)--> [executing_tool]
-[inferring] --tool_call[policy==ask] / append(ApprovalRequested)--> [awaiting_approval]
-[awaiting_approval] --approved / append(ToolIntentLogged)--> [executing_tool]
-[awaiting_approval] --denied / append(ToolDenied)--> [inferring]
-[executing_tool] --result_ok / append_atomic(BlobHash + ToolResultCommitted)--> [inferring]
-[executing_tool] --crash_or_disconnect[effect==non_idempotent] / append(OutcomeUncertain)--> [interrupted]
-[inferring] --final_text / append(RunCompleted)--> [completed]
+```sh
+rtk proxy python .autoresearch/prepare_and_eval.py --check-only
+rtk proxy python -m unittest discover -s tests -v
+rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-m1.test.ts
 ```
 
-### Critical Causal Flows (`<= 5 words/step`)
-```text
-@FLOW [ToolExecutionWithCrashGuard]:
-  Worker::onToolCall -> Journal::commit(IntentLogged) [IDB_TX] -> Gateway::execute(opId) => OPFS::writeBlob(sha256) -> Journal::commit(ResultCommitted) => Worker::nextTurn
+## L2: Subsystem seams
 
-@FLOW [ReconnectRecovery]:
-  Worker::boot -> Lock::acquireExclusive -> Journal::readTail -> Gateway::checkStatus(opId, instanceId) => resumeRun() | transitionTo(interrupted:uncertain_outcome)
+| Subsystem | Present source / seam | Authority | Status / reference |
+| :--- | :--- | :--- | :--- |
+| SYS-PROTO | `src/protocol/types.ts`, `validation.ts`; validation, transitions, recovery | Stateless | Draft; [protocol](subsystems/execution-protocol.md) |
+| SYS-KERNEL | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`; store, blob and lease ports | Injected backends and workspace lease | Draft; [kernel](subsystems/browser-kernel.md) |
+| SYS-GATEWAY | Future inference/tool streaming and status operations | Ephemeral process | Planned; [protocol](subsystems/execution-protocol.md) |
+| SYS-UI | Future typed MessagePort client and isolated preview | Ephemeral view | Planned; [kernel](subsystems/browser-kernel.md) |
+| DEV-HARNESS | `.harness/`, context server, evaluator | Versioned instructions/configuration | [Tooling](subsystems/tooling.md), [gates](subsystems/decision-gates.md) |
+
+Domain reference pages describe conditional guidance, not implemented features.
+
+## L3: Target integration flows and invariants
+
+```text
+@FLOW [ToolExecution]:
+  journal::commitIntent -> journal::commitDispatched -> adapter::execute
+    => blobs::stageResult -> journal::commitResult
+
+@FLOW [Recovery]:
+  worker::boot -> lease::acquire -> journal::readTail
+    => gateway::queryStatus | interruptWithKnownReason
 ```
 
-### Cross-Cutting Invariants (`!INVARIANT`)
-- `!INVARIANT [KERN-INV-01]` (**Checkpoint Before Side-Effect**): `Journal::commit(ToolIntentLogged)` must flush to `IndexedDB` before any `Gateway` or `OPFS` mutation is invoked.
-- `!INVARIANT [KERN-INV-02]` (**No Blind Replay of Non-Idempotent Tools**): On recovery, any unresolved `ToolIntentLogged` with `effectClass == "non_idempotent"` and a mismatched `gatewayInstanceId` must transition to `interrupted` (`uncertain_outcome`), never auto-re-execute.
-- `!INVARIANT [SEC-INV-01]` (**Preview Origin Isolation**): Generated code previews must execute inside `<iframe sandbox="allow-scripts">` without `allow-same-origin` so `IndexedDB` and `OPFS` remain unreachable.
-- `!INVARIANT [SEC-INV-02]` (**Zero Gateway Durability**): `services/gateway/` must never persist conversation history, workspace blobs, or unredacted provider keys to disk after process exit or operation expiry.
+- **KERN-INV-01:** Commit tool intent before its effect; stage result blobs before publishing hashes in the journal transaction.
+- **KERN-INV-02:** A dispatched non-idempotent effect with a lost/restarted gateway becomes `interrupted:uncertain_tool_outcome`; never auto-replay it.
+- **SEC-INV-01:** Preview frames use `sandbox="allow-scripts"` without `allow-same-origin`.
+- **SEC-INV-02:** The gateway owns no durable workspace/conversation store.
+- **Data coupling:** UI accesses durable stores through typed kernel ports.
+
+These are target rules. Current drafts and memory tests do not establish
+end-to-end enforcement. See [the active plan](plan.md).

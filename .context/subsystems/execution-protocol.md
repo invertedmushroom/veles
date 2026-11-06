@@ -1,53 +1,55 @@
-# SUBSYSTEM SPEC: SYS-PROTO & SYS-GATEWAY (Versioned Execution Protocol & Ephemeral Gateway)
-@META subsystem=SYS-PROTO | globs=["src/protocol/**","services/gateway/**"] | specialist=".harness/specialists/cmcts-solver.md" | coupling_target=Data_Coupled | max_cyclomatic_v=10
+# Execution protocol and gateway contract
+@META subsystem=SYS-PROTO | globs=["src/protocol/**","services/gateway/**"] | specialist=".harness/specialists/cmcts-solver.md" | status=Draft_Unverified
 
-## 1. @AUTHORITY_AND_SEAM_CONTRACT (NPTEL Coupling & Cohesion Gate)
-- **Protocol Authority:** `src/protocol/types.ts` & `src/protocol/validation.ts` (Pure TypeScript, zero browser or Node-specific imports).
-- **Gateway Authority (`services/gateway/**`):** Ephemeral execution host. Generates a fresh random `gatewayInstanceId` (UUIDv4) in memory on process start. Owns zero durable user databases.
-- **Public Seam Operations (`v1.0`):**
-  - `inference.start` (`POST /v1/inference/start` -> SSE stream of `ExecutionStreamEvent`)
-  - `inference.cancel` (`POST /v1/inference/cancel`)
-  - `tool.execute` (`POST /v1/tools/execute` -> SSE stream of `ExecutionStreamEvent`)
-  - `tool.cancel` (`POST /v1/tools/cancel`)
-  - `execution.status` (`GET /v1/operations/:operationId?gatewayInstanceId=<id>`)
-  - `capabilities.list` (`GET /v1/capabilities`)
+## Present source and boundary
 
----
+- `src/protocol/types.ts`: version `1.0`, envelopes, states, tool effects, acknowledgements, journal records.
+- `src/protocol/validation.ts`: `validateCommandRequest`, `validateStreamEvent`, `isValidStateTransition`, `resolveUnfinishedRunTail`.
+- `tests/protocol.test.ts`: transitions, Stage-4 spoofing, lexical paths, recovery assertions.
+- The suite currently cannot parse; application behavior and validation coverage remain unverified.
+- No gateway server, transport client, authentication, or executor exists.
 
-## 2. @DYNAMIC_BEHAVIOR_MODEL (4-Stage Acknowledgement Contract)
-Every `inference.start` and `tool.execute` operation progresses through four strictly ordered acknowledgement stages:
+## Versioned operation names
 
-| Stage | Ack Code | Emitted By | Meaning & Durability Guarantee |
-| :--- | :--- | :--- | :--- |
-| **1** | `ACCEPTED` | Gateway | Request schema, auth token, and capability scope validated; operation registered in ephemeral gateway memory under `operationId`. |
-| **2** | `STARTED` | Gateway | Subprocess spawned or upstream LLM stream opened. Side effects may now be in flight. |
-| **3** | `COMPLETED` | Gateway | Execution finished (`exitCode`, `outputHash`, and payload delivered to browser). Gateway holds result in ephemeral ring buffer until TTL or Stage 4. |
-| **4** | `COMMITTED_BY_BROWSER` | Browser Kernel | Browser has durably written the result to `OPFS` + `IndexedDB` journal. (Gateway never claims Stage 4). |
+The draft names `inference.start`, `inference.cancel`, `tool.execute`,
+`tool.cancel`, `execution.status`, and `capabilities.list`.
+HTTP endpoints and SSE/NDJSON transport are target design.
 
-### Reconnect & Gateway Restart Resolution Matrix
-```text
-@FLOW [ResolveInFlightOperation]:
-  Kernel::queryStatus(opId, savedInstanceId) -> Gateway::getStatus(opId)
-    | [instanceId == savedInstanceId & state == RUNNING]   => reattachStream(opId)
-    | [instanceId == savedInstanceId & state == COMPLETED] => commitBufferedResult(opId)
-    | [instanceId != savedInstanceId & effect != non_idempotent] => transitionTo(interrupted:safe_to_retry)
-    | [instanceId != savedInstanceId & effect == non_idempotent] => transitionTo(interrupted:uncertain_tool_outcome)
+Commands carry version, operation/run IDs, capability scope, limits, and payload.
+Events carry operation/gateway IDs, sequence, stage, timestamp, and optional
+output/error fields. Effects are `pure_read`, `idempotent_write`, or `non_idempotent`.
+
+## Target acknowledgement contract
+
+| Stage | Authority | Required meaning |
+| :--- | :--- | :--- |
+| ACCEPTED | Gateway | Envelope/capability checks passed; operation registered |
+| STARTED | Gateway | Effect or inference started |
+| COMPLETED | Gateway | Result available; browser durability not established |
+| COMMITTED_BY_BROWSER | Browser kernel | Result durably published in browser storage |
+
+Gateway events must never claim browser commitment. Validate events before
+journaling or publishing them.
+
+## Draft recovery policy and future enforcement
+
+- `ToolIntentLogged`: no dispatch recorded; resolve interrupted with a retry decision.
+- `ToolDispatched`, same non-null gateway instance: query status rather than replay.
+- `ToolDispatched`, lost/restarted gateway, non-idempotent effect: interrupt with `uncertain_tool_outcome`; disable automatic retry.
+- Other cases follow the resolver and project assertions; lost transport never implies success.
+
+The future gateway independently enforces tool/network/path capabilities, limits,
+and sandbox confinement. Browser approval alone is not gateway authorization.
+Lexical path checks do not establish filesystem/symlink containment. Per-boot
+identity, status reconciliation, bounded output, cancellation, and cleanup remain
+integration work.
+
+The target sandbox lifetime is at most 300,000 ms, with cleanup on completion,
+cancellation, or expiry. Enforcement is pending the gateway implementation.
+
+```sh
+rtk proxy node --experimental-strip-types --test tests/protocol.test.ts
 ```
 
----
-
-## 3. !SUBSYSTEM_INVARIANTS (`!INVARIANT`)
-- **`!INVARIANT [PROTO-INV-01]` (Runtime Boundary Validation):**
-  - **Rule:** Every command entering the Gateway and every event entering the Browser Kernel must pass `validateProtocolMessage()` before execution or journaling.
-  - **Enforcement:** `src/protocol/validation.ts::validateCommandRequest()`, `validateStreamEvent()`
-- **`!INVARIANT [PROTO-INV-02]` (Independent Gateway Enforcement):**
-  - **Rule:** Browser UI approval is not a security boundary. The Gateway must independently verify `capabilityScope`, workspace path confinement (no `..` traversal or symlink escape), `timeoutMs`, and `maxOutputBytes`.
-- **`!INVARIANT [PROTO-INV-03]` (Ephemeral Sandbox Reaper):**
-  - **Rule:** Any temporary sandbox directory created for `tool.execute` must be wiped immediately upon operation completion, cancellation, or TTL expiry (`maxTtlMs <= 300_000`), and all secrets must be redacted from gateway logs.
-
----
-
-## 4. @BASIS_PATH_VERIFICATION_SURFACE ($V(G)$ Coverage)
-```bash
-rtk proxy npx tsx --test tests/protocol.test.ts
-```
+The command currently reproduces a syntax failure. Acceptance scenarios are in
+[the active plan](../plan.md).

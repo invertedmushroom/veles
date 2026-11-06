@@ -7,7 +7,9 @@
     "chosen_decision": "Browser Web Worker owns 100% of durable state (IndexedDB + OPFS); remote gateway is strictly ephemeral and stateless across restarts.",
     "rejected_alternative": "Server-hosted database with browser as a thin client.",
     "failure_if_violated": "Introducing server-side state tables creates split-brain synchronization bugs and violates the zero-server-persistence privacy guarantee.",
-    "canonical_evidence": "tests/scenarios/s01_gateway_kill_recovery.test.ts"
+    "canonical_evidence": null,
+    "decision_status": "accepted_target",
+    "verification_status": "Worker and gateway are not implemented; browser authority is a target design, not a verified runtime property."
   },
   {
     "lore_id": "DL-0002",
@@ -17,7 +19,9 @@
     "chosen_decision": "Use IndexedDB for monotonic journal records/metadata and content-addressed OPFS blobs (SHA-256) for files, with periodic snapshots.",
     "rejected_alternative": "Full event-sourcing framework or mandatory OPFS SQLite WASM in M1.",
     "failure_if_violated": "Premature storage complexity delays M1-M3 without improving crash recovery guarantees.",
-    "canonical_evidence": "tests/scenarios/s04_crash_before_ack.test.ts"
+    "canonical_evidence": "tests/kernel-m1.test.ts",
+    "decision_status": "accepted_target",
+    "verification_status": "Draft memory-backed tests cannot currently parse. IndexedDB/OPFS backends and snapshot policy are not implemented."
   },
   {
     "lore_id": "DL-0003",
@@ -27,6 +31,8 @@
     "chosen_decision": "Versioned HTTP POST with SSE/NDJSON streaming + AbortController cancellation + operationId status polling on reconnect.",
     "rejected_alternative": "Stateful WebSocket multiplex protocol.",
     "failure_if_violated": "WebSockets require custom reconnection state machines and break standard OpenAI-compatible HTTP proxy tooling.",
-    "canonical_evidence": "tests/scenarios/s03_reload_during_stream.test.ts"
+    "canonical_evidence": "tests/protocol.test.ts",
+    "decision_status": "accepted_target",
+    "verification_status": "Draft recovery tests cannot currently parse. HTTP transport and gateway remain planned."
   }
 ]
