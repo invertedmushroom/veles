@@ -120,16 +120,16 @@ def _validate_gate_paths() -> list[str]:
 
 def validate_static_architecture() -> list[str]:
     errors: list[str] = []
+    lore = ROOT / ".context" / "design-lore-taxonomy.json"
     for req in REQUIRED_FILES:
         if not req.is_file():
             errors.append(f"MISSING_REQUIRED_FILE: {req.relative_to(ROOT)}")
-        elif req.stat().st_size < 64:
+        elif req != lore and req.stat().st_size < 64:
             errors.append(f"EMPTY_OR_STUB_FILE: {req.relative_to(ROOT)} ({req.stat().st_size} bytes)")
 
     errors.extend(_validate_constitution())
     errors.extend(_validate_gate_paths())
 
-    lore = ROOT / ".context" / "design-lore-taxonomy.json"
     if lore.exists():
         try:
             data = json.loads(lore.read_text(encoding="utf-8"))

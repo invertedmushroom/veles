@@ -12,8 +12,8 @@ independence, then latency.
 
 Five TypeScript files contain protocol/kernel drafts. Both application suites
 execute and pass (nine tests), using memory-backed kernel storage. Browser storage
-adapters, a Worker loop, gateway, and UI are not implemented. Static validation
-and all 73 Python harness tests pass separately from application checks.
+adapters, a Worker loop, gateway, and UI are not implemented. Harness validation
+and regressions are separate from application integration checks.
 
 ```sh
 rtk proxy python .autoresearch/prepare_and_eval.py --check-only

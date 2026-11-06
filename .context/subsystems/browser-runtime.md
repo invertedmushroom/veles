@@ -1,10 +1,10 @@
 # Browser State and Lifetime
 @META tier=3 | subsystem=browser-runtime | globs=["src/kernel/**","src/ui/**","src/protocol/**"] | specialist=".harness/specialists/typescript-browser-apps.md"
 
-General browser reference imported with the Tier 2 specialist. For this project's
-state authority, schemas, and approval boundaries, use the owning
-[browser kernel](browser-kernel.md) and [execution protocol](execution-protocol.md)
-contracts. Read the relevant sections rather than loading every branch.
+General browser reference supporting the Tier 2 specialist. For project state
+authority, schemas, and approval boundaries, locate the owning subsystem contracts
+through [the project architecture](../architecture.l1-l3.md). Read the relevant
+sections rather than loading every branch.
 
 ## Typed boundaries
 

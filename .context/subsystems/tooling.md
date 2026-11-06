@@ -1,61 +1,70 @@
-# Veles development tooling
-@META subsystem=tooling | globs=[".mcp.json",".codex/**",".agents/**","pyproject.toml","uv.lock",".harness/tools/**"] | specialist=".harness/tools/ast-grep.md"
+# Development tooling
+@META subsystem=tooling | globs=[".mcp.json",".codex/**",".agents/**","pyproject.toml","uv.lock",".vscode/**",".harness/tools/**"] | specialist=".harness/tools/ast-grep.md"
 
 ## Ownership
 
-- Constitution mirrors: byte-identical Tier 1 entry points.
-- `.harness/`: Tier 2 specialists, procedures, and gate implementation.
-- `.context/`: Veles plan, contracts, decisions, conditional reference, troubleshooting.
-- `tests/test_browser_skill.py`: five routing/registration checks and one isolated skill-evaluation preparation check.
-- `tests/test_copilot_hooks.py`, `test_antigravity_hooks.py`, `test_decision_routing.py`, and `test_template_validation.py`: shared client, provider, routing, and static-validation regressions, now included in Veles's own suite.
-- `.autoresearch/prepare_and_eval.py --check-only`: required-file, mirror, and injection-path validation without evaluation writes.
-- `pyproject.toml` and `uv.lock`: non-package Python tooling with committed resolution; use `uv sync --locked`. There is no TypeScript build yet. MCP script dependencies remain declared inline and resolved separately.
-- `.vscode/settings.json`: checkout-local virtual-environment preference; create one with `uv sync` if needed.
-- Graphs, environments, traces, and local credentials are ignored runtime artifacts.
+- `CONSTITUTION.md`, `AGENTS.md`, and `CLAUDE.md` are byte-identical Tier 1 entry points.
+- `.harness/` contains specialist guidance, procedures, and gate implementation.
+- `.context/plan.md` holds the project's current objective, frontier, and verification gaps.
+- `.context/architecture.l1-l3.md` and subsystem contracts describe actual project seams and target invariants.
+- `design-lore-taxonomy.json` holds project decisions; an empty JSON list is valid before decisions exist.
+- `symptom-cause-fix.md` holds actionable project troubleshooting; a new project starts with an empty table.
+- Local credentials, environments, graph indexes, and execution traces are ignored runtime artifacts.
 
-Skill instructions, references, and evaluations form one logical bundle across
-tiers. The browser specialist's supporting suite lives in
-`.context/evals/typescript-browser-apps/` and is linked from its Tier 2 entry point.
-It runs explicitly in temporary workspaces. Normal MCP context lookup searches
-subsystem pages, architecture, and operational notes, not this evaluation folder.
-Blank authoring scaffolds remain in the separate template.
+## Environment and MCP
 
-## MCP and hooks
+`pyproject.toml` is a non-package Python tooling project. `uv.lock` records its
+resolution. VS Code selects `${workspaceFolder}/.venv`; prepare it with `uv sync --locked`.
+Customize project metadata when adopting the template. Standalone MCP scripts
+resolve their inline dependencies separately from the project environment.
 
-`.mcp.json` and `.codex/config.toml` launch the same servers. Open the client at the
-Veles root and inherit its working directory; `cwd = ".."` previously broke discovery.
-The graph runner is pinned to `code-review-graph==2.3.9`. The context script declares
-`mcp>=1.0.0,<2` inline for uv and supplies subsystem, context, specialist, and lore lookup.
-Browser recommendation shares prompt-router keywords.
+`.mcp.json` and `.codex/config.toml` launch the graph and Tier 3 context servers.
+Google's `.agents/mcp_config.json` uses the same definitions under `harness-`
+names to reduce collisions with global servers. Open the checkout root and
+inherit its working directory. Codex requires project trust before loading
+project configuration; client discovery and hook enforcement need session checks.
 
-`.agents/mcp_config.json` registers the same definitions under `harness-` names;
-`.agents/hooks.json` calls the Google adapter for invocation, tool, and stop events.
-Open the Veles root in the intended Google client. See
-[Google hooks](antigravity-hooks.md), [decision gates](decision-gates.md), and
-[Copilot hooks](copilot-hooks.md).
-Verify discovery and live enforcement in the intended client session.
+The graph runner is pinned to `code-review-graph==2.3.9`. The context script uses
+`mcp>=1.0.0,<2` for the v1 FastMCP API and exposes subsystem, context, specialist,
+and design-lore lookup. See [decision gates](decision-gates.md),
+[Copilot hooks](copilot-hooks.md), and [Google hooks](antigravity-hooks.md).
 
-## Synchronizing with the template
+## Graph and structural search
 
-Keep shared adapters, configurations, and their regression tests together. Veles
-requires `browser-kernel.md` and `execution-protocol.md` in its local evaluator;
-the generic template does not. Blank subsystem scaffolds stay in the template.
-Preserve the Veles plan, application contracts, source, tests, and decisions.
-The template's Copilot/Google decisions DL-0002/DL-0003 are imported here as
-DL-0004/DL-0005 because Veles already uses the original IDs for application design.
+Request minimal graph context with the explicit repository root; refresh a
+missing or stale graph. Query only relevant relationships and impact paths, and
+confirm findings against source. Untracked files may be absent from the index.
+Build each checkout's graph independently. RTK prefixes shell commands;
+`rtk proxy` preserves full output. Load `.harness/tools/ast-grep.md` for structural work.
 
-## Graph workflow and checks
-
-Request minimal context with the explicit root. Refresh a missing/stale graph;
-copied databases retain old paths. Use targeted relationship/impact queries and
-confirm against source and tests. New untracked files may be absent from the graph.
-
-RTK prefixes shell commands; `rtk proxy` preserves full output. Load
-`.harness/tools/ast-grep.md` for structural work.
+## Verification
 
 ```sh
 rtk proxy uv sync --locked
-rtk proxy uvx --from code-review-graph==2.3.9 code-review-graph build --repo .
-rtk proxy python .autoresearch/prepare_and_eval.py --check-only
-rtk proxy python -m unittest discover -s tests -v
+rtk proxy uv run --locked python .autoresearch/prepare_and_eval.py --check-only
+rtk proxy uv run --locked python -m unittest discover -s tests -v
 ```
+
+Static checks require registered files, identical constitution mirrors, and
+existing repository-relative injection targets. Empty decision logs are accepted
+only as valid JSON lists; other required contracts retain the minimum-content guard.
+Tests cover native client adapters, routing, mocked provider protocols, MCP
+configuration parity, and static checks. Specialist evaluations in
+`.context/evals/typescript-browser-apps/` run explicitly in temporary workspaces.
+
+## Memory maintenance
+
+Keep current contracts and actionable recovery rules in context. Keep development
+narrative and completed integration steps in Git history. A reusable template
+starts with an unfilled project plan and architecture, an empty decision list,
+and an empty incident table. Adopting projects fill those files from their own
+requirements and evidence. Do not carry workstation observations or another
+project's milestones into a new project.
+
+## Veles application contracts
+
+The Veles evaluator additionally requires `browser-kernel.md` and
+`execution-protocol.md`. The generic template owns no application contracts and
+uses an unfilled authoring scaffold. Keep these required-file differences when
+updating shared tooling. Application acceptance remains owned by the kernel,
+protocol contracts, and the active project plan.

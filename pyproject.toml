@@ -1,7 +1,7 @@
 [project]
-name = "three"
+name = "veles"
 version = "0.1.0"
-description = "Reusable agent harness and project context template"
+description = "Python tooling for the Veles agent runtime"
 readme = "README.md"
 authors = [
     { name = "invertedmushroom", email = "u.zotler@gmail.com" }

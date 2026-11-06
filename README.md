@@ -12,7 +12,7 @@ execution. See the [architecture](.context/architecture.l1-l3.md).
 | Protocol | Types, validators, transitions, recovery decisions | Five unit tests pass; gateway integration remains planned |
 | Kernel | Journal, blobs, memory backends, leases, archive methods | Draft; browser persistence is not implemented |
 | Worker loop, UI, gateway | Design contracts | Planned |
-| Development harness | Instructions, routing, context retrieval, client adapters, skill eval preparation | Static validation and all 73 Python regressions pass |
+| Development harness | Instructions, routing, context retrieval, client adapters, skill eval preparation | Static validation and Python regression suite |
 
 Both application suites execute and pass (nine tests). The
 [active plan](.context/plan.md) records browser persistence and the Worker loop as next tasks.
@@ -21,8 +21,7 @@ There is no root `package.json`, application build, or typecheck script yet.
 ## Checks
 
 Run from this repository's root. Python checks use the standard library. The
-application command uses Node's built-in TypeScript stripping; the current
-baseline was checked with Node 26.12.1.
+application command uses Node's built-in TypeScript stripping.
 
 ```sh
 rtk proxy python .autoresearch/prepare_and_eval.py --check-only
@@ -41,12 +40,11 @@ integration remain unverified.
 - [Kernel contract](.context/subsystems/browser-kernel.md): source, storage/lease contracts, and browser integration gaps.
 - [Execution protocol](.context/subsystems/execution-protocol.md): envelopes, acknowledgements, and recovery rules.
 - [Browser specialist](.harness/specialists/typescript-browser-apps.md): conditional browser-runtime and PWA guidance.
-- [Operational notes](.context/symptom-cause-fix.md): observed local failures and probes.
+- [Operational notes](.context/symptom-cause-fix.md): project runtime troubleshooting and recovery checks.
 - [Development tooling](.context/subsystems/tooling.md): MCP, graph maintenance, and local artifacts.
 - [Decision gates](.context/subsystems/decision-gates.md): routing and client hook boundaries.
 
-Keep `CONSTITUTION.md`, `AGENTS.md`, and `CLAUDE.md` byte-identical. Blank authoring
-scaffolds remain in the separate template. The browser specialist's
+Keep `CONSTITUTION.md`, `AGENTS.md`, and `CLAUDE.md` byte-identical. The browser specialist's
 [evaluation suite](.context/evals/typescript-browser-apps/EVALUATION.md) stays with
 the skill and runs explicitly in temporary workspaces. Its intentionally incomplete
 fixtures are not Veles application tests.

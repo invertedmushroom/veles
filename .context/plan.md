@@ -1,20 +1,19 @@
 # Veles implementation frontier
-@META tier=3 | status=IN_PROGRESS | current_milestone=M1_Browser_Adapters_to_M2 | last_updated=2026-11-06
+@META tier=3 | status=IN_PROGRESS | current_milestone=M1_Browser_Adapters_to_M2
 
 ## Current frontier
 
 - **Objective:** Browser-owned durable agent state with ephemeral remote execution.
-- **Verified baseline (2026-11-06):**
-  - Static harness validation (`prepare_and_eval.py --check-only`) passes.
-  - Python harness, client adapters, provider protocol, and browser-skill routing suite (`unittest discover -s tests -v`) passes (73/73).
-  - Protocol & M1 memory-backed kernel suites (`tests/protocol.test.ts`, `tests/kernel-m1.test.ts`) execute and pass (9/9) using Web-standard Base64/Crypto APIs.
+- **Present baseline:** Protocol and memory-backed kernel drafts are present.
+  Static validation, harness regressions, and both application suites pass.
+  These checks do not establish browser persistence, Worker, or gateway integration.
 - **Next task (Active Slice):**
   1. **M1 Browser Persistence Adapters (`src/kernel/idb-storage.ts`, `src/kernel/opfs-blobs.ts`):** Implement concrete `IndexedDB` (`JournalStorageBackend` awaiting `transaction.oncomplete`) and `OPFS` (`BlobBackend` via `navigator.storage.getDirectory()`) adapters behind the existing `src/kernel/` ports.
   2. **M2 Web Worker Agent Runtime (`src/kernel/runtime.ts`, `src/inference/openai-compatible.ts`):** Build the Worker command/event loop, `ContextBuilder` (reconstructing LLM messages strictly from committed `RunJournalRecord[]`), and `OpenAICompatibleAdapter` streaming with `AbortController` cancellation.
 
 ```sh
-rtk proxy python .autoresearch/prepare_and_eval.py --check-only
-rtk proxy python -m unittest discover -s tests -v
+rtk proxy uv run --locked python .autoresearch/prepare_and_eval.py --check-only
+rtk proxy uv run --locked python -m unittest discover -s tests -v
 rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-m1.test.ts
 ```
 
@@ -39,13 +38,6 @@ completion only after the corresponding check executes successfully.
 | M4: Gateway | Target protocol contract | Ephemeral HTTP/SSE streaming (`services/gateway/`), capability enforcement, bounded execution/cleanup |
 | M5: UI/integration | No UI source | Worker-connected UI (`src/ui/`) and end-to-end scenarios |
 
-- [x] Harness mirror, required-file, and injection-path validation.
-- [x] Five browser specialist routing/registration tests and one isolated evaluation-preparation test.
-- [x] Protocol suite executes and passes (`tests/protocol.test.ts`).
-- [x] Kernel suite executes and passes with memory backends (`tests/kernel-m1.test.ts`).
-- [ ] Real browser persistence (`IndexedDB`/`OPFS`) and cross-tab integration checks pass.
-- [ ] M2 Worker agent loop & streaming inference suite passes (Scenarios 3 & 9).
-
 ## Acceptance scenarios
 
 | Scenario | Required observation | Current evidence |
@@ -61,17 +53,12 @@ completion only after the corresponding check executes successfully.
 | 9 | Provider/model switching preserves run isolation | Pending M2 (`src/inference/openai-compatible.ts`) |
 | 10 | Gateway expiry retains no user content | Not implemented (M4) |
 
-## Decisions and handoff notes
+## Current decisions and verification gaps
 
 - Keep `src/protocol/` and `src/kernel/` seams until a second consumer justifies more packages.
 - Preserve distinct `ToolIntentLogged` and `ToolDispatched` records for crash recovery.
-- Archive methods live in `WorkspaceKernelStore` using Web-standard Base64 (`btoa`/`atob`); no Node `Buffer` dependency remains in `src/kernel/`.
-- The browser skill retains its supporting evaluation suite in `.context/evals/typescript-browser-apps/`.
-- Template synchronization adds Google workspace hooks/MCP, the shared regression
-  suites, and `uv.lock`. Use `rtk proxy uv sync --locked` for Python tooling.
-  Veles retains its application requirements and contracts; imported harness
-  decisions use DL-0004/DL-0005. Live client hook enforcement remains unverified.
-- All three configured Google `uv` hook commands pass native-event fixtures in
-  Veles. Both Google MCP launch entries initialize from the Veles root: graph
-  exposes seven tools, context exposes four and finds Veles's application and
-  Google contracts. No model prompt or live GUI hook enforcement was exercised.
+- Archive handling uses Web-standard Base64 and Crypto; durable browser storage remains planned.
+- The three application design decisions remain in `design-lore-taxonomy.json`.
+- Browser persistence, cross-tab behavior, Worker/inference integration, and live
+  client hook enforcement need their own checks. Synthetic specialist evaluations
+  and harness adapter tests do not establish application integration.

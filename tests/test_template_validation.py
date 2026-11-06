@@ -71,6 +71,32 @@ class StaticValidationTests(unittest.TestCase):
     def test_valid_template_passes(self):
         self.assertEqual(self.module.validate_static_architecture(), [])
 
+    def test_empty_design_lore_is_valid(self):
+        (self.root / ".context/design-lore-taxonomy.json").write_text("[]\n", encoding="utf-8")
+        before = self.snapshot()
+        self.assertEqual(self.module.validate_static_architecture(), [])
+        result = self.run_evaluator("--check-only")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_invalid_design_lore_is_rejected(self):
+        path = self.root / ".context/design-lore-taxonomy.json"
+        for value in ("", "{broken", "{}", "null"):
+            with self.subTest(value=value):
+                path.write_text(value, encoding="utf-8")
+                errors = self.module.validate_static_architecture()
+                self.assertTrue(any(error.startswith("INVALID_DESIGN_LORE") for error in errors), errors)
+
+    def test_missing_design_lore_is_rejected(self):
+        (self.root / ".context/design-lore-taxonomy.json").unlink()
+        errors = self.module.validate_static_architecture()
+        self.assertTrue(any("MISSING_REQUIRED_FILE" in error and "design-lore" in error for error in errors), errors)
+
+    def test_short_required_markdown_is_rejected(self):
+        (self.root / ".context/subsystems/tooling.md").write_text("# TODO\n", encoding="utf-8")
+        errors = self.module.validate_static_architecture()
+        self.assertTrue(any("EMPTY_OR_STUB_FILE" in error and "tooling.md" in error for error in errors), errors)
+
     def test_tooling_files_are_required(self):
         for relative in TOOLING_FILES:
             with self.subTest(path=str(relative)):
