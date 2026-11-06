@@ -1,0 +1,21 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Rebuildable code-review-graph index and generated artifacts
+.code-review-graph/
+
+# Rebuildable evaluation traces and live hook logs
+.autoresearch/traces/

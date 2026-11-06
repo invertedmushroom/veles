@@ -1,0 +1,36 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run .harness/gates/run_gate.py --hook UserPromptSubmit --skip-copilot-compat"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run .harness/gates/run_gate.py --hook PreToolUse --skip-copilot-compat"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run .harness/gates/run_gate.py --hook Stop --skip-copilot-compat"
+          }
+        ]
+      }
+    ]
+  }
+}
+

@@ -1,0 +1,32 @@
+[
+  {
+    "lore_id": "DL-0001",
+    "subsystem": "SYS-KERNEL",
+    "quality_tradeoff": "State Durability & Privacy vs. Unattended Background Execution (ATAM Trade-off Point)",
+    "context": "Deciding whether the browser or the remote server owns conversation history, workspace files, and run state.",
+    "chosen_decision": "Browser Web Worker owns 100% of durable state (IndexedDB + OPFS); remote gateway is strictly ephemeral and stateless across restarts.",
+    "rejected_alternative": "Server-hosted database with browser as a thin client.",
+    "failure_if_violated": "Introducing server-side state tables creates split-brain synchronization bugs and violates the zero-server-persistence privacy guarantee.",
+    "canonical_evidence": "tests/scenarios/s01_gateway_kill_recovery.test.ts"
+  },
+  {
+    "lore_id": "DL-0002",
+    "subsystem": "SYS-KERNEL",
+    "quality_tradeoff": "Transactional Simplicity vs. Premature Storage Abstraction",
+    "context": "Choosing between IndexedDB + Content-Addressed OPFS blobs vs. OPFS-backed SQLite WASM or a full event-sourcing framework in v0.1.",
+    "chosen_decision": "Use IndexedDB for monotonic journal records/metadata and content-addressed OPFS blobs (SHA-256) for files, with periodic snapshots.",
+    "rejected_alternative": "Full event-sourcing framework or mandatory OPFS SQLite WASM in M1.",
+    "failure_if_violated": "Premature storage complexity delays M1-M3 without improving crash recovery guarantees.",
+    "canonical_evidence": "tests/scenarios/s04_crash_before_ack.test.ts"
+  },
+  {
+    "lore_id": "DL-0003",
+    "subsystem": "SYS-PROTO",
+    "quality_tradeoff": "Transport Simplicity & Proxy Compatibility vs. Bi-Directional Socket State",
+    "context": "Selecting the browser-to-gateway streaming protocol for v0.1.",
+    "chosen_decision": "Versioned HTTP POST with SSE/NDJSON streaming + AbortController cancellation + operationId status polling on reconnect.",
+    "rejected_alternative": "Stateful WebSocket multiplex protocol.",
+    "failure_if_violated": "WebSockets require custom reconnection state machines and break standard OpenAI-compatible HTTP proxy tooling.",
+    "canonical_evidence": "tests/scenarios/s03_reload_during_stream.test.ts"
+  }
+]

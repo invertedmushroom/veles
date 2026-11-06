@@ -1,0 +1,55 @@
+# PROJECT CONSTITUTION (Tier 1: Hot Memory)
+@META tier=1 | load_policy=always | max_lines=650 | role=Global_Laws_Trigger_Routing_and_Cognitive_Compression
+
+## 1. Three-Tier Memory Architecture (Codified Context Protocol)
+Treat documentation as load-bearing machine infrastructure, never passive human prose:
+- **Tier 1 (`CONSTITUTION.md` — Hot Memory):** Always loaded. Governs global invariants, cognitive sketching rules, and deterministic Trigger Table routing.
+- **Tier 2 (`.harness/` — Domain & Role Specialists):** Invoked per task via the Trigger Table below. Specialists embed >50% domain-specific patterns to prevent *Brevity Bias* and *Project Dementia*.
+- **Tier 3 (`.context/` — Cold Memory & MCP):** Subsystem specifications, L1–L3 progressive architecture, *DesignLore* trade-off taxonomy, and Symptom-Cause-Fix matrices. Retrieved on demand via `.context/mcp_context_server.py`.
+
+**Mandatory Knowledge-Gap Protocol:** When an agent encounters undocumented subsystem behavior or resolves a non-obvious bug, emit `[KNOWLEDGE_GAP_DETECTED]` and update `.context/subsystems/<module>.md` or `.context/symptom-cause-fix.md` in the same change.
+
+---
+
+## 2. Orchestration Trigger Table (Mandatory Pre-/Post-Change Routing)
+Before modifying files or finalizing an output, match observable task signals against this table and load the mapped Tier 2 Specialist and Tier 3 Cold Memory:
+
+| Phase | Observable Signal / Path Pattern | Tier 2 Specialist (`.harness/`) | Tier 3 Cold Memory (`.context/`) |
+| :--- | :--- | :--- | :--- |
+| **Session Start / Handoff** | Resuming work, checking progress, or finishing a milestone slice | `specialists/cmcts-solver.md` | `plan.md`, `architecture.l1-l3.md` |
+| **Pre-Task** | Any multi-step reasoning, planning, or analysis | `router/sot-paradigm-router.md` | `architecture.l1-l3.md` (L1 View) |
+| **Pre-Change** | Unfamiliar directory or cross-subsystem impact | Call `suggest_agent(task)` via MCP | Call `find_relevant_context(task)` |
+| **Pre-Change** | System decomposition, new seams, or NFR trade-offs | `specialists/system-architect-atam.md` | `architecture.l1-l3.md` (L2), `design-lore-taxonomy.json` |
+| **Pre-Change** | Structural code search, repeated codemods, or executable lint rules | `tools/ast-grep.md` | `subsystems/tooling.md` |
+| **In-Flight** | Complex implementation, math/state logic, or synthesis | `specialists/cmcts-solver.md` | `subsystems/<target>.md` |
+| **In-Flight** | Bug report, test failure, or performance regression | `specialists/grounded-prm-debugger.md` | `symptom-cause-fix.md`, `subsystems/<target>.md` |
+| **Post-Change** | Any PR, branch diff, or pre-merge audit | `review-tribunal/00-orchestrator.md` | `design-lore-taxonomy.json`, `architecture.l1-l3.md` |
+| **Outer-Loop** | Harness/skill evolution or trace failure diagnosis | `.autoresearch/program.md` | `.autoresearch/traces/`, `pareto_frontier.json` |
+
+---
+
+## 3. Cognitive Sketching & Entropy Visibility Rules
+Eliminate verbose Chain-of-Thought filler. Route all intermediate reasoning through **Sketch-of-Thought (SoT)** and **Chain of Draft (CoD)** constraints ($\le 5\text{ words}$ per step):
+1. **Conceptual Chaining (`#NodeA -> #NodeB => #Outcome`):** Use for call-graph tracing, impact radius, and module dependency mapping.
+2. **Chunked Symbolism (`s_t --[guard]--> s_{t+1} | V(G) <= 10`):** Use for state transitions, concurrency bounds, memory layouts, and complexity verification.
+3. **Expert Lexicons (`@FLOW`, `!INV`, `SensitivityPoint`, `TradeoffPoint`, `CarrierFusion`):** Use exact domain and architectural tokens without conversational definitions.
+4. **Entropy Triage & Visibility Audit (`arXiv:2610.18861v1`):**
+   - Collapse low-entropy mechanical steps ($H_s < \tau$: routine file reads, boilerplate imports) into silent/compact notation.
+   - Force high-entropy steps ($H_s \ge \tau$: branch choices, invariant trade-offs, rejected alternatives) into explicit text mode.
+   - **Pre-Output Visibility Audit:** Before emitting a final response or handoff, audit the visible output as an independent cold-start critic: can a human engineer reconstruct the underlying *Theory of the Program* (Naur's Theory Building) and verify every decision without reading hidden tool traces? If not, restore the missing decision step to text.
+
+---
+
+## 4. Global Software Engineering Invariants (`!GLOBAL_INVARIANTS`)
+- `!INVARIANT [Coupling_Cohesion_Law]`: Enforce **Data Coupling** (modules share only primitive/typed parameters) and **Functional Cohesion** (single unambiguous responsibility). **Content Coupling** (modifying another module's internal state), **Common Coupling** (shared mutable globals), and **Control Coupling** (boolean mode flags steering internal control flow) are strictly forbidden.
+- `!INVARIANT [McCabe_Cyclomatic_Bound]`: Cyclomatic complexity $V(G) = E - N + 2P$ must remain $\le 10$ per function; $V(G)$ defines the strict lower bound of independent basis-path tests required.
+- `!INVARIANT [Lehman_Entropy_Law]`: Every feature addition increases structural entropy unless paired with active complexity reduction.
+- `!INVARIANT [Dijkstra_Verification_Law]`: Testing shows the presence of bugs, never their absence. Critical state invariants require formal boundary guards or property proofs alongside basis-path tests.
+
+---
+
+## 5. Development Tools
+
+- **`rtk`:** Prefix shell commands with `rtk`. Use supported subcommands for routine output and `rtk proxy <command>` for unsupported commands or complete, machine-readable output.
+- **`code-review-graph`:** Before cross-file changes or code reviews, request minimal graph context for this repository. Build or update the graph first when missing or stale; use targeted caller/callee and impact queries. Confirm findings against source. Setup: `README.md`; details: `.context/subsystems/tooling.md`.
+- **`ast-grep`:** Load `.harness/tools/ast-grep.md` for structural searches, repeated rewrites, or lint rules.

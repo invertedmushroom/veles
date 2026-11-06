@@ -1,0 +1,63 @@
+{
+  "$schema": "https://typesafe.ai/schemas/decision-gates-v1.json",
+  "engine_preference": ["deterministic_rule", "jev-1.14.0", "openai:v1/decisions:gpt-6-luna"],
+  "default_mode": "shadow",
+  "trace_log": ".autoresearch/traces/decision_gates.jsonl",
+  "gates": {
+    "prompt_skill_router": {
+      "hook": "UserPromptSubmit",
+      "mode": "active",
+      "type": "multi_predicate",
+      "threshold": 0.85,
+      "description": "Zero-context-load pointer router: evaluates specialist trigger conditions outside the main LLM context and injects only matching .harness/ files.",
+      "conditions": [
+        {
+          "id": "grounded-prm-debugger",
+          "inject_path": ".harness/specialists/grounded-prm-debugger.md",
+          "condition": "The user is reporting a bug, test failure, flaky behavior, crash, or performance regression that needs diagnosis."
+        },
+        {
+          "id": "system-architect-atam",
+          "inject_path": ".harness/specialists/system-architect-atam.md",
+          "condition": "The user wants to design system architecture, evaluate module seams or coupling/cohesion, or analyze non-functional quality trade-offs."
+        },
+        {
+          "id": "cmcts-solver",
+          "inject_path": ".harness/specialists/cmcts-solver.md",
+          "condition": "The request involves implementing a complex feature, state machine, concurrency logic, or multi-file refactoring."
+        },
+        {
+          "id": "review-tribunal",
+          "inject_path": ".harness/review-tribunal/00-orchestrator.md",
+          "condition": "The user is asking to review a pull request, audit a git diff, or check security boundaries and design trade-offs."
+        },
+        {
+          "id": "ast-grep",
+          "inject_path": ".harness/tools/ast-grep.md",
+          "condition": "The user wants to perform syntax-aware structural code search, repeated AST codemods, or write an executable lint rule."
+        }
+      ]
+    },
+    "premature_stop_guard": {
+      "hook": "Stop",
+      "mode": "active",
+      "type": "choice",
+      "block_on": "announcing_unexecuted_work",
+      "min_confidence": 0.75,
+      "question": "How does the assistant's final paragraph end this turn?",
+      "choices": [
+        "completed_work_or_final_answer",
+        "waiting_for_user_decision_or_clarification",
+        "announcing_unexecuted_work"
+      ],
+      "remediation_nudge": "You ended the turn by announcing the next step instead of executing it. Execute the step or verification command now."
+    },
+    "context_fold_relevance": {
+      "hook": "PreCompact",
+      "mode": "shadow",
+      "type": "score",
+      "fold_if_done_score_above": 0.80,
+      "question": "Given the current active task, how completely finished are we with this earlier tool output (0 = still actively needed for the current bug/edit, 1 = completely done / safe to fold into a 1-line summary)?"
+    }
+  }
+}
