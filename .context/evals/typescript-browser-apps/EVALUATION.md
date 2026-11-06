@@ -1,7 +1,7 @@
 # Browser specialist evaluation
 
 This bundle evaluates `.harness/specialists/typescript-browser-apps.md` using
-isolated synthetic tasks. Domain references live in `.context/subsystems/`.
+isolated synthetic tasks. Domain references live in `.context/references/typescript-browser-apps/`.
 Fixtures and grading checks are supporting resources, separate from application
 tests. Run them explicitly when evaluating changes to the specialist.
 

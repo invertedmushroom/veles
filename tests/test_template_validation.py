@@ -19,6 +19,7 @@ TOOLING_FILES = (
     Path(".harness/tools/ast-grep.md"),
     Path(".harness/gates/decision-gates.json"),
     Path(".harness/gates/run_gate.py"),
+    Path(".harness/gates/routing.py"),
     Path(".context/subsystems/tooling.md"),
 )
 
@@ -36,7 +37,8 @@ class StaticValidationTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / "repo"
         self.module = load_script("evaluator_under_test", REPO_ROOT / EVALUATOR_PATH)
-        required = [path.relative_to(REPO_ROOT) for path in self.module.REQUIRED_FILES]
+        core = [path.relative_to(REPO_ROOT) for path in self.module.REQUIRED_FILES]
+        required = [path.relative_to(REPO_ROOT) for path in self.module.get_required_files()]
         paths = set(required) | set(TOOLING_FILES) | {
             EVALUATOR_PATH, Path("AGENTS.md"), Path("CLAUDE.md")
         }
@@ -45,7 +47,7 @@ class StaticValidationTests(unittest.TestCase):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO_ROOT / relative, destination)
         self.module.ROOT = self.root
-        self.module.REQUIRED_FILES = [self.root / path for path in required]
+        self.module.REQUIRED_FILES = [self.root / path for path in core]
         self.gates_path = self.root / ".harness/gates/decision-gates.json"
         self.gates_config = json.loads(self.gates_path.read_text(encoding="utf-8"))
 
@@ -70,6 +72,61 @@ class StaticValidationTests(unittest.TestCase):
 
     def test_valid_template_passes(self):
         self.assertEqual(self.module.validate_static_architecture(), [])
+
+    def install_domain(self):
+        condition = {
+            "id": "example-domain", "condition": "Handle example-domain requests.",
+            "inject_path": ".harness/specialists/example-domain.md",
+            "cold_memory": ".context/references/example-domain/main.md",
+            "references": [".context/references/example-domain/details.md"],
+            "keywords": ["example-domain"], "priority": 200,
+        }
+        self.gates_config["gates"]["prompt_skill_router"]["conditions"].append(condition)
+        self.gates_path.write_text(json.dumps(self.gates_config), encoding="utf-8")
+        paths = [condition["inject_path"], condition["cold_memory"], *condition["references"]]
+        for relative in paths:
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# Example domain contract\n" + "Applicable domain requirements and verification.\n" * 3, encoding="utf-8")
+        return condition, paths
+
+    def test_unregistering_a_domain_removes_its_required_files(self):
+        condition, paths = self.install_domain()
+        self.assertEqual(self.module.validate_static_architecture(), [])
+        self.gates_config["gates"]["prompt_skill_router"]["conditions"].remove(condition)
+        self.gates_path.write_text(json.dumps(self.gates_config), encoding="utf-8")
+        for relative in paths:
+            (self.root / relative).unlink()
+        self.assertEqual(self.module.validate_static_architecture(), [])
+        result = self.run_evaluator("--check-only")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_registration_validates_and_hashes_new_domain_files(self):
+        condition, paths = self.install_domain()
+        self.assertTrue({self.root / path for path in paths}.issubset(self.module.get_required_files()))
+        before = self.module.compute_harness_hash()
+        reference = self.root / condition["references"][0]
+        reference.write_text(reference.read_text(encoding="utf-8") + "Changed domain guidance.\n", encoding="utf-8")
+        self.assertNotEqual(self.module.compute_harness_hash(), before)
+        reference.unlink()
+        self.assertTrue(any("BROKEN_GATE_CONTEXT_PATH" in error for error in self.module.validate_static_architecture()))
+
+    def test_invalid_registered_context_paths_are_rejected(self):
+        condition, paths = self.install_domain()
+        for value in (None, "", 42, "../outside.md", ".context", str(self.root / paths[1])):
+            with self.subTest(value=value):
+                condition["cold_memory"] = value
+                self.gates_path.write_text(json.dumps(self.gates_config), encoding="utf-8")
+                errors = self.module.validate_static_architecture()
+                self.assertTrue(any("BROKEN_GATE_CONTEXT_PATH" in error for error in errors), errors)
+
+    def test_missing_routing_module_is_reported_by_check_only(self):
+        (self.root / ".harness/gates/routing.py").unlink()
+        result = self.run_evaluator("--check-only")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("MISSING_REQUIRED_FILE", result.stderr)
+        self.assertIn("routing.py", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_empty_design_lore_is_valid(self):
         (self.root / ".context/design-lore-taxonomy.json").write_text("[]\n", encoding="utf-8")

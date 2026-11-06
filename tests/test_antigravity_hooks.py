@@ -206,7 +206,7 @@ class AntigravityHookTests(unittest.TestCase):
         project = self.root / "workspace with spaces"
         scripts = project / ".harness/gates"
         scripts.mkdir(parents=True)
-        for name in ("run_gate.py", "antigravity_gate.py", "decision-gates.json"):
+        for name in ("run_gate.py", "routing.py", "antigravity_gate.py", "decision-gates.json"):
             shutil.copyfile(GATES / name, scripts / name)
         config_dir = project / ".agents"
         config_dir.mkdir()
@@ -243,7 +243,7 @@ class AntigravityHookTests(unittest.TestCase):
         project = self.root / "workspace"
         scripts = project / ".harness/gates"
         scripts.mkdir(parents=True)
-        for name in ("run_gate.py", "antigravity_gate.py", "decision-gates.json"):
+        for name in ("run_gate.py", "routing.py", "antigravity_gate.py", "decision-gates.json"):
             shutil.copyfile(GATES / name, scripts / name)
         excluded = {"OPENAI_API_KEY", "JEV_API_KEY", "TYPESAFE_API_KEY", "UV_ENV_FILE"}
         env = {name: value for name, value in self.original_env.items() if name not in excluded}

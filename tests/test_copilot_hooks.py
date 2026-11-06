@@ -184,7 +184,7 @@ class CopilotHookTests(unittest.TestCase):
         project = self.root / "workspace"
         destination = project / ".harness/gates"
         destination.mkdir(parents=True)
-        for name in ("run_gate.py", "copilot_gate.py", "decision-gates.json"):
+        for name in ("run_gate.py", "routing.py", "copilot_gate.py", "decision-gates.json"):
             shutil.copyfile(GATES_DIR / name, destination / name)
         env = {key: value for key, value in self.original_env.items() if key not in {"OPENAI_API_KEY", "JEV_API_KEY", "TYPESAFE_API_KEY", "UV_ENV_FILE"}}
         command = [sys.executable, str(destination / "copilot_gate.py"), "--hook", "preToolUse"]

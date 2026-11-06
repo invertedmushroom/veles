@@ -14,6 +14,7 @@ Supported Hooks:
 """
 from __future__ import annotations
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -26,6 +27,10 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent.parent
 CONFIG_PATH = ROOT / ".harness" / "gates" / "decision-gates.json"
 DEFAULT_TRACE_LOG = ROOT / ".autoresearch" / "traces" / "decision_gates.jsonl"
+
+_routing_spec = importlib.util.spec_from_file_location("harness_routing", Path(__file__).with_name("routing.py"))
+routing = importlib.util.module_from_spec(_routing_spec)
+_routing_spec.loader.exec_module(routing)
 
 # ---------------------------------------------------------------------------
 # Tier 0: Deterministic Redaction & Fast-Path Regex Rules (0ms, $0)
@@ -142,12 +147,7 @@ def classify_choice(context_text: str, question: str, choices: list[str]) -> dic
 
 
 def _offline_predicate_score(prompt: str, condition: dict[str, Any]) -> float:
-    keywords = condition.get("keywords")
-    if keywords is not None:
-        return float(any(re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", prompt, re.IGNORECASE) for word in keywords))
-    # Custom conditions without keyword metadata retain the original fallback.
-    words = set(re.findall(r"[a-zA-Z]{4,}", condition["condition"].lower()))
-    return min(1.0, sum(word in prompt.lower() for word in words) / 3.0)
+    return routing.offline_score(prompt, condition)
 
 
 def _openai_predicates(context_text: str, conditions: list[dict[str, Any]]) -> dict[str, float]:

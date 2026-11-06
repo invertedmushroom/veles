@@ -16,6 +16,7 @@ STRICTLY READ-ONLY DURING HARNESS / SKILL OPTIMIZATION RUNS.
 from __future__ import annotations
 import argparse
 import hashlib
+import importlib.util
 import json
 import subprocess
 import sys
@@ -27,18 +28,23 @@ TRACES_DIR = ROOT / ".autoresearch" / "traces"
 PARETO_FILE = ROOT / ".autoresearch" / "pareto_frontier.json"
 TASKS_FILE = ROOT / ".autoresearch" / "tasks.json"
 
+_routing_spec = importlib.util.spec_from_file_location("evaluator_routing", ROOT / ".harness/gates/routing.py")
+routing = None
+if Path(_routing_spec.origin).is_file():
+    routing = importlib.util.module_from_spec(_routing_spec)
+    _routing_spec.loader.exec_module(routing)
+
 REQUIRED_FILES = [
     ROOT / "CONSTITUTION.md",
     ROOT / ".harness" / "router" / "sot-paradigm-router.md",
     ROOT / ".harness" / "specialists" / "system-architect-atam.md",
     ROOT / ".harness" / "specialists" / "cmcts-solver.md",
     ROOT / ".harness" / "specialists" / "grounded-prm-debugger.md",
-    ROOT / ".harness" / "specialists" / "typescript-browser-apps.md",
     ROOT / ".harness" / "review-tribunal" / "00-orchestrator.md",
     ROOT / ".harness" / "tools" / "ast-grep.md",
-    ROOT / ".harness" / "templates" / "00-subsystem-template.md",
     ROOT / ".harness" / "gates" / "decision-gates.json",
     ROOT / ".harness" / "gates" / "run_gate.py",
+    ROOT / ".harness" / "gates" / "routing.py",
     ROOT / ".harness" / "gates" / "copilot_gate.py",
     ROOT / ".harness" / "gates" / "antigravity_gate.py",
     ROOT / ".agents" / "hooks.json",
@@ -49,19 +55,26 @@ REQUIRED_FILES = [
     ROOT / ".context" / "plan.md",
     ROOT / ".context" / "design-lore-taxonomy.json",
     ROOT / ".context" / "symptom-cause-fix.md",
+    ROOT / ".harness" / "templates" / "00-subsystem-template.md",
     ROOT / ".context" / "subsystems" / "tooling.md",
-    # Application contracts owned by Veles; keep these out of the generic template.
+    # Application contracts owned by Veles.
     ROOT / ".context" / "subsystems" / "browser-kernel.md",
     ROOT / ".context" / "subsystems" / "execution-protocol.md",
-    ROOT / ".context" / "subsystems" / "browser-runtime.md",
-    ROOT / ".context" / "subsystems" / "pwa-delivery.md",
 ]
+
+
+def get_required_files() -> list[Path]:
+    try:
+        registered = routing.registered_files(ROOT) if routing is not None else []
+    except (OSError, ValueError, KeyError, TypeError):
+        registered = []  # Detailed registration errors are reported by _validate_gate_paths.
+    return sorted(set(REQUIRED_FILES) | set(registered))
 
 
 def compute_harness_hash() -> str:
     h = hashlib.sha256()
-    for p in sorted(REQUIRED_FILES):
-        if p.exists():
+    for p in get_required_files():
+        if p.is_file():
             h.update(p.read_bytes())
     return h.hexdigest()[:12]
 
@@ -100,13 +113,10 @@ def _validate_inject_path(inject_path: object) -> str | None:
 
 def _validate_gate_paths() -> list[str]:
     gates_file = ROOT / ".harness" / "gates" / "decision-gates.json"
-    if not gates_file.is_file():
+    if not gates_file.is_file() or routing is None:
         return []  # Reported by the required-file check.
     try:
-        config = json.loads(gates_file.read_text(encoding="utf-8"))
-        conditions = config["gates"]["prompt_skill_router"]["conditions"]
-        if not isinstance(conditions, list):
-            raise ValueError("prompt_skill_router.conditions must be a list")
+        conditions = routing.read_conditions(ROOT)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return [f"INVALID_DECISION_GATES_JSON: {exc}"]
 
@@ -116,13 +126,26 @@ def _validate_gate_paths() -> list[str]:
         error = _validate_inject_path(inject_path)
         if error:
             errors.append(error)
+        errors.extend(_validate_context_paths(condition))
+    return errors
+
+
+def _validate_context_paths(condition: dict) -> list[str]:
+    errors = []
+    for value in routing.context_paths(condition):
+        try:
+            path = routing.resolve_path(ROOT, value)
+            if not path.is_file():
+                raise ValueError("Context reference must name an existing file")
+        except (OSError, ValueError, TypeError) as exc:
+            errors.append(f"BROKEN_GATE_CONTEXT_PATH: {value!r}: {exc}")
     return errors
 
 
 def validate_static_architecture() -> list[str]:
     errors: list[str] = []
     lore = ROOT / ".context" / "design-lore-taxonomy.json"
-    for req in REQUIRED_FILES:
+    for req in get_required_files():
         if not req.is_file():
             errors.append(f"MISSING_REQUIRED_FILE: {req.relative_to(ROOT)}")
         elif req != lore and req.stat().st_size < 64:

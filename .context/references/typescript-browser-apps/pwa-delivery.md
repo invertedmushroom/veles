@@ -1,5 +1,5 @@
 # PWA Delivery
-@META tier=3 | subsystem=pwa-delivery | globs=["public/**","src/ui/**","src/sw/**"] | specialist=".harness/specialists/typescript-browser-apps.md"
+@META tier=3 | reference=typescript-browser-apps/pwa-delivery | specialist=".harness/specialists/typescript-browser-apps.md"
 
 Domain reference for tasks that change delivery. This describes verification
 criteria and does not claim that this repository already has a manifest,

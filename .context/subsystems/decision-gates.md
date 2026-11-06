@@ -3,15 +3,25 @@
 
 ## Routing
 
-The shared configuration routes browser work, debugging, architecture,
-implementation, review, and structural search to `.harness/`. Offline conditions
-with explicit keywords use case-insensitive word boundaries and score `1.0` on
-any match. Custom conditions without keywords use description-overlap scoring.
-These heuristics do not interpret negation or provide calibrated confidence.
+The shared registry in `.harness/gates/decision-gates.json` defines core role and
+optional domain conditions. `.harness/gates/routing.py` supplies one deterministic
+keyword/glob matcher to prompt routing and MCP recommendation. It contains no
+domain names or application path assumptions.
 
-MCP browser recommendations read the same condition's keywords. Browser matches
-precede generic roles in a single recommendation; prompt injection can combine
-roles. Domain contracts are discovered under `.context/subsystems/`.
+Explicit keyword or glob matches score `1.0` offline. Custom prompt conditions
+without either retain description-overlap scoring. These heuristics do not
+interpret negation or provide calibrated confidence. MCP uses registered priority
+and configuration order to choose one matching role, or the registered fallback;
+prompt injection can combine roles. Provider-backed classification keeps its
+existing typed question/answer contract.
+
+Each registration names its specialist, primary `cold_memory`, and supporting
+`references`. Validation checks those files dynamically, rejects escaping paths,
+and hashes registered content. Missing files and directory references fail static
+checks; context lookup skips non-files. MCP can
+still search actual contracts and offer the core solver when registry loading
+fails. Reference manuals are searchable when registered and are excluded from
+`list_subsystems`; evaluation bundles remain explicitly invoked.
 
 ## Policy and client seams
 

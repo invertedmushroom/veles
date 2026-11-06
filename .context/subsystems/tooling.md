@@ -60,9 +60,34 @@ subsystem contract. The specialist links to that same guide. Treat its worked
 examples as illustrative and fill contracts with project-specific evidence.
 
 Template folders have no automatic discovery behavior. Tier 3 MCP search indexes
-subsystem pages, architecture, and troubleshooting; templates outside that scope
+subsystem pages, registered domain references, architecture, and troubleshooting; templates outside that scope
 are loaded through these explicit instructions. Static validation requires the
 registered authoring guide to remain present.
+
+## Domain pack registration
+
+Core architect, solver, debugger, review, and structural-search guidance remains
+part of the base harness. Domain packs are optional. The bundled browser pack is
+registered in `.harness/gates/decision-gates.json`; add another condition to use a
+new specialist without changing Python routing code.
+
+Each condition supplies `id`, `condition`, `inject_path`, and `cold_memory`.
+Optional `references` lists supporting files. `keywords` use case-insensitive
+word boundaries; `globs` use Python `fnmatch` semantics on slash-normalized path tokens. `priority` chooses a
+single MCP recommendation (higher wins; configuration order breaks ties).
+`paradigm` selects the reasoning notation; at most one condition can set
+`fallback: true`. Prompt hooks can inject several matching specialists.
+
+All registered paths must name files inside the checkout. Static checks derive
+specialist/reference dependencies and the harness hash from the current registry.
+To remove a domain pack, remove its condition first, then delete its specialist,
+references, and optional evaluation bundle. Core validation stays applicable.
+Browser-specific integration tests skip when that pack is unregistered.
+
+Actual architectural contracts belong in `.context/subsystems/`; reusable manuals
+belong in `.context/references/<domain>/`. `list_subsystems` lists actual contracts.
+Context search also reads registered manuals, including manuals co-located with a
+specialist. Unregistered manuals and evaluation fixtures are outside normal lookup.
 
 ## Memory maintenance
 

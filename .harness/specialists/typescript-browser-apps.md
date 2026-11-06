@@ -6,12 +6,11 @@ trigger: Changing browser runtime inputs, IndexedDB/OPFS, Workers, capabilities,
 
 # TypeScript Browser Apps
 
-For this repository, load the owning sections of
-[the browser kernel contract](../../.context/subsystems/browser-kernel.md) and
-[the execution protocol](../../.context/subsystems/execution-protocol.md) when
-changing their boundaries. The browser Worker owns durable state; the UI uses
-typed messages. Preserve the journal's commit-before-effect rule and preview
-origin isolation. These project contracts take precedence over general examples.
+Consult [the project architecture](../../.context/architecture.l1-l3.md) to locate
+state-authority, persistence, protocol, and approval contracts before changing
+those boundaries. Follow the owning project's invariants and distinguish target
+design from implemented behavior. Storage, Worker, and UI ownership are project
+choices rather than assumptions supplied by this specialist.
 
 Make state authority, resource ownership, and failure behavior explicit. Apply only
 the branches touched by the task. Keep framework, storage, and networking choices
@@ -37,11 +36,11 @@ lifecycle mechanisms before adding another abstraction.
 
 | When the task changes... | Read and apply |
 |---|---|
-| JSON, messages, imports, or runtime configuration | [Typed boundaries](../../.context/subsystems/browser-runtime.md#typed-boundaries) |
-| Stored data, schema versions, or migration | [Persisted state](../../.context/subsystems/browser-runtime.md#persisted-state) |
-| Listeners, timers, workers, subscriptions, or asynchronous callbacks | [Resource lifetimes](../../.context/subsystems/browser-runtime.md#resource-lifetimes) |
-| Focus, visibility, restoration, permissions, fullscreen, camera, or wake lock | [Suspend and capabilities](../../.context/subsystems/browser-runtime.md#suspend-and-capabilities) |
-| Manifest, installation, service worker, caches, offline behavior, or updates | [PWA delivery](../../.context/subsystems/pwa-delivery.md) |
+| JSON, messages, imports, or runtime configuration | [Typed boundaries](../../.context/references/typescript-browser-apps/browser-runtime.md#typed-boundaries) |
+| Stored data, schema versions, or migration | [Persisted state](../../.context/references/typescript-browser-apps/browser-runtime.md#persisted-state) |
+| Listeners, timers, workers, subscriptions, or asynchronous callbacks | [Resource lifetimes](../../.context/references/typescript-browser-apps/browser-runtime.md#resource-lifetimes) |
+| Focus, visibility, restoration, permissions, fullscreen, camera, or wake lock | [Suspend and capabilities](../../.context/references/typescript-browser-apps/browser-runtime.md#suspend-and-capabilities) |
+| Manifest, installation, service worker, caches, offline behavior, or updates | [PWA delivery](../../.context/references/typescript-browser-apps/pwa-delivery.md) |
 
 Keep the selected branch's state transitions and failure outcomes explicit in the
 implementation and tests. When behavior changes, update the existing owning
@@ -54,7 +53,7 @@ Use the project's existing type-check, lint, and test commands.
 - Use focused tests for parsers, migrations, and state transitions.
 - Exercise the selected branch's failure, disposal, and recovery checks.
 - When PWA behavior changes, exercise the applicable
-  [production checks](../../.context/subsystems/pwa-delivery.md#production-checks).
+  [production checks](../../.context/references/typescript-browser-apps/pwa-delivery.md#production-checks).
 - Keep capability stubs separate from evidence of actual browser support.
 
 Finish with the checks run and any unverified browser or platform behavior.

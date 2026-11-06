@@ -35,6 +35,23 @@ Python checks validate the development harness. The Node tests exercise protocol
 and memory-backed kernel behavior; real browser persistence, Worker, and gateway
 integration remain unverified.
 
+## Optional domain packs
+
+The browser specialist is enabled by its condition in
+`.harness/gates/decision-gates.json`. Core role specialists are independent of it.
+Register a new domain with its `id`, `condition`, `inject_path`, `cold_memory`,
+keywords or path globs, and optional supporting `references`. Add `priority` for
+single-recommendation precedence and `paradigm` when needed. Registration drives
+prompt routing, MCP recommendation, required-file checks, and content hashing.
+No domain-specific Python change is required.
+
+Reusable domain manuals live in `.context/references/<domain>/`; actual contracts
+live in `.context/subsystems/`. The authoring scaffold lives at
+`.harness/templates/00-subsystem-template.md`. To remove a domain, remove its
+condition and then its owned specialist, references, and evaluation bundle.
+Keep the core harness and its tests. See
+[registration details](.context/subsystems/tooling.md#domain-pack-registration).
+
 ## Project context and tooling
 
 - [Kernel contract](.context/subsystems/browser-kernel.md): source, storage/lease contracts, and browser integration gaps.
