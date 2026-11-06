@@ -10,9 +10,10 @@ ephemeral and cannot become the authority for committed state.
 **Priorities:** Crash/recovery integrity, origin/capability isolation, provider
 independence, then latency.
 
-Five TypeScript files contain protocol/kernel drafts. Both application test files
-stop at malformed declarations. Browser storage adapters, a Worker loop, gateway,
-and UI are not implemented. Harness checks are separate from application proof.
+Five TypeScript files contain protocol/kernel drafts. Both application suites
+execute and pass (nine tests), using memory-backed kernel storage. Browser storage
+adapters, a Worker loop, gateway, and UI are not implemented. Static validation
+and all 73 Python harness tests pass separately from application checks.
 
 ```sh
 rtk proxy python .autoresearch/prepare_and_eval.py --check-only

@@ -70,4 +70,4 @@ The [evaluation suite](../../.context/evals/typescript-browser-apps/EVALUATION.m
 is part of this specialist's supporting resources. Use it when checking changes
 to the specialist: it prepares isolated manifest, storage, and camera tasks in
 temporary workspaces. Its intentionally incomplete fixtures are separate from
-Veles application tests and are loaded only for explicit evaluation work.
+application tests and are loaded only for explicit evaluation work.

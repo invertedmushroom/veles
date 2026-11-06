@@ -1,5 +1,5 @@
 # Browser kernel
-@META subsystem=SYS-KERNEL | globs=["src/kernel/**","src/ui/**"] | specialist=".harness/specialists/typescript-browser-apps.md" | status=Draft_Unverified
+@META subsystem=SYS-KERNEL | globs=["src/kernel/**","src/ui/**"] | specialist=".harness/specialists/typescript-browser-apps.md" | status=Memory_Tested_Browser_Unverified
 
 ## Present source
 
@@ -10,7 +10,7 @@
 | `src/kernel/lock.ts` | Memory leases and `BrowserNavigatorLockProvider` |
 | `tests/kernel-m1.test.ts` | Simulated reload, observer writes, quota rollback, corrupt archives |
 
-The suite fails before assertions because declarations do not parse. Concrete
+All four memory-backed kernel tests pass. Concrete
 storage backends are `InMemoryJournalBackend` and `InMemoryBlobBackend`;
 IndexedDB/OPFS adapters and the browser Worker are not present.
 
@@ -41,12 +41,13 @@ IndexedDB/OPFS adapters and the browser Worker are not present.
 ## Verification gaps
 
 Real browser reloads, cross-tab coordination, IndexedDB transaction completion,
-OPFS failure windows, and archive portability are unverified. Archive code currently
-uses Node's `Buffer`. Snapshot intervals and latency budgets are not implemented or measured.
+OPFS failure windows, and archive portability are unverified. Archive encoding uses
+Web-standard `btoa`/`atob`, and hashing uses Web Crypto. Snapshot intervals and latency
+budgets are not implemented or measured.
 
 ```sh
 rtk proxy node --experimental-strip-types --test tests/kernel-m1.test.ts
 ```
 
-This currently reproduces a syntax failure. Repair declarations and run the
-assertions before claiming M1 completion or adding browser persistence.
+This passes all four assertions. It establishes memory-backed behavior only;
+real browser persistence and cross-tab integration remain the next M1 checks.

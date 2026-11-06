@@ -6,7 +6,7 @@
 - **Objective:** Browser-owned durable agent state with ephemeral remote execution.
 - **Verified baseline (2026-11-06):**
   - Static harness validation (`prepare_and_eval.py --check-only`) passes.
-  - Python harness & browser-skill routing suite (`unittest discover -s tests -v`) passes (6/6).
+  - Python harness, client adapters, provider protocol, and browser-skill routing suite (`unittest discover -s tests -v`) passes (73/73).
   - Protocol & M1 memory-backed kernel suites (`tests/protocol.test.ts`, `tests/kernel-m1.test.ts`) execute and pass (9/9) using Web-standard Base64/Crypto APIs.
 - **Next task (Active Slice):**
   1. **M1 Browser Persistence Adapters (`src/kernel/idb-storage.ts`, `src/kernel/opfs-blobs.ts`):** Implement concrete `IndexedDB` (`JournalStorageBackend` awaiting `transaction.oncomplete`) and `OPFS` (`BlobBackend` via `navigator.storage.getDirectory()`) adapters behind the existing `src/kernel/` ports.
@@ -67,3 +67,11 @@ completion only after the corresponding check executes successfully.
 - Preserve distinct `ToolIntentLogged` and `ToolDispatched` records for crash recovery.
 - Archive methods live in `WorkspaceKernelStore` using Web-standard Base64 (`btoa`/`atob`); no Node `Buffer` dependency remains in `src/kernel/`.
 - The browser skill retains its supporting evaluation suite in `.context/evals/typescript-browser-apps/`.
+- Template synchronization adds Google workspace hooks/MCP, the shared regression
+  suites, and `uv.lock`. Use `rtk proxy uv sync --locked` for Python tooling.
+  Veles retains its application requirements and contracts; imported harness
+  decisions use DL-0004/DL-0005. Live client hook enforcement remains unverified.
+- All three configured Google `uv` hook commands pass native-event fixtures in
+  Veles. Both Google MCP launch entries initialize from the Veles root: graph
+  exposes seven tools, context exposes four and finds Veles's application and
+  Google contracts. No model prompt or live GUI hook enforcement was exercised.

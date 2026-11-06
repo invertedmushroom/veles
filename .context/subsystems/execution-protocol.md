@@ -1,12 +1,12 @@
 # Execution protocol and gateway contract
-@META subsystem=SYS-PROTO | globs=["src/protocol/**","services/gateway/**"] | specialist=".harness/specialists/cmcts-solver.md" | status=Draft_Unverified
+@META subsystem=SYS-PROTO | globs=["src/protocol/**","services/gateway/**"] | specialist=".harness/specialists/cmcts-solver.md" | status=Unit_Tested_Integration_Unverified
 
 ## Present source and boundary
 
 - `src/protocol/types.ts`: version `1.0`, envelopes, states, tool effects, acknowledgements, journal records.
 - `src/protocol/validation.ts`: `validateCommandRequest`, `validateStreamEvent`, `isValidStateTransition`, `resolveUnfinishedRunTail`.
 - `tests/protocol.test.ts`: transitions, Stage-4 spoofing, lexical paths, recovery assertions.
-- The suite currently cannot parse; application behavior and validation coverage remain unverified.
+- All five protocol unit tests pass; transport, gateway, and browser integration remain unverified.
 - No gateway server, transport client, authentication, or executor exists.
 
 ## Versioned operation names
@@ -51,5 +51,5 @@ cancellation, or expiry. Enforcement is pending the gateway implementation.
 rtk proxy node --experimental-strip-types --test tests/protocol.test.ts
 ```
 
-The command currently reproduces a syntax failure. Acceptance scenarios are in
+The command passes all five unit tests. Acceptance scenarios and remaining integration gaps are in
 [the active plan](../plan.md).

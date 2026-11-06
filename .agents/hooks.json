@@ -1,0 +1,31 @@
+{
+  "harness-decision-gates": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "uv run .harness/gates/antigravity_gate.py --hook PreInvocation",
+        "timeout": 15
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run .harness/gates/antigravity_gate.py --hook PreToolUse",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "uv run .harness/gates/antigravity_gate.py --hook Stop",
+        "timeout": 15
+      }
+    ]
+  }
+}

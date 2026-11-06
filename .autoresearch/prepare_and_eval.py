@@ -39,6 +39,9 @@ REQUIRED_FILES = [
     ROOT / ".harness" / "gates" / "decision-gates.json",
     ROOT / ".harness" / "gates" / "run_gate.py",
     ROOT / ".harness" / "gates" / "copilot_gate.py",
+    ROOT / ".harness" / "gates" / "antigravity_gate.py",
+    ROOT / ".agents" / "hooks.json",
+    ROOT / ".agents" / "mcp_config.json",
     ROOT / ".github" / "hooks" / "decision-gates.json",
     ROOT / ".context" / "mcp_context_server.py",
     ROOT / ".context" / "architecture.l1-l3.md",
@@ -46,6 +49,7 @@ REQUIRED_FILES = [
     ROOT / ".context" / "design-lore-taxonomy.json",
     ROOT / ".context" / "symptom-cause-fix.md",
     ROOT / ".context" / "subsystems" / "tooling.md",
+    # Application contracts owned by Veles; keep these out of the generic template.
     ROOT / ".context" / "subsystems" / "browser-kernel.md",
     ROOT / ".context" / "subsystems" / "execution-protocol.md",
     ROOT / ".context" / "subsystems" / "browser-runtime.md",

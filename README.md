@@ -9,13 +9,13 @@ execution. See the [architecture](.context/architecture.l1-l3.md).
 
 | Area | Present | Status |
 | :--- | :--- | :--- |
-| Protocol | Types, validators, transitions, recovery decisions | Draft; TypeScript parse errors block tests |
+| Protocol | Types, validators, transitions, recovery decisions | Five unit tests pass; gateway integration remains planned |
 | Kernel | Journal, blobs, memory backends, leases, archive methods | Draft; browser persistence is not implemented |
 | Worker loop, UI, gateway | Design contracts | Planned |
-| Development harness | Instructions, routing, context retrieval, skill eval preparation | Static validation and six Python integration tests pass |
+| Development harness | Instructions, routing, context retrieval, client adapters, skill eval preparation | Static validation and all 73 Python regressions pass |
 
-Both application suites currently stop before assertions execute. The
-[active plan](.context/plan.md) records the syntax blocker and next development task.
+Both application suites execute and pass (nine tests). The
+[active plan](.context/plan.md) records browser persistence and the Worker loop as next tasks.
 There is no root `package.json`, application build, or typecheck script yet.
 
 ## Checks
@@ -30,8 +30,11 @@ rtk proxy python -m unittest discover -s tests -v
 rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-m1.test.ts
 ```
 
-The Python checks validate the development harness. The Node command currently
-reproduces application syntax failures; application behavior is not verified.
+Use `rtk proxy uv sync --locked` to prepare the local Python environment;
+`rtk proxy uv run --locked python ...` runs checks with that interpreter. The
+Python checks validate the development harness. The Node tests exercise protocol
+and memory-backed kernel behavior; real browser persistence, Worker, and gateway
+integration remain unverified.
 
 ## Project context and tooling
 
@@ -58,3 +61,19 @@ Graph databases, Python environments, and traces are local artifacts:
 ```sh
 rtk proxy uvx --from code-review-graph==2.3.9 code-review-graph build --repo .
 ```
+
+## Google Antigravity
+
+Open the Veles repository root as the workspace, with `uv` on PATH, and start a
+new conversation. Existing `AGENTS.md` supplies the project rules.
+
+- `.agents/mcp_config.json` registers both harness servers under `harness-` names.
+- `.agents/hooks.json` registers `PreInvocation`, `PreToolUse`, and `Stop` through
+  `.harness/gates/antigravity_gate.py`.
+- In the App or IDE, inspect **Customizations > Hooks** and the MCP server list.
+  CLI users can inspect `/hooks` and `/mcp`.
+
+The adapter shares gate policy with the other clients and preserves normal tool
+permissions. See [the Google hook contract](.context/subsystems/antigravity-hooks.md)
+for bounded transcript handling and continuation guards. Synthetic fixtures and
+direct MCP checks do not establish live client enforcement.

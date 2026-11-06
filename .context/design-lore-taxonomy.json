@@ -21,7 +21,7 @@
     "failure_if_violated": "Premature storage complexity delays M1-M3 without improving crash recovery guarantees.",
     "canonical_evidence": "tests/kernel-m1.test.ts",
     "decision_status": "accepted_target",
-    "verification_status": "Draft memory-backed tests cannot currently parse. IndexedDB/OPFS backends and snapshot policy are not implemented."
+    "verification_status": "Four memory-backed kernel tests pass. IndexedDB/OPFS backends and snapshot policy are not implemented."
   },
   {
     "lore_id": "DL-0003",
@@ -33,6 +33,26 @@
     "failure_if_violated": "WebSockets require custom reconnection state machines and break standard OpenAI-compatible HTTP proxy tooling.",
     "canonical_evidence": "tests/protocol.test.ts",
     "decision_status": "accepted_target",
-    "verification_status": "Draft recovery tests cannot currently parse. HTTP transport and gateway remain planned."
+    "verification_status": "Five protocol unit tests, including recovery, pass. HTTP transport and gateway remain planned."
+  },
+  {
+    "lore_id": "DL-0004",
+    "subsystem": "decision-gates",
+    "quality_tradeoff": "Shared gate policy vs. client-specific hook protocols",
+    "context": "Copilot uses native camelCase hook payloads and also discovers the repository's Claude settings.",
+    "chosen_decision": "Keep classification and gate policy in run_gate.py. Add a Copilot adapter for prompt transformation, tool decisions, and transcript-based stop checks. Suppress timestamped Copilot compatibility callbacks in Claude-configured commands to avoid duplicate runs.",
+    "rejected_alternative": "Copy Claude hook commands unchanged into a second native Copilot configuration.",
+    "failure_if_violated": "Duplicate classifier calls, ignored prompt context, or tool-denial output that the client does not consume.",
+    "canonical_evidence": "tests/test_copilot_hooks.py"
+  },
+  {
+    "lore_id": "DL-0005",
+    "subsystem": "decision-gates",
+    "quality_tradeoff": "Shared gate policy vs. Antigravity lifecycle and transcript compatibility",
+    "context": "Antigravity App, IDE, and CLI share workspace customization files but use different hook payloads and decisions from Copilot and Codex.",
+    "chosen_decision": "Add an Antigravity adapter around existing policy handlers. Route through transient PreInvocation context, preserve normal tool permissions, and limit stop continuations using a conversation-scoped turn token. Use prefixed workspace MCP names to avoid the installed global graph server.",
+    "rejected_alternative": "Copy another client's hook JSON and transcript parser unchanged or replace global Google settings.",
+    "failure_if_violated": "Ignored hook output, repeated continuation loops, or reuse of a global server with a different workspace.",
+    "canonical_evidence": "tests/test_antigravity_hooks.py"
   }
 ]

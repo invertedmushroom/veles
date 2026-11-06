@@ -1,5 +1,5 @@
 # Veles decision gates
-@META subsystem=decision-gates | globs=[".harness/gates/**",".claude/settings.json",".codex/hooks.json",".github/hooks/**"] | specialist=".harness/specialists/grounded-prm-debugger.md"
+@META subsystem=decision-gates | globs=[".harness/gates/**",".claude/settings.json",".codex/hooks.json",".github/hooks/**",".agents/hooks.json"] | specialist=".harness/specialists/grounded-prm-debugger.md"
 
 ## Routing
 
@@ -20,6 +20,7 @@ Domain reference is discovered under `.context/subsystems/`.
 - Stop checks detect announced unexecuted work and guard against repeated loops.
 - Jev credentials take precedence; OpenAI classification uses typed Decisions questions/answers. Provider errors allow continuation with a local trace.
 - Codex/Claude share the runner; Copilot uses a [native adapter](copilot-hooks.md).
+- Google workspace hooks use the [Antigravity adapter](antigravity-hooks.md), with transient invocation context, native tool decisions, and at most one stop continuation per observed user turn.
 - Hook environment variables are inherited, not automatically loaded from local files.
 - Context-fold/PreCompact configuration has no implemented handler.
 - Direct command checks do not establish client discovery or enforcement.
@@ -31,8 +32,9 @@ rtk proxy python -m unittest discover -s tests -v
 rtk proxy python .autoresearch/prepare_and_eval.py --check-only
 ```
 
-Five Python tests cover browser/unrelated prompts, combined debugging, injection,
-and required specialist/reference registration. A sixth test verifies isolated
-preparation of the browser skill's local evaluation suite. Live MCP lookup was
-checked during integration. The skill's explicitly invoked synthetic benchmarks
-are separate from application coverage; provider regressions remain in the template.
+All 73 Python tests pass in Veles after importing the template regressions. They
+cover browser routing/evaluation preparation, Copilot and Google native adapters,
+mocked provider protocols, MCP configuration parity, and static validation.
+The skill's explicitly invoked synthetic benchmarks remain separate from
+application coverage. Live provider access and client hook enforcement require
+verification in the intended client session.
