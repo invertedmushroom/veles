@@ -6,6 +6,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -195,8 +196,48 @@ class AntigravityHookTests(unittest.TestCase):
         for name in ("PreInvocation", "PreToolUse", "Stop"):
             item = hooks[name][0]
             handler = item["hooks"][0] if "hooks" in item else item
-            self.assertIn(f"antigravity_gate.py --hook {name}", handler["command"])
+            command = shlex.split(handler["command"])
+            self.assertEqual(command[:4], ["uv", "run", "--no-project", "python"])
+            self.assertEqual(command[4], "-c")
+            self.assertEqual(command[-2:], ["--hook", name])
             self.assertEqual(handler["timeout"], 15)
+
+    def test_configured_launchers_find_workspace_from_root_config_and_nested_directory(self):
+        project = self.root / "workspace with spaces"
+        scripts = project / ".harness/gates"
+        scripts.mkdir(parents=True)
+        for name in ("run_gate.py", "antigravity_gate.py", "decision-gates.json"):
+            shutil.copyfile(GATES / name, scripts / name)
+        config_dir = project / ".agents"
+        config_dir.mkdir()
+        shutil.copyfile(ROOT / ".agents/hooks.json", config_dir / "hooks.json")
+        nested = project / "src/nested"
+        nested.mkdir(parents=True)
+        hooks = json.loads((config_dir / "hooks.json").read_text(encoding="utf-8"))["harness-decision-gates"]
+        excluded = {"OPENAI_API_KEY", "JEV_API_KEY", "TYPESAFE_API_KEY", "UV_ENV_FILE"}
+        env = {name: value for name, value in self.original_env.items() if name not in excluded}
+        fixtures = {
+            "PreInvocation": ({"lastUserInput": "Debug a crash"}, "injectSteps"),
+            "PreToolUse": ({"toolCall": {"name": "view_file", "args": {"AbsolutePath": "README.md"}}}, "allow"),
+            "Stop": ({"fullyIdle": False, "terminationReason": "model_stop"}, "stop"),
+        }
+        for name, (payload, expected) in fixtures.items():
+            item = hooks[name][0]
+            handler = item["hooks"][0] if "hooks" in item else item
+            args = shlex.split(handler["command"])
+            self.assertEqual(args[:4], ["uv", "run", "--no-project", "python"])
+            for cwd in (project, config_dir, nested):
+                with self.subTest(hook=name, cwd=str(cwd)):
+                    result = subprocess.run(
+                        [sys.executable, *args[4:]], input=json.dumps(payload),
+                        capture_output=True, text=True, cwd=cwd, env=env, timeout=15,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    response = json.loads(result.stdout)
+                    if name == "PreInvocation":
+                        self.assertTrue(response[expected])
+                    else:
+                        self.assertEqual(response, {"decision": expected})
 
     def test_cli_returns_native_json_and_rejects_malformed_input(self):
         project = self.root / "workspace"

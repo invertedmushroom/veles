@@ -4,7 +4,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "uv run .harness/gates/antigravity_gate.py --hook PreInvocation",
+        "command": "uv run --no-project python -c \"import runpy,sys; from pathlib import Path; cwd=Path.cwd(); root=next((p for p in (cwd,*cwd.parents) if (p/'.agents/hooks.json').is_file()),None); sys.exit('Antigravity hook: no workspace .agents/hooks.json found') if root is None else None; gate=root/'.harness/gates/antigravity_gate.py'; sys.path.insert(0,str(gate.parent)); runpy.run_path(str(gate),run_name='__main__')\" --hook PreInvocation",
         "timeout": 15
       }
     ],
@@ -14,7 +14,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run .harness/gates/antigravity_gate.py --hook PreToolUse",
+            "command": "uv run --no-project python -c \"import runpy,sys; from pathlib import Path; cwd=Path.cwd(); root=next((p for p in (cwd,*cwd.parents) if (p/'.agents/hooks.json').is_file()),None); sys.exit('Antigravity hook: no workspace .agents/hooks.json found') if root is None else None; gate=root/'.harness/gates/antigravity_gate.py'; sys.path.insert(0,str(gate.parent)); runpy.run_path(str(gate),run_name='__main__')\" --hook PreToolUse",
             "timeout": 15
           }
         ]
@@ -23,7 +23,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "uv run .harness/gates/antigravity_gate.py --hook Stop",
+        "command": "uv run --no-project python -c \"import runpy,sys; from pathlib import Path; cwd=Path.cwd(); root=next((p for p in (cwd,*cwd.parents) if (p/'.agents/hooks.json').is_file()),None); sys.exit('Antigravity hook: no workspace .agents/hooks.json found') if root is None else None; gate=root/'.harness/gates/antigravity_gate.py'; sys.path.insert(0,str(gate.parent)); runpy.run_path(str(gate),run_name='__main__')\" --hook Stop",
         "timeout": 15
       }
     ]

@@ -9,6 +9,21 @@ Existing `AGENTS.md` supplies the project rules. Workspace MCP names use `harnes
 prefixes to reduce global-name collisions; launch definitions match `.mcp.json`
 and inherit the checkout's working directory.
 
+## Hook command launch boundary
+
+Hook processes must not assume their initial directory is the repository root.
+Each command uses `uv run --no-project python -c` to invoke an explicit interpreter
+and find the nearest ancestor containing `.agents/hooks.json`. It resolves the
+adapter from that workspace, adds the adapter directory to Python's import path,
+and runs it with the native event still on stdin. This supports launches from
+the root, `.agents`, or nested directories, including workspace paths with spaces.
+Missing workspace registration produces an explicit launch error.
+
+`uv run .harness/gates/antigravity_gate.py` can report `Failed to spawn` with
+Windows error 3 when launched outside the root. Adding `python` alone still leaves
+the relative script path unresolved. Regression fixtures exercise the configured
+launchers from each supported directory; adapter-only tests cannot catch this seam.
+
 ## Adapter seams
 
 - `PreInvocation`: route `lastUserInput`; return specialist pointers in `injectSteps[].ephemeralMessage`.
@@ -37,7 +52,7 @@ Transient context is evaluated per invocation and can call a configured classifi
 ## Verification
 
 - Run `rtk proxy uv run --locked python -m unittest discover -s tests -p test_antigravity_hooks.py -v`.
-- Exercise all three configured commands with synthetic native events and no provider credentials.
+- Exercise all three configured commands with synthetic native events and no provider credentials from the root, `.agents`, and a nested directory; include a copied workspace with spaces in its path.
 - Initialize both workspace MCP entries; verify graph statistics and context routing from the intended checkout.
 - Reopen the intended Google client and inspect its hooks and MCP registrations; CLI users can use `/hooks` and `/mcp`.
 
