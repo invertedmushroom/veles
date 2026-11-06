@@ -1,0 +1,293 @@
+/**
+ * @module SYS-INFERENCE/openai-compatible
+ * Pure streaming adapter normalizing OpenAI-compatible SSE chunks into
+ * `{ deltaText, toolCalls, usage, finishReason }` with `AbortSignal` cancellation
+ * and per-run provider/model isolation (Scenario 9).
+ * Cyclomatic complexity V(G) <= 10 per function.
+ */
+import type { ToolEffectClass } from "../protocol/types.ts";
+
+export type ChatRole = "system" | "user" | "assistant" | "tool";
+
+export interface ToolCallSpec {
+  readonly id: string;
+  readonly name: string;
+  readonly argumentsJson: string;
+}
+
+export interface ChatMessage {
+  readonly role: ChatRole;
+  readonly content: string;
+  readonly toolCallId?: string;
+  readonly toolCalls?: readonly ToolCallSpec[];
+}
+
+export interface ToolDefinitionSpec {
+  readonly name: string;
+  readonly description: string;
+  readonly effectClass: ToolEffectClass;
+  readonly requiresApproval?: boolean;
+  readonly parametersSchema?: Record<string, unknown>;
+}
+
+export interface ProviderModelConfig {
+  readonly providerId: string;
+  readonly baseUrl: string;
+  readonly model: string;
+  readonly apiKey?: string;
+}
+
+export interface TokenUsage {
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly totalTokens: number;
+}
+
+export type NormalizedFinishReason =
+  | "stop"
+  | "tool_calls"
+  | "length"
+  | "content_filter"
+  | null;
+
+export interface NormalizedStreamChunk {
+  readonly providerId: string;
+  readonly model: string;
+  readonly deltaText: string;
+  readonly toolCalls: readonly ToolCallSpec[];
+  readonly usage: TokenUsage | null;
+  readonly finishReason: NormalizedFinishReason;
+}
+
+export interface InferenceStreamRequest {
+  readonly config: ProviderModelConfig;
+  readonly messages: readonly ChatMessage[];
+  readonly tools?: readonly ToolDefinitionSpec[];
+  readonly signal?: AbortSignal;
+}
+
+export interface InferenceAdapter {
+  streamChat(
+    request: InferenceStreamRequest,
+  ): AsyncIterable<NormalizedStreamChunk>;
+}
+
+export type FetchLike = (
+  url: string,
+  init: {
+    method: string;
+    headers: Record<string, string>;
+    body: string;
+    signal?: AbortSignal;
+  },
+) => Promise<{
+  readonly ok: boolean;
+  readonly status: number;
+  readonly body: ReadableStream<Uint8Array> | null;
+}>;
+
+interface RawToolCallDelta {
+  readonly index?: number;
+  readonly id?: string;
+  readonly function?: {
+    readonly name?: string;
+    readonly arguments?: string;
+  };
+}
+
+interface MutableToolCallAccumulator {
+  id: string;
+  name: string;
+  argumentsJson: string;
+}
+
+function normalizeFinishReason(raw: unknown): NormalizedFinishReason {
+  if (
+    raw === "stop" ||
+    raw === "tool_calls" ||
+    raw === "length" ||
+    raw === "content_filter"
+  ) {
+    return raw;
+  }
+  return null;
+}
+
+function normalizeUsage(raw: unknown): TokenUsage | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const u = raw as Record<string, unknown>;
+  const promptTokens =
+    typeof u.prompt_tokens === "number" ? u.prompt_tokens : 0;
+  const completionTokens =
+    typeof u.completion_tokens === "number" ? u.completion_tokens : 0;
+  const totalTokens =
+    typeof u.total_tokens === "number"
+      ? u.total_tokens
+      : promptTokens + completionTokens;
+  return { promptTokens, completionTokens, totalTokens };
+}
+
+function mergeToolCallDeltas(
+  accumulators: Map<number, MutableToolCallAccumulator>,
+  deltas: unknown,
+): ToolCallSpec[] {
+  if (!Array.isArray(deltas)) return [];
+  const updated: ToolCallSpec[] = [];
+  for (let i = 0; i < deltas.length; i++) {
+    const d = deltas[i] as RawToolCallDelta | undefined;
+    if (!d || typeof d !== "object") continue;
+    const idx = typeof d.index === "number" ? d.index : i;
+    const acc = accumulators.get(idx) ?? {
+      id: d.id ?? `call_${idx}`,
+      name: "",
+      argumentsJson: "",
+    };
+    if (typeof d.id === "string" && d.id.length > 0) acc.id = d.id;
+    if (typeof d.function?.name === "string") acc.name += d.function.name;
+    if (typeof d.function?.arguments === "string") {
+      acc.argumentsJson += d.function.arguments;
+    }
+    accumulators.set(idx, acc);
+    updated.push({
+      id: acc.id,
+      name: acc.name,
+      argumentsJson: acc.argumentsJson,
+    });
+  }
+  return updated;
+}
+
+function parseSseDataPayload(
+  dataLine: string,
+  config: ProviderModelConfig,
+  toolAccumulators: Map<number, MutableToolCallAccumulator>,
+): NormalizedStreamChunk | "DONE" | null {
+  const trimmed = dataLine.trim();
+  if (!trimmed || trimmed === "[DONE]") {
+    return trimmed === "[DONE]" ? "DONE" : null;
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    throw new Error("ERR_INFERENCE_MALFORMED_SSE: Invalid JSON in SSE data line");
+  }
+
+  const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
+  const firstChoice = (choices[0] ?? {}) as Record<string, unknown>;
+  const delta = (firstChoice.delta ?? {}) as Record<string, unknown>;
+  const deltaText = typeof delta.content === "string" ? delta.content : "";
+  const toolCalls = mergeToolCallDeltas(toolAccumulators, delta.tool_calls);
+  const finishReason = normalizeFinishReason(firstChoice.finish_reason);
+  const usage = normalizeUsage(parsed.usage);
+
+  return {
+    providerId: config.providerId,
+    model: config.model,
+    deltaText,
+    toolCalls,
+    usage,
+    finishReason,
+  };
+}
+
+function buildChatCompletionsBody(request: InferenceStreamRequest): string {
+  const payload: Record<string, unknown> = {
+    model: request.config.model,
+    stream: true,
+    messages: request.messages.map((m) => ({
+      role: m.role,
+      content: m.content,
+      ...(m.toolCallId ? { tool_call_id: m.toolCallId } : {}),
+    })),
+  };
+  if (request.tools && request.tools.length > 0) {
+    payload.tools = request.tools.map((t) => ({
+      type: "function",
+      function: {
+        name: t.name,
+        description: t.description,
+        parameters: t.parametersSchema ?? { type: "object", properties: {} },
+      },
+    }));
+  }
+  return JSON.stringify(payload);
+}
+
+function buildHeaders(config: ProviderModelConfig): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+  };
+  if (config.apiKey) {
+    headers.Authorization = `Bearer ${config.apiKey}`;
+  }
+  return headers;
+}
+
+export class OpenAICompatibleAdapter implements InferenceAdapter {
+  private readonly fetchImpl: FetchLike;
+
+  constructor(fetchImpl?: FetchLike) {
+    const resolved =
+      fetchImpl ?? (globalThis.fetch as unknown as FetchLike | undefined);
+    if (!resolved) {
+      throw new Error("ERR_FETCH_UNAVAILABLE: globalThis.fetch is required");
+    }
+    this.fetchImpl = resolved;
+  }
+
+  public async *streamChat(
+    request: InferenceStreamRequest,
+  ): AsyncIterable<NormalizedStreamChunk> {
+    // Snapshot config per invocation so concurrent or subsequent provider switches
+    // cannot mutate an in-flight stream (Scenario 9).
+    const frozenConfig: ProviderModelConfig = { ...request.config };
+    if (request.signal?.aborted) {
+      throw new Error("ERR_INFERENCE_ABORTED: Request cancelled before start");
+    }
+
+    const endpoint = `${frozenConfig.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+    const response = await this.fetchImpl(endpoint, {
+      method: "POST",
+      headers: buildHeaders(frozenConfig),
+      body: buildChatCompletionsBody({ ...request, config: frozenConfig }),
+      signal: request.signal,
+    });
+
+    if (!response.ok || !response.body) {
+      throw new Error(`ERR_INFERENCE_HTTP_${response.status}: Stream failed`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const toolAccumulators = new Map<number, MutableToolCallAccumulator>();
+    let buffer = "";
+
+    try {
+      while (true) {
+        if (request.signal?.aborted) {
+          throw new Error("ERR_INFERENCE_ABORTED: Stream cancelled by AbortSignal");
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          const item = parseSseDataPayload(
+            line.slice(5),
+            frozenConfig,
+            toolAccumulators,
+          );
+          if (item === "DONE") return;
+          if (item !== null) yield item;
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  }
+}

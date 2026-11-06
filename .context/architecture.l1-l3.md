@@ -1,5 +1,5 @@
 # Veles architecture
-@META tier=3 | primary_lang=TypeScript | status=Draft_Implementation
+@META tier=3 | primary_lang=TypeScript | status=M1_M2_Implemented
 
 ## L1: Purpose and observed status
 
@@ -10,25 +10,28 @@ ephemeral and cannot become the authority for committed state.
 **Priorities:** Crash/recovery integrity, origin/capability isolation, provider
 independence, then latency.
 
-Five TypeScript files contain protocol/kernel drafts. Both application suites
-execute and pass (nine tests), using memory-backed kernel storage. Browser storage
-adapters, a Worker loop, gateway, and UI are not implemented. Harness validation
-and regressions are separate from application integration checks.
+Seven TypeScript source modules implement protocol validation, workspace journal
+and content-addressed blob stores, concrete IndexedDB and OPFS storage adapters,
+the Web Worker COMET runtime (`AgentKernelRuntime` + `ContextBuilder`), and the
+OpenAI-compatible SSE streaming adapter. All three application test suites
+execute and pass (14 tests). Gateway server (`services/gateway/`) and UI
+components (`src/ui/`) remain planned for M3–M5.
 
 ```sh
-rtk proxy python .autoresearch/prepare_and_eval.py --check-only
-rtk proxy python -m unittest discover -s tests -v
-rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-m1.test.ts
+rtk proxy uv run --locked python .autoresearch/prepare_and_eval.py --check-only
+rtk proxy uv run --locked python -m unittest discover -s tests -v
+rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-m1.test.ts tests/kernel-m2.test.ts
 ```
 
 ## L2: Subsystem seams
 
 | Subsystem | Present source / seam | Authority | Status / reference |
 | :--- | :--- | :--- | :--- |
-| SYS-PROTO | `src/protocol/types.ts`, `validation.ts`; validation, transitions, recovery | Stateless | Draft; [protocol](subsystems/execution-protocol.md) |
-| SYS-KERNEL | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`; store, blob and lease ports | Injected backends and workspace lease | Draft; [kernel](subsystems/browser-kernel.md) |
-| SYS-GATEWAY | Future inference/tool streaming and status operations | Ephemeral process | Planned; [protocol](subsystems/execution-protocol.md) |
-| SYS-UI | Future typed MessagePort client and isolated preview | Ephemeral view | Planned; [kernel](subsystems/browser-kernel.md) |
+| SYS-PROTO | `src/protocol/types.ts`, `validation.ts`; validation, transitions, recovery | Stateless | Verified; [protocol](subsystems/execution-protocol.md) |
+| SYS-KERNEL | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`, `idb-storage.ts`, `opfs-blobs.ts`, `runtime.ts` | Injected backends and workspace lease | M1/M2 verified; [kernel](subsystems/browser-kernel.md) |
+| SYS-INFERENCE | `src/inference/openai-compatible.ts`; SSE streaming and provider isolation | Stateless per-run stream | M2 verified; [kernel](subsystems/browser-kernel.md) |
+| SYS-GATEWAY | Future inference/tool streaming and status operations | Ephemeral process | Planned (M4); [protocol](subsystems/execution-protocol.md) |
+| SYS-UI | Future typed MessagePort client and isolated preview | Ephemeral view | Planned (M3/M5); [kernel](subsystems/browser-kernel.md) |
 | DEV-HARNESS | `.harness/`, context server, evaluator | Versioned instructions/configuration | [Tooling](subsystems/tooling.md), [gates](subsystems/decision-gates.md) |
 
 Domain reference pages describe conditional guidance, not implemented features.
@@ -55,5 +58,4 @@ retains raw output. This harness flow is separate from application verification.
 - **SEC-INV-02:** The gateway owns no durable workspace/conversation store.
 - **Data coupling:** UI accesses durable stores through typed kernel ports.
 
-These are target rules. Current drafts and memory tests do not establish
-end-to-end enforcement. See [the active plan](plan.md).
+See [the active plan](plan.md) for current milestone progress and acceptance scenarios.

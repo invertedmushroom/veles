@@ -1,0 +1,384 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  OpenAICompatibleAdapter,
+  type FetchLike,
+  type InferenceAdapter,
+  type ProviderModelConfig,
+} from "../src/inference/openai-compatible.ts";
+import {
+  ContentAddressedBlobStore,
+  InMemoryBlobBackend,
+} from "../src/kernel/blobs.ts";
+import {
+  InMemoryJournalBackend,
+  WorkspaceKernelStore,
+} from "../src/kernel/journal.ts";
+import { InMemoryLockProvider } from "../src/kernel/lock.ts";
+import {
+  AgentKernelRuntime,
+  ContextBuilder,
+  type ToolExecutionAdapter,
+  validateWorkerCommand,
+} from "../src/kernel/runtime.ts";
+
+function makeSseReadableStream(chunks: readonly string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  let idx = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (idx >= chunks.length) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(encoder.encode(chunks[idx]!));
+      idx += 1;
+    },
+  });
+}
+
+async function createTestStore(workspaceId = "ws-m2") {
+  const locks = new InMemoryLockProvider();
+  const lease = await locks.acquireWorkspaceLease(workspaceId, "worker-1");
+  const journalBackend = new InMemoryJournalBackend();
+  const blobBackend = new InMemoryBlobBackend();
+  const blobs = new ContentAddressedBlobStore(blobBackend);
+  const store = new WorkspaceKernelStore(journalBackend, blobs, lease);
+  await store.initWorkspace("M2 Test Workspace");
+  return { store, journalBackend, blobBackend, lease };
+}
+
+describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & Scenarios 1, 2, 3, 4, 9)", () => {
+  it("OpenAICompatibleAdapter normalizes split SSE chunks, tool call deltas, usage, and AbortSignal", async () => {
+    const rawSseChunks = [
+      'data: {"choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"world!","tool_calls":[{"index":0,"id":"call_1","function":{"name":"fs_","arguments":"{\\"path\\":"}}]}}]}\n',
+      '\ndata: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write","arguments":"\\"a.txt\\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n',
+      "data: [DONE]\n\n",
+    ];
+
+    const fakeFetch: FetchLike = async (_url, init) => {
+      if (init.signal?.aborted) {
+        throw new Error("Aborted");
+      }
+      return {
+        ok: true,
+        status: 200,
+        body: makeSseReadableStream(rawSseChunks),
+      };
+    };
+
+    const adapter = new OpenAICompatibleAdapter(fakeFetch);
+    const config: ProviderModelConfig = {
+      providerId: "openai",
+      baseUrl: "https://api.example.test/v1/",
+      model: "gpt-4o-mini",
+      apiKey: "test-token",
+    };
+
+    const collected = [];
+    for await (const chunk of adapter.streamChat({
+      config,
+      messages: [{ role: "user", content: "Write a.txt" }],
+    })) {
+      collected.push(chunk);
+    }
+
+    assert.equal(collected.length, 3);
+    assert.equal(collected[0]!.deltaText, "Hello ");
+    assert.equal(collected[1]!.deltaText, "world!");
+    const finalChunk = collected[2]!;
+    assert.equal(finalChunk.finishReason, "tool_calls");
+    assert.deepEqual(finalChunk.toolCalls, [
+      { id: "call_1", name: "fs_write", argumentsJson: '{"path":"a.txt"}' },
+    ]);
+    assert.deepEqual(finalChunk.usage, {
+      promptTokens: 10,
+      completionTokens: 5,
+      totalTokens: 15,
+    });
+
+    // AbortSignal cancellation check
+    const abortCtrl = new AbortController();
+    abortCtrl.abort();
+    await assert.rejects(
+      async () => {
+        for await (const _ of adapter.streamChat({
+          config,
+          messages: [{ role: "user", content: "Cancel me" }],
+          signal: abortCtrl.signal,
+        })) {
+          // should not yield
+        }
+      },
+      /ERR_INFERENCE_ABORTED/,
+    );
+  });
+
+  it("executes full COMET tool loop (ToolIntentLogged -> ToolDispatched -> ToolResultCommitted -> RunCompleted)", async () => {
+    const { store } = await createTestStore("ws-comet");
+    let round = 0;
+
+    const fakeInference: InferenceAdapter = {
+      async *streamChat(req) {
+        round += 1;
+        if (round === 1) {
+          assert.equal(req.messages.length, 1);
+          assert.equal(req.messages[0]!.content, "Create greeting.txt");
+          yield {
+            providerId: req.config.providerId,
+            model: req.config.model,
+            deltaText: "Writing file...",
+            toolCalls: [
+              {
+                id: "tc-1",
+                name: "fs.write",
+                argumentsJson: JSON.stringify({ path: "greeting.txt" }),
+              },
+            ],
+            usage: null,
+            finishReason: "tool_calls",
+          };
+          return;
+        }
+        // Round 2: ContextBuilder must include committed ToolResultCommitted
+        assert.equal(req.messages.some((m) => m.role === "tool" && m.content === "Wrote greeting.txt"), true);
+        yield {
+          providerId: req.config.providerId,
+          model: req.config.model,
+          deltaText: "Done creating greeting.txt!",
+          toolCalls: [],
+          usage: { promptTokens: 20, completionTokens: 6, totalTokens: 26 },
+          finishReason: "stop",
+        };
+      },
+    };
+
+    const toolAdapter: ToolExecutionAdapter = {
+      currentGatewayInstanceId: "gw-live-1",
+      async executeTool(req) {
+        // Verify KERN-INV-01: ToolDispatched is ALREADY committed in journal when executeTool runs
+        const journalNow = await store.getJournal();
+        assert.equal(journalNow[journalNow.length - 1]?.type, "ToolDispatched");
+        assert.equal(req.toolName, "fs.write");
+        return {
+          gatewayInstanceId: "gw-live-1",
+          outputText: "Wrote greeting.txt",
+          fileUpdates: { "greeting.txt": "Hello from Veles!" },
+        };
+      },
+    };
+
+    const runtime = new AgentKernelRuntime(store, fakeInference, toolAdapter, [
+      {
+        name: "fs.write",
+        description: "Write file",
+        effectClass: "idempotent_write",
+      },
+    ]);
+
+    const finalState = await runtime.startRun("run-1", "Create greeting.txt", {
+      providerId: "openai",
+      baseUrl: "https://api.example.test/v1",
+      model: "gpt-4o",
+    });
+
+    assert.equal(finalState, "completed");
+    assert.equal(await store.readFileText("greeting.txt"), "Hello from Veles!");
+
+    const journal = await store.getJournal();
+    assert.deepEqual(
+      journal.map((r) => r.type),
+      [
+        "RunCreated",
+        "RunPreparing",
+        "CheckpointCommitted",
+        "ToolIntentLogged",
+        "ToolDispatched",
+        "ToolResultCommitted",
+        "RunCompleted",
+      ],
+    );
+  });
+
+  it("Scenarios 1, 2, 3, 4: recovers deterministically from inference loss, uncertain tool outcomes, and reload", async () => {
+    const { store } = await createTestStore("ws-recovery");
+
+    // Scenario 1: Gateway/stream loss during inference transitions to interrupted (safe to retry)
+    const failingInference: InferenceAdapter = {
+      async *streamChat() {
+        yield {
+          providerId: "openai",
+          model: "gpt-4o",
+          deltaText: "Uncommitted partial stream delta...",
+          toolCalls: [],
+          usage: null,
+          finishReason: null,
+        };
+        throw new Error("ERR_STREAM_DISCONNECTED");
+      },
+    };
+    const noopTools: ToolExecutionAdapter = {
+      currentGatewayInstanceId: "gw-1",
+      async executeTool() {
+        throw new Error("unreachable");
+      },
+    };
+
+    const runtime1 = new AgentKernelRuntime(store, failingInference, noopTools);
+    const state1 = await runtime1.startRun("run-inf-loss", "Explain Veles", {
+      providerId: "openai",
+      baseUrl: "https://api.example.test/v1",
+      model: "gpt-4o",
+    });
+    assert.equal(state1, "interrupted");
+    const journal1 = await store.getJournal();
+    const tail1 = journal1[journal1.length - 1]!;
+    assert.equal(tail1.type, "RunInterrupted");
+    assert.equal(tail1.payload.interruptReason, "gateway_disconnected_safe_to_retry");
+
+    // Scenario 3: Uncommitted streaming deltas never pollute ContextBuilder
+    const rebuiltMessages = ContextBuilder.buildMessages(journal1, "run-inf-loss");
+    assert.equal(rebuiltMessages.length, 1);
+    assert.equal(rebuiltMessages[0]!.content, "Explain Veles");
+
+    // Scenario 2 & 4: Simulate browser crash/reload right after non-idempotent ToolDispatched
+    await store.appendEvent({
+      eventId: "ev-manual-create",
+      runId: "run-crash-tool",
+      type: "RunCreated",
+      nextState: "created",
+      payload: { prompt: "Send webhook" },
+    });
+    await store.appendEvent({
+      eventId: "ev-manual-prep",
+      runId: "run-crash-tool",
+      type: "RunPreparing",
+      nextState: "preparing",
+      payload: {},
+    });
+    await store.appendEvent({
+      eventId: "ev-manual-inf",
+      runId: "run-crash-tool",
+      type: "CheckpointCommitted",
+      nextState: "inferring",
+      payload: {},
+    });
+    await store.appendEvent({
+      eventId: "ev-manual-intent",
+      runId: "run-crash-tool",
+      type: "ToolIntentLogged",
+      nextState: "awaiting_tool",
+      relatedOperationId: "op-webhook-1",
+      payload: { toolName: "webhook.send", effectClass: "non_idempotent" },
+    });
+    await store.appendEvent({
+      eventId: "ev-manual-dispatched",
+      runId: "run-crash-tool",
+      type: "ToolDispatched",
+      nextState: "executing_tool",
+      relatedOperationId: "op-webhook-1",
+      payload: {
+        toolName: "webhook.send",
+        effectClass: "non_idempotent",
+        gatewayInstanceId: "gw-old",
+      },
+    });
+
+    // Boot recovery against a restarted gateway ("gw-new" !== "gw-old")
+    const decision = await runtime1.recoverUnfinishedRun("gw-new");
+    assert.ok(decision);
+    assert.equal(decision.nextState, "interrupted");
+    assert.equal(decision.interruptReason, "uncertain_tool_outcome");
+    assert.equal(decision.canAutoRetry, false);
+    assert.equal((await store.getMetadata())?.runState, "interrupted");
+  });
+
+  it("Scenario 9: provider/model switching preserves run isolation and validates Worker commands", async () => {
+    const { store } = await createTestStore("ws-isolation");
+    const observedConfigs: ProviderModelConfig[] = [];
+
+    const mutableConfig: ProviderModelConfig = {
+      providerId: "anthropic-compat",
+      baseUrl: "https://provider-a.example.test/v1",
+      model: "claude-3-7-sonnet",
+    };
+
+    const inference: InferenceAdapter = {
+      async *streamChat(req) {
+        // Mutate external config mid-run to verify run snapshot isolation
+        (mutableConfig as { model: string }).model = "mutated-mid-stream";
+        observedConfigs.push(req.config);
+        yield {
+          providerId: req.config.providerId,
+          model: req.config.model,
+          deltaText: `Reply from ${req.config.providerId}:${req.config.model}`,
+          toolCalls: [],
+          usage: null,
+          finishReason: "stop",
+        };
+      },
+    };
+
+    const noopTools: ToolExecutionAdapter = {
+      currentGatewayInstanceId: null,
+      async executeTool() {
+        throw new Error("unused");
+      },
+    };
+
+    const runtime = new AgentKernelRuntime(store, inference, noopTools);
+
+    await runtime.handleWorkerCommand({
+      type: "START_RUN",
+      runId: "run-a",
+      prompt: "First run",
+      providerConfig: {
+        providerId: "provider-a",
+        baseUrl: "https://a.example.test/v1",
+        model: "model-a",
+      },
+    });
+
+    await runtime.handleWorkerCommand({
+      type: "START_RUN",
+      runId: "run-b",
+      prompt: "Second run",
+      providerConfig: {
+        providerId: "provider-b",
+        baseUrl: "https://b.example.test/v1",
+        model: "model-b",
+      },
+    });
+
+    assert.equal(observedConfigs.length, 2);
+    assert.equal(observedConfigs[0]!.providerId, "provider-a");
+    assert.equal(observedConfigs[0]!.model, "model-a");
+    assert.equal(observedConfigs[1]!.providerId, "provider-b");
+    assert.equal(observedConfigs[1]!.model, "model-b");
+
+    const journal = await store.getJournal();
+    const runACompleted = journal.find(
+      (r) => r.runId === "run-a" && r.type === "RunCompleted",
+    );
+    const runBCompleted = journal.find(
+      (r) => r.runId === "run-b" && r.type === "RunCompleted",
+    );
+    assert.equal(runACompleted?.payload.providerId, "provider-a");
+    assert.equal(runACompleted?.payload.model, "model-a");
+    assert.equal(runBCompleted?.payload.providerId, "provider-b");
+    assert.equal(runBCompleted?.payload.model, "model-b");
+
+    // Boundary validation rejects malformed worker commands
+    assert.throws(() => validateWorkerCommand(null), /ERR_INVALID_WORKER_COMMAND/);
+    assert.throws(
+      () => validateWorkerCommand({ type: "START_RUN", runId: "" }),
+      /ERR_INVALID_WORKER_COMMAND/,
+    );
+    assert.throws(
+      () => validateWorkerCommand({ type: "UNKNOWN_CMD" }),
+      /ERR_INVALID_WORKER_COMMAND/,
+    );
+  });
+});
+

@@ -238,6 +238,13 @@ class AntigravityHookTests(unittest.TestCase):
                         self.assertTrue(response[expected])
                     else:
                         self.assertEqual(response, {"decision": expected})
+                    if os.name == "nt":
+                        cmd_result = subprocess.run(
+                            ["cmd", "/c", handler["command"]], input=json.dumps(payload),
+                            capture_output=True, text=True, cwd=cwd, env=env, timeout=15,
+                        )
+                        self.assertEqual(cmd_result.returncode, 0, cmd_result.stderr)
+                        self.assertEqual(json.loads(cmd_result.stdout), response)
 
     def test_cli_returns_native_json_and_rejects_malformed_input(self):
         project = self.root / "workspace"

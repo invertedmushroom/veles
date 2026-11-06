@@ -31,7 +31,7 @@ def _evaluate(handler: Callable[..., int], payload: dict[str, Any], cfg: dict[st
 
 
 def handle_invocation(payload: dict[str, Any], cfg: dict[str, Any], trace: Path) -> dict[str, Any]:
-    prompt = payload.get("lastUserInput")
+    prompt = payload.get("lastUserInput", "")
     if not isinstance(prompt, str):
         raise ValueError("lastUserInput must be a string")
     result = _evaluate(run_gate.handle_user_prompt_submit, {"prompt": prompt}, cfg, trace)
@@ -70,7 +70,7 @@ def _transcript_records(path: str) -> list[dict[str, Any]]:
 
 
 def _completed_response(record: dict[str, Any]) -> str:
-    if record.get("type") != "GENERIC" or record.get("status") != "DONE" or record.get("tool_calls"):
+    if record.get("type") not in {"GENERIC", "PLANNER_RESPONSE"} or record.get("status") != "DONE" or record.get("tool_calls"):
         return ""
     content = record.get("content", "")
     return content if isinstance(content, str) else ""
@@ -152,7 +152,7 @@ def _continue_once(conversation: object, prompt: object, message: str, user_step
 
 
 def handle_stop(payload: dict[str, Any], cfg: dict[str, Any], trace: Path) -> dict[str, Any]:
-    if payload.get("fullyIdle") is not True or payload.get("terminationReason") != "model_stop":
+    if payload.get("fullyIdle") is not True or payload.get("terminationReason") not in {"model_stop", "NO_TOOL_CALL"}:
         return {"decision": "stop"}
     message, user_step = _stop_message(payload, trace)
     if not message:

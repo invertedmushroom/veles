@@ -7,9 +7,9 @@
     "chosen_decision": "Browser Web Worker owns 100% of durable state (IndexedDB + OPFS); remote gateway is strictly ephemeral and stateless across restarts.",
     "rejected_alternative": "Server-hosted database with browser as a thin client.",
     "failure_if_violated": "Introducing server-side state tables creates split-brain synchronization bugs and violates the zero-server-persistence privacy guarantee.",
-    "canonical_evidence": null,
-    "decision_status": "accepted_target",
-    "verification_status": "Worker and gateway are not implemented; browser authority is a target design, not a verified runtime property."
+    "canonical_evidence": "tests/kernel-m2.test.ts",
+    "decision_status": "accepted",
+    "verification_status": "AgentKernelRuntime and ContextBuilder verified in tests/kernel-m2.test.ts; live gateway process remains M4."
   },
   {
     "lore_id": "DL-0002",
@@ -20,8 +20,8 @@
     "rejected_alternative": "Full event-sourcing framework or mandatory OPFS SQLite WASM in M1.",
     "failure_if_violated": "Premature storage complexity delays M1-M3 without improving crash recovery guarantees.",
     "canonical_evidence": "tests/kernel-m1.test.ts",
-    "decision_status": "accepted_target",
-    "verification_status": "Four memory-backed kernel tests pass. IndexedDB/OPFS backends and snapshot policy are not implemented."
+    "decision_status": "accepted",
+    "verification_status": "Five kernel storage tests pass in tests/kernel-m1.test.ts, including IndexedDbJournalBackend tx.oncomplete and OpfsBlobBackend staging rollback."
   },
   {
     "lore_id": "DL-0003",
@@ -31,8 +31,8 @@
     "chosen_decision": "Versioned HTTP POST with SSE/NDJSON streaming + AbortController cancellation + operationId status polling on reconnect.",
     "rejected_alternative": "Stateful WebSocket multiplex protocol.",
     "failure_if_violated": "WebSockets require custom reconnection state machines and break standard OpenAI-compatible HTTP proxy tooling.",
-    "canonical_evidence": "tests/protocol.test.ts",
-    "decision_status": "accepted_target",
-    "verification_status": "Five protocol unit tests, including recovery, pass. HTTP transport and gateway remain planned."
+    "canonical_evidence": "tests/kernel-m2.test.ts",
+    "decision_status": "accepted",
+    "verification_status": "Protocol validation (tests/protocol.test.ts) and OpenAICompatibleAdapter SSE streaming with AbortSignal (tests/kernel-m2.test.ts) pass."
   }
 ]

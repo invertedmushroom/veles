@@ -4,7 +4,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "uv run --no-project python -c \"import runpy,sys; from pathlib import Path; cwd=Path.cwd(); root=next((p for p in (cwd,*cwd.parents) if (p/'.agents/hooks.json').is_file()),None); sys.exit('Antigravity hook: no workspace .agents/hooks.json found') if root is None else None; gate=root/'.harness/gates/antigravity_gate.py'; sys.path.insert(0,str(gate.parent)); runpy.run_path(str(gate),run_name='__main__')\" --hook PreInvocation",
+        "command": "uv run --no-project python -c '\"\\''\"\";sys=__import__(\"sys\");pathlib=__import__(\"pathlib\");itertools=__import__(\"itertools\");runpy=__import__(\"runpy\");cwd=pathlib.Path.cwd();hook=next(filter(pathlib.Path.is_file,map(pathlib.Path.__truediv__,(cwd,*cwd.parents),itertools.repeat(\".agents/hooks.json\"))),None);(lambda:sys.exit(\"Antigravity\\x20hook:\\x20no\\x20workspace\\x20.agents/hooks.json\\x20found\"),lambda:None)[bool(hook)]();gate=hook.parent.parent/\".harness/gates/antigravity_gate.py\";sys.path.insert(0,str(gate.parent));runpy.run_path(str(gate),run_name=\"__main__\");#' --hook PreInvocation",
         "timeout": 15
       }
     ],
@@ -14,7 +14,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python -c \"import runpy,sys; from pathlib import Path; cwd=Path.cwd(); root=next((p for p in (cwd,*cwd.parents) if (p/'.agents/hooks.json').is_file()),None); sys.exit('Antigravity hook: no workspace .agents/hooks.json found') if root is None else None; gate=root/'.harness/gates/antigravity_gate.py'; sys.path.insert(0,str(gate.parent)); runpy.run_path(str(gate),run_name='__main__')\" --hook PreToolUse",
+            "command": "uv run --no-project python -c '\"\\''\"\";sys=__import__(\"sys\");pathlib=__import__(\"pathlib\");itertools=__import__(\"itertools\");runpy=__import__(\"runpy\");cwd=pathlib.Path.cwd();hook=next(filter(pathlib.Path.is_file,map(pathlib.Path.__truediv__,(cwd,*cwd.parents),itertools.repeat(\".agents/hooks.json\"))),None);(lambda:sys.exit(\"Antigravity\\x20hook:\\x20no\\x20workspace\\x20.agents/hooks.json\\x20found\"),lambda:None)[bool(hook)]();gate=hook.parent.parent/\".harness/gates/antigravity_gate.py\";sys.path.insert(0,str(gate.parent));runpy.run_path(str(gate),run_name=\"__main__\");#' --hook PreToolUse",
             "timeout": 15
           }
         ]
@@ -23,7 +23,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "uv run --no-project python -c \"import runpy,sys; from pathlib import Path; cwd=Path.cwd(); root=next((p for p in (cwd,*cwd.parents) if (p/'.agents/hooks.json').is_file()),None); sys.exit('Antigravity hook: no workspace .agents/hooks.json found') if root is None else None; gate=root/'.harness/gates/antigravity_gate.py'; sys.path.insert(0,str(gate.parent)); runpy.run_path(str(gate),run_name='__main__')\" --hook Stop",
+        "command": "uv run --no-project python -c '\"\\''\"\";sys=__import__(\"sys\");pathlib=__import__(\"pathlib\");itertools=__import__(\"itertools\");runpy=__import__(\"runpy\");cwd=pathlib.Path.cwd();hook=next(filter(pathlib.Path.is_file,map(pathlib.Path.__truediv__,(cwd,*cwd.parents),itertools.repeat(\".agents/hooks.json\"))),None);(lambda:sys.exit(\"Antigravity\\x20hook:\\x20no\\x20workspace\\x20.agents/hooks.json\\x20found\"),lambda:None)[bool(hook)]();gate=hook.parent.parent/\".harness/gates/antigravity_gate.py\";sys.path.insert(0,str(gate.parent));runpy.run_path(str(gate),run_name=\"__main__\");#' --hook Stop",
         "timeout": 15
       }
     ]

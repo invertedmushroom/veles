@@ -1,0 +1,573 @@
+/**
+ * @module SYS-KERNEL/runtime
+ * Web Worker Agent Runtime owning the COMET state loop, deterministic crash recovery
+ * (`resolveUnfinishedRunTail`), and `ContextBuilder` (reconstructing LLM context
+ * strictly from committed `RunJournalRecord[]`).
+ * Enforces !INVARIANT [KERN-INV-01], [KERN-INV-02], and Scenarios 1, 2, 3, 4, 9.
+ * Cyclomatic complexity V(G) <= 10 per function.
+ */
+import {
+  type ChatMessage,
+  type InferenceAdapter,
+  type ProviderModelConfig,
+  type ToolCallSpec,
+  type ToolDefinitionSpec,
+} from "../inference/openai-compatible.ts";
+import {
+  type GatewayInstanceId,
+  type OperationId,
+  type RunId,
+  type RunJournalRecord,
+  type RunState,
+  type ToolEffectClass,
+} from "../protocol/types.ts";
+import {
+  type CrashRecoveryDecision,
+  resolveUnfinishedRunTail,
+} from "../protocol/validation.ts";
+import type { WorkspaceKernelStore } from "./journal.ts";
+
+export interface ToolExecutionRequest {
+  readonly runId: RunId;
+  readonly operationId: OperationId;
+  readonly toolName: string;
+  readonly effectClass: ToolEffectClass;
+  readonly args: Record<string, unknown>;
+  readonly signal?: AbortSignal;
+}
+
+export interface ToolExecutionOutcome {
+  readonly gatewayInstanceId: GatewayInstanceId;
+  readonly outputText: string;
+  readonly fileUpdates?: Readonly<Record<string, Uint8Array | string>>;
+}
+
+export interface ToolExecutionAdapter {
+  readonly currentGatewayInstanceId: GatewayInstanceId | null;
+  executeTool(request: ToolExecutionRequest): Promise<ToolExecutionOutcome>;
+  queryOperationStatus?(
+    operationId: OperationId,
+    gatewayInstanceId: GatewayInstanceId,
+  ): Promise<{ readonly completed: boolean; readonly outcome?: ToolExecutionOutcome }>;
+}
+
+export type WorkerCommand =
+  | {
+      readonly type: "START_RUN";
+      readonly runId: RunId;
+      readonly prompt: string;
+      readonly providerConfig: ProviderModelConfig;
+    }
+  | {
+      readonly type: "CANCEL_RUN";
+      readonly runId: RunId;
+    }
+  | {
+      readonly type: "RESOLVE_APPROVAL";
+      readonly runId: RunId;
+      readonly approved: boolean;
+    }
+  | {
+      readonly type: "RECOVER_BOOT";
+      readonly currentGatewayInstanceId: GatewayInstanceId | null;
+    };
+
+export interface WorkerRuntimeEvent {
+  readonly type:
+    | "STATE_CHANGED"
+    | "STREAM_DELTA"
+    | "RECOVERY_RESOLVED"
+    | "ERROR";
+  readonly runId: RunId | null;
+  readonly state: RunState | null;
+  readonly detail?: Record<string, unknown>;
+}
+
+/**
+ * Reconstructs LLM conversation messages strictly from committed `RunJournalRecord[]`.
+ * Uncommitted streaming deltas never enter context (`!INVARIANT [KERN-INV-01]`).
+ */
+export class ContextBuilder {
+  public static buildMessages(
+    records: readonly RunJournalRecord[],
+    runId?: RunId,
+  ): ChatMessage[] {
+    const messages: ChatMessage[] = [];
+    for (const rec of records) {
+      if (runId !== undefined && rec.runId !== runId) continue;
+      ContextBuilder.appendRecordMessage(messages, rec);
+    }
+    return messages;
+  }
+
+  private static appendRecordMessage(
+    messages: ChatMessage[],
+    rec: RunJournalRecord,
+  ): void {
+    const p = rec.payload;
+    if (rec.type === "RunCreated" && typeof p.prompt === "string") {
+      messages.push({ role: "user", content: p.prompt });
+      return;
+    }
+    if (rec.type === "CheckpointCommitted" && typeof p.assistantText === "string") {
+      messages.push({ role: "assistant", content: p.assistantText });
+      return;
+    }
+    if (rec.type === "ToolResultCommitted" && typeof p.outputText === "string") {
+      messages.push({
+        role: "tool",
+        content: p.outputText,
+        toolCallId: typeof p.toolCallId === "string" ? p.toolCallId : undefined,
+      });
+      return;
+    }
+    if (rec.type === "RunCompleted" && typeof p.assistantText === "string") {
+      messages.push({ role: "assistant", content: p.assistantText });
+    }
+  }
+}
+
+function isNonTerminalState(state: RunState | null): boolean {
+  return (
+    state !== null &&
+    state !== "completed" &&
+    state !== "cancelled" &&
+    state !== "failed" &&
+    state !== "interrupted"
+  );
+}
+
+function parseToolArgs(rawJson: string): Record<string, unknown> {
+  if (!rawJson.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(rawJson);
+    return typeof parsed === "object" && parsed !== null
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export function validateWorkerCommand(input: unknown): WorkerCommand {
+  if (typeof input !== "object" || input === null) {
+    throw new Error("ERR_INVALID_WORKER_COMMAND: Command must be an object");
+  }
+  const cmd = input as Record<string, unknown>;
+  if (cmd.type === "START_RUN") {
+    if (
+      typeof cmd.runId !== "string" ||
+      !cmd.runId ||
+      typeof cmd.prompt !== "string" ||
+      typeof cmd.providerConfig !== "object" ||
+      cmd.providerConfig === null
+    ) {
+      throw new Error("ERR_INVALID_WORKER_COMMAND: Invalid START_RUN payload");
+    }
+    return cmd as unknown as WorkerCommand;
+  }
+  if (cmd.type === "CANCEL_RUN" && typeof cmd.runId === "string" && cmd.runId) {
+    return cmd as unknown as WorkerCommand;
+  }
+  if (
+    cmd.type === "RESOLVE_APPROVAL" &&
+    typeof cmd.runId === "string" &&
+    typeof cmd.approved === "boolean"
+  ) {
+    return cmd as unknown as WorkerCommand;
+  }
+  if (cmd.type === "RECOVER_BOOT") {
+    return cmd as unknown as WorkerCommand;
+  }
+  throw new Error(`ERR_INVALID_WORKER_COMMAND: Unknown type ${String(cmd.type)}`);
+}
+
+export class AgentKernelRuntime {
+  private readonly store: WorkspaceKernelStore;
+  private readonly inference: InferenceAdapter;
+  private readonly toolAdapter: ToolExecutionAdapter;
+  private readonly tools = new Map<string, ToolDefinitionSpec>();
+  private readonly listeners = new Set<(ev: WorkerRuntimeEvent) => void>();
+  private activeAbort: AbortController | null = null;
+  private activeRunId: RunId | null = null;
+  private eventCounter = 0;
+
+  constructor(
+    store: WorkspaceKernelStore,
+    inference: InferenceAdapter,
+    toolAdapter: ToolExecutionAdapter,
+    toolDefinitions: readonly ToolDefinitionSpec[] = [],
+  ) {
+    this.store = store;
+    this.inference = inference;
+    this.toolAdapter = toolAdapter;
+    for (const t of toolDefinitions) {
+      this.tools.set(t.name, t);
+    }
+  }
+
+  public onEvent(listener: (ev: WorkerRuntimeEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(ev: WorkerRuntimeEvent): void {
+    for (const listener of this.listeners) {
+      listener(ev);
+    }
+  }
+
+  private nextEventId(runId: RunId, suffix: string): string {
+    this.eventCounter += 1;
+    return `${runId}-ev-${this.eventCounter}-${suffix}`;
+  }
+
+  /**
+   * Deterministic Boot Recovery (`!INVARIANT [KERN-INV-02]`, Scenarios 1, 2, 3, 4).
+   */
+  public async recoverUnfinishedRun(
+    currentGatewayInstanceId: GatewayInstanceId | null,
+  ): Promise<CrashRecoveryDecision | null> {
+    const meta = await this.store.getMetadata();
+    if (!meta || !meta.activeRunId || !isNonTerminalState(meta.runState)) {
+      return null;
+    }
+
+    const journal = await this.store.getJournal();
+    const runRecords = journal.filter((r) => r.runId === meta.activeRunId);
+    const tail = runRecords[runRecords.length - 1];
+    if (!tail) return null;
+
+    const toolName =
+      typeof tail.payload.toolName === "string" ? tail.payload.toolName : "";
+    const effectClass: ToolEffectClass =
+      (tail.payload.effectClass as ToolEffectClass | undefined) ??
+      this.tools.get(toolName)?.effectClass ??
+      "non_idempotent";
+    const dispatchedGw =
+      typeof tail.payload.gatewayInstanceId === "string"
+        ? tail.payload.gatewayInstanceId
+        : null;
+
+    const decision = resolveUnfinishedRunTail(
+      tail,
+      effectClass,
+      dispatchedGw,
+      currentGatewayInstanceId,
+    );
+
+    if (decision.nextState === "interrupted") {
+      await this.store.appendEvent({
+        eventId: this.nextEventId(meta.activeRunId, "recover"),
+        runId: meta.activeRunId,
+        type: "RunInterrupted",
+        nextState: "interrupted",
+        relatedOperationId: tail.relatedOperationId,
+        payload: {
+          interruptReason: decision.interruptReason,
+          canAutoRetry: decision.canAutoRetry,
+        },
+      });
+    }
+
+    this.emit({
+      type: "RECOVERY_RESOLVED",
+      runId: meta.activeRunId,
+      state: decision.nextState,
+      detail: { ...decision },
+    });
+    return decision;
+  }
+
+  public async cancelActiveRun(runId: RunId): Promise<void> {
+    if (this.activeRunId === runId && this.activeAbort) {
+      this.activeAbort.abort();
+    }
+    const meta = await this.store.getMetadata();
+    if (meta && meta.activeRunId === runId && isNonTerminalState(meta.runState)) {
+      await this.store.appendEvent({
+        eventId: this.nextEventId(runId, "cancel"),
+        runId,
+        type: "RunCancelled",
+        nextState: "cancelled",
+        payload: { reason: "user_cancelled" },
+      });
+      this.emit({ type: "STATE_CHANGED", runId, state: "cancelled" });
+    }
+  }
+
+  public async startRun(
+    runId: RunId,
+    prompt: string,
+    providerConfig: ProviderModelConfig,
+  ): Promise<RunState> {
+    const isolatedConfig: ProviderModelConfig = { ...providerConfig };
+    const abortController = new AbortController();
+    this.activeRunId = runId;
+    this.activeAbort = abortController;
+
+    try {
+      await this.transitionToInferring(runId, prompt, isolatedConfig);
+      return await this.executeInferenceCycle(
+        runId,
+        isolatedConfig,
+        abortController.signal,
+      );
+    } catch (err) {
+      return await this.handleRunCycleFailure(runId, abortController.signal, err);
+    } finally {
+      if (this.activeRunId === runId) {
+        this.activeRunId = null;
+        this.activeAbort = null;
+      }
+    }
+  }
+
+  private async transitionToInferring(
+    runId: RunId,
+    prompt: string,
+    config: ProviderModelConfig,
+  ): Promise<void> {
+    await this.store.appendEvent({
+      eventId: this.nextEventId(runId, "created"),
+      runId,
+      type: "RunCreated",
+      nextState: "created",
+      payload: {
+        prompt,
+        providerId: config.providerId,
+        model: config.model,
+      },
+    });
+    await this.store.appendEvent({
+      eventId: this.nextEventId(runId, "preparing"),
+      runId,
+      type: "RunPreparing",
+      nextState: "preparing",
+      payload: { providerId: config.providerId, model: config.model },
+    });
+    await this.store.appendEvent({
+      eventId: this.nextEventId(runId, "inferring"),
+      runId,
+      type: "CheckpointCommitted",
+      nextState: "inferring",
+      payload: { providerId: config.providerId, model: config.model },
+    });
+    this.emit({ type: "STATE_CHANGED", runId, state: "inferring" });
+  }
+
+  private async executeInferenceCycle(
+    runId: RunId,
+    config: ProviderModelConfig,
+    signal: AbortSignal,
+  ): Promise<RunState> {
+    const maxToolRounds = 5;
+    for (let round = 0; round < maxToolRounds; round++) {
+      const journal = await this.store.getJournal();
+      const messages = ContextBuilder.buildMessages(journal, runId);
+      const { assistantText, toolCalls } = await this.consumeInferenceStream(
+        runId,
+        config,
+        messages,
+        signal,
+      );
+
+      if (toolCalls.length === 0) {
+        await this.store.appendEvent({
+          eventId: this.nextEventId(runId, "completed"),
+          runId,
+          type: "RunCompleted",
+          nextState: "completed",
+          payload: {
+            assistantText,
+            providerId: config.providerId,
+            model: config.model,
+          },
+        });
+        this.emit({ type: "STATE_CHANGED", runId, state: "completed" });
+        return "completed";
+      }
+
+      const nextState = await this.processToolCall(
+        runId,
+        toolCalls[0]!,
+        assistantText,
+        signal,
+      );
+      if (nextState !== "inferring") {
+        return nextState;
+      }
+    }
+    throw new Error("ERR_MAX_TOOL_ROUNDS_EXCEEDED");
+  }
+
+  private async consumeInferenceStream(
+    runId: RunId,
+    config: ProviderModelConfig,
+    messages: readonly ChatMessage[],
+    signal: AbortSignal,
+  ): Promise<{ assistantText: string; toolCalls: ToolCallSpec[] }> {
+    let assistantText = "";
+    let latestToolCalls: ToolCallSpec[] = [];
+    const stream = this.inference.streamChat({
+      config,
+      messages,
+      tools: Array.from(this.tools.values()),
+      signal,
+    });
+
+    for await (const chunk of stream) {
+      if (chunk.deltaText) {
+        assistantText += chunk.deltaText;
+        this.emit({
+          type: "STREAM_DELTA",
+          runId,
+          state: "inferring",
+          detail: { deltaText: chunk.deltaText },
+        });
+      }
+      if (chunk.toolCalls.length > 0) {
+        latestToolCalls = [...chunk.toolCalls];
+      }
+    }
+    return { assistantText, toolCalls: latestToolCalls };
+  }
+
+  private async processToolCall(
+    runId: RunId,
+    call: ToolCallSpec,
+    assistantText: string,
+    signal: AbortSignal,
+  ): Promise<RunState> {
+    const spec = this.tools.get(call.name);
+    const effectClass: ToolEffectClass = spec?.effectClass ?? "non_idempotent";
+    const args = parseToolArgs(call.argumentsJson);
+    const operationId = `${runId}-op-${this.eventCounter + 1}`;
+
+    if (spec?.requiresApproval) {
+      await this.store.appendEvent({
+        eventId: this.nextEventId(runId, "approval"),
+        runId,
+        type: "ApprovalRequested",
+        nextState: "awaiting_approval",
+        relatedOperationId: operationId,
+        payload: { toolName: call.name, effectClass, args, assistantText },
+      });
+      this.emit({ type: "STATE_CHANGED", runId, state: "awaiting_approval" });
+      return "awaiting_approval";
+    }
+
+    // KERN-INV-01: Commit ToolIntentLogged BEFORE dispatching effect
+    await this.store.appendEvent({
+      eventId: this.nextEventId(runId, "intent"),
+      runId,
+      type: "ToolIntentLogged",
+      nextState: "awaiting_tool",
+      relatedOperationId: operationId,
+      payload: {
+        toolCallId: call.id,
+        toolName: call.name,
+        effectClass,
+        args,
+        assistantText,
+      },
+    });
+
+    // KERN-INV-01: Commit ToolDispatched BEFORE invoking external/OPFS adapter
+    await this.store.appendEvent({
+      eventId: this.nextEventId(runId, "dispatched"),
+      runId,
+      type: "ToolDispatched",
+      nextState: "executing_tool",
+      relatedOperationId: operationId,
+      payload: {
+        toolCallId: call.id,
+        toolName: call.name,
+        effectClass,
+        gatewayInstanceId: this.toolAdapter.currentGatewayInstanceId,
+      },
+    });
+
+    const outcome = await this.toolAdapter.executeTool({
+      runId,
+      operationId,
+      toolName: call.name,
+      effectClass,
+      args,
+      signal,
+    });
+
+    await this.store.appendEvent({
+      eventId: this.nextEventId(runId, "result"),
+      runId,
+      type: "ToolResultCommitted",
+      nextState: "inferring",
+      relatedOperationId: operationId,
+      payload: {
+        toolCallId: call.id,
+        toolName: call.name,
+        outputText: outcome.outputText,
+        gatewayInstanceId: outcome.gatewayInstanceId,
+      },
+      fileUpdates: outcome.fileUpdates,
+    });
+    return "inferring";
+  }
+
+  private async handleRunCycleFailure(
+    runId: RunId,
+    signal: AbortSignal,
+    err: unknown,
+  ): Promise<RunState> {
+    const meta = await this.store.getMetadata();
+    if (!meta || meta.activeRunId !== runId || !isNonTerminalState(meta.runState)) {
+      return meta?.runState ?? "failed";
+    }
+    if (signal.aborted) {
+      await this.store.appendEvent({
+        eventId: this.nextEventId(runId, "cancelled"),
+        runId,
+        type: "RunCancelled",
+        nextState: "cancelled",
+        payload: { reason: "aborted" },
+      });
+      return "cancelled";
+    }
+    const reason =
+      meta.runState === "executing_tool"
+        ? "uncertain_tool_outcome"
+        : "gateway_disconnected_safe_to_retry";
+    await this.store.appendEvent({
+      eventId: this.nextEventId(runId, "interrupted"),
+      runId,
+      type: "RunInterrupted",
+      nextState: "interrupted",
+      payload: {
+        interruptReason: reason,
+        error: err instanceof Error ? err.message : String(err),
+      },
+    });
+    this.emit({ type: "STATE_CHANGED", runId, state: "interrupted" });
+    return "interrupted";
+  }
+
+  public async handleWorkerCommand(rawCommand: unknown): Promise<RunState | null> {
+    const cmd = validateWorkerCommand(rawCommand);
+    if (cmd.type === "START_RUN") {
+      return this.startRun(cmd.runId, cmd.prompt, cmd.providerConfig);
+    }
+    if (cmd.type === "CANCEL_RUN") {
+      await this.cancelActiveRun(cmd.runId);
+      return "cancelled";
+    }
+    if (cmd.type === "RECOVER_BOOT") {
+      const decision = await this.recoverUnfinishedRun(
+        cmd.currentGatewayInstanceId,
+      );
+      return decision?.nextState ?? null;
+    }
+    return null;
+  }
+}

@@ -6,10 +6,27 @@ import {
   StorageQuotaError,
 } from "../src/kernel/blobs.ts";
 import {
+  IndexedDbJournalBackend,
+  STORE_JOURNAL,
+  STORE_TREE_MANIFESTS,
+  STORE_WORKSPACES,
+  type IDBDatabaseLike,
+  type IDBFactoryLike,
+  type IDBObjectStoreLike,
+  type IDBOpenDBRequestLike,
+  type IDBRequestLike,
+  type IDBTransactionLike,
+} from "../src/kernel/idb-storage.ts";
+import {
   InMemoryJournalBackend,
   WorkspaceKernelStore,
 } from "../src/kernel/journal.ts";
 import { InMemoryLockProvider } from "../src/kernel/lock.ts";
+import {
+  OpfsBlobBackend,
+  type OpfsDirectoryHandleLike,
+  type OpfsFileHandleLike,
+} from "../src/kernel/opfs-blobs.ts";
 
 describe("SYS-KERNEL Milestone 1 (Workspace Store & Scenarios 5, 6, 7)", () => {
   it("persists workspace files and monotonic journal across simulated browser reload", async () => {
@@ -201,5 +218,223 @@ describe("SYS-KERNEL Milestone 1 (Workspace Store & Scenarios 5, 6, 7)", () => {
     assert.equal((await store2.getMetadata())?.title, "Exportable App");
     assert.equal((await store2.getMetadata())?.headSeq, 1);
     assert.equal(await store2.readFileText("index.html"), "<h1>Hello</h1>");
+  });
+
+  it("IndexedDbJournalBackend: awaits transaction.oncomplete, rolls back on abort/quota, and guards newer versions", async () => {
+    const rawStores = new Map<string, Map<string, unknown>>([
+      [STORE_WORKSPACES, new Map()],
+      [STORE_JOURNAL, new Map()],
+      [STORE_TREE_MANIFESTS, new Map()],
+    ]);
+    let dbVersion = 1;
+    let simulateQuotaOnNextTx = false;
+    let txCompletedCount = 0;
+
+    const createFakeFactory = (): IDBFactoryLike => ({
+      open(_name: string, requestedVersion = 1): IDBOpenDBRequestLike {
+        const req: IDBOpenDBRequestLike = {
+          result: undefined as unknown as IDBDatabaseLike,
+          error: null,
+          onsuccess: null,
+          onerror: null,
+          onupgradeneeded: null,
+          onblocked: null,
+        };
+        queueMicrotask(() => {
+          const db: IDBDatabaseLike = {
+            version: Math.max(dbVersion, requestedVersion),
+            objectStoreNames: { contains: (n) => rawStores.has(n) },
+            createObjectStore: (n) => {
+              if (!rawStores.has(n)) rawStores.set(n, new Map());
+              return {} as IDBObjectStoreLike;
+            },
+            close: () => {},
+            transaction: (storeNames, _mode) => {
+              const staged = new Map<string, Map<string, unknown>>();
+              for (const s of storeNames) {
+                staged.set(s, new Map(rawStores.get(s) ?? []));
+              }
+              let aborted = false;
+              const tx: IDBTransactionLike = {
+                error: null,
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+                abort: () => {
+                  aborted = true;
+                  queueMicrotask(() => tx.onabort?.({}));
+                },
+                objectStore: (name) => {
+                  const map = staged.get(name)!;
+                  const makeReq = <T>(val: T): IDBRequestLike<T> => {
+                    const r: IDBRequestLike<T> = {
+                      result: val,
+                      error: null,
+                      onsuccess: null,
+                      onerror: null,
+                    };
+                    queueMicrotask(() => r.onsuccess?.({}));
+                    return r;
+                  };
+                  return {
+                    get: (k) => makeReq(map.get(JSON.stringify(k))),
+                    getAll: () => makeReq(Array.from(map.values())),
+                    put: (v: unknown) => {
+                      const rec = v as Record<string, unknown>;
+                      const key =
+                        name === STORE_JOURNAL
+                          ? [rec.workspaceId, rec.seq]
+                          : rec.workspaceId;
+                      map.set(JSON.stringify(key), structuredClone(v));
+                      return makeReq(key);
+                    },
+                    delete: (k) => {
+                      map.delete(JSON.stringify(k));
+                      return makeReq(undefined);
+                    },
+                  };
+                },
+              };
+              setTimeout(() => {
+                if (aborted) return;
+                if (simulateQuotaOnNextTx) {
+                  simulateQuotaOnNextTx = false;
+                  (tx as { error: Error }).error = Object.assign(
+                    new Error("Quota exceeded"),
+                    { name: "QuotaExceededError" },
+                  );
+                  tx.onabort?.({});
+                  return;
+                }
+                for (const [s, m] of staged) {
+                  rawStores.set(s, m);
+                }
+                txCompletedCount += 1;
+                tx.oncomplete?.({});
+              }, 5);
+              return tx;
+            },
+          };
+          (req as { result: IDBDatabaseLike }).result = db;
+          req.onupgradeneeded?.({ oldVersion: 0, newVersion: db.version });
+          req.onsuccess?.({});
+        });
+        return req;
+      },
+    });
+
+    const idbBackend = new IndexedDbJournalBackend(createFakeFactory());
+    const opfsFiles = new Map<string, Uint8Array>();
+    let failOpfsWriteWithQuota = false;
+
+    const fakeOpfsDir: OpfsDirectoryHandleLike = {
+      getDirectoryHandle: async () => fakeOpfsDir,
+      getFileHandle: async (name, opts) => {
+        if (!opts?.create && !opfsFiles.has(name)) {
+          throw Object.assign(new Error("Missing"), { name: "NotFoundError" });
+        }
+        const handle: OpfsFileHandleLike = {
+          getFile: async () => ({
+            arrayBuffer: async () => (opfsFiles.get(name) ?? new Uint8Array()).buffer.slice(0),
+          }),
+          createWritable: async () => {
+            let buf = new Uint8Array();
+            return {
+              write: async (d) => {
+                if (failOpfsWriteWithQuota) {
+                  throw Object.assign(new Error("OPFS Quota"), {
+                    name: "QuotaExceededError",
+                  });
+                }
+                buf = new Uint8Array(d);
+              },
+              close: async () => {
+                opfsFiles.set(name, buf);
+              },
+              abort: async () => {},
+            };
+          },
+        };
+        return handle;
+      },
+      removeEntry: async (name) => {
+        opfsFiles.delete(name);
+      },
+      entries: async function* () {
+        for (const k of opfsFiles.keys()) {
+          yield [k, { kind: "file" as const }];
+        }
+      },
+    };
+
+    const opfsBackend = new OpfsBlobBackend(async () => fakeOpfsDir);
+    const blobs = new ContentAddressedBlobStore(opfsBackend);
+    const locks = new InMemoryLockProvider();
+    const lease = await locks.acquireWorkspaceLease("ws-idb", "tab-1");
+    const store = new WorkspaceKernelStore(idbBackend, blobs, lease);
+
+    await store.initWorkspace("IDB Workspace");
+    assert.ok(txCompletedCount >= 1);
+
+    await store.appendEvent({
+      eventId: "ev-idb-1",
+      runId: "run-idb",
+      type: "RunCreated",
+      nextState: "created",
+      payload: { prompt: "Persist me" },
+      fileUpdates: { "app.ts": "console.log('durable');" },
+    });
+
+    assert.equal(await store.readFileText("app.ts"), "console.log('durable');");
+    assert.equal((await opfsBackend.listHashes()).length, 1);
+
+    // Simulate OPFS quota error: staging file must be cleaned up and headSeq must stay 1
+    failOpfsWriteWithQuota = true;
+    await assert.rejects(
+      async () => {
+        await store.appendEvent({
+          eventId: "ev-idb-2",
+          runId: "run-idb",
+          type: "RunPreparing",
+          nextState: "preparing",
+          payload: {},
+          fileUpdates: { "fail.ts": "too big" },
+        });
+      },
+      (err: unknown) => err instanceof StorageQuotaError,
+    );
+    failOpfsWriteWithQuota = false;
+    assert.equal((await store.getMetadata())?.headSeq, 1);
+    assert.equal(
+      Array.from(opfsFiles.keys()).some((k) => k.endsWith(".tmp")),
+      false,
+    );
+
+    // Simulate IDB transaction abort on quota: metadata and journal must roll back
+    simulateQuotaOnNextTx = true;
+    await assert.rejects(
+      async () => {
+        await store.appendEvent({
+          eventId: "ev-idb-2",
+          runId: "run-idb",
+          type: "RunPreparing",
+          nextState: "preparing",
+          payload: {},
+        });
+      },
+      (err: unknown) => err instanceof StorageQuotaError,
+    );
+    assert.equal((await store.getMetadata())?.headSeq, 1);
+
+    // Newer database version guard: opening with stored version 99 > targetVersion 1 rejects
+    await idbBackend.close();
+    dbVersion = 99;
+    const incompatibleBackend = new IndexedDbJournalBackend(createFakeFactory());
+    await assert.rejects(
+      async () => {
+        await incompatibleBackend.getMetadata("ws-idb");
+      },
+      /ERR_IDB_NEWER_VERSION/,
+    );
   });
 });

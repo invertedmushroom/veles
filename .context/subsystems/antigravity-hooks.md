@@ -19,6 +19,12 @@ and runs it with the native event still on stdin. This supports launches from
 the root, `.agents`, or nested directories, including workspace paths with spaces.
 Missing workspace registration produces an explicit launch error.
 
+Because Antigravity executes hook commands via `cmd /c` on Windows (which applies
+`EscapeArg` quote escaping before `CommandLineToArgvW` splits arguments) and `sh -c`
+on Unix, the `-c` bootstrap expression must contain no literal spaces and use a
+hybrid quote wrapper (`'"\''"";...;#'`) that parses as a single valid Python snippet
+under both `cmd /c` and POSIX `sh -c`.
+
 `uv run .harness/gates/antigravity_gate.py` can report `Failed to spawn` with
 Windows error 3 when launched outside the root. Adding `python` alone still leaves
 the relative script path unresolved. Regression fixtures exercise the configured
@@ -26,13 +32,13 @@ launchers from each supported directory; adapter-only tests cannot catch this se
 
 ## Adapter seams
 
-- `PreInvocation`: route `lastUserInput`; return specialist pointers in `injectSteps[].ephemeralMessage`.
+- `PreInvocation`: route `lastUserInput` (defaulting omitted input to `""`); return specialist pointers in `injectSteps[].ephemeralMessage`.
 - `PreToolUse`: normalize `toolCall.name` and `toolCall.args`; return `deny` for a policy block or `allow` to retain normal client permission checks.
-- `Stop`: inspect only a fully idle, normal model stop; return `continue` when shared stop policy detects pending work and the turn has not already continued.
+- `Stop`: inspect only a fully idle, normal model stop (`model_stop` or `NO_TOOL_CALL`); return `continue` when shared stop policy detects pending work and the turn has not already continued.
 
 The transcript reader consumes a bounded JSONL tail. It recognizes uppercase
 `type`, `source`, `status`, and `step_index`, with response text in `content`.
-Completed `GENERIC` / `MODEL` records are eligible. Tool output, thinking, running
+Completed `GENERIC` or `PLANNER_RESPONSE` / `MODEL` records are eligible. Tool output, thinking, running
 records, and earlier user turns are excluded. This log layout is a compatibility
 boundary rather than a documented stable API: missing or unrecognized transcripts
 allow stopping and log only a metadata status.
