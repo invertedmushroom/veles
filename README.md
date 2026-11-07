@@ -14,7 +14,7 @@ execution. See the [architecture](.context/architecture.l1-l3.md).
 | Worker Loop & Inference | `AgentKernelRuntime`, `ContextBuilder`, `OpenAICompatibleAdapter` | Four M2 runtime/streaming tests pass |
 | Browser Tools & Preview | `BrowserToolRegistry`, `RESOLVE_APPROVAL` resumption, `PreviewSandboxHost` (`SEC-INV-01`) | Three M3 tool/approval/sandbox tests pass |
 | Ephemeral Gateway | `EphemeralExecutionGateway` (`services/gateway/server.ts`), `GatewayToolExecutionAdapter` (`src/kernel/gateway-client.ts`) | Three M4 gateway/sandbox/reconciliation tests pass |
-| Worker-to-UI Bridge & 3-Pane Workbench | `KernelWorkerHost` (`src/kernel/worker-host.ts`), `bootBrowserKernelWorker` (`src/kernel/worker-entry.ts`), `VelesAppClient` (`src/ui/app-client.ts`), `VelesWorkbenchApp` (`src/ui/VelesWorkbenchApp.tsx`), `WorkbenchLayout` (`src/ui/WorkbenchLayout.tsx`), `main.tsx` (`src/ui/main.tsx`) | Three M5 end-to-end `MessagePort`, chaos simulator, & 10-scenario tests pass |
+| Worker-to-UI Bridge & 3-Pane Workbench | `KernelWorkerHost` (`src/kernel/worker-host.ts`), `bootBrowserKernelWorker` (`src/kernel/worker-entry.ts`), `VelesAppClient` (`src/ui/app-client.ts`), `VelesWorkbenchApp` (`src/ui/VelesWorkbenchApp.tsx`), `WorkbenchLayout` (`src/ui/WorkbenchLayout.tsx`), `main.tsx` (`src/ui/main.tsx`) | Three M5 Node `MessagePort` tests and three real-Chromium Playwright E2E tests (including live OpenAI `gpt-4o` SSE tool execution) pass |
 | Development harness | Instructions, routing, context retrieval, client adapters, skill eval preparation | Static validation and Python regression suite pass |
 
 All six Node application suites execute and pass (23 tests), alongside the Playwright Chromium E2E suite (`tests/browser/workbench.spec.ts`). The

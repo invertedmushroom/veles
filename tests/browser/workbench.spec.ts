@@ -102,4 +102,49 @@ test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB,
       leaderPage.locator(".pane-header", { hasText: "State: cancelled" }),
     ).toBeVisible();
   });
+
+  test("executes live browser-only OpenAI SSE tool loop (workspace.write_file -> OPFS -> sandboxed iframe preview)", async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await page.goto("/");
+
+    // Select openai preset in the Top Authority Bar
+    const providerSelect = page.locator("#provider-select");
+    await providerSelect.selectOption({ index: 1 });
+
+    const apiKeyInput = page.getByLabel("Provider API Key");
+    await expect(apiKeyInput).toBeVisible();
+    const keyVal = await apiKeyInput.inputValue();
+    expect(keyVal.length).toBeGreaterThan(10);
+
+    // Send a deterministic prompt to OpenAI instructing it to write index.html in the workspace
+    const promptInput = page.locator(".prompt-bar input[type='text']");
+    await promptInput.fill(
+      "Create index.html in the workspace with this exact HTML content: <!doctype html><html><body><h1 id='live-openai'>OpenAI OPFS Verified</h1></body></html>",
+    );
+    await page.getByRole("button", { name: "Run Prompt" }).click();
+
+    // Wait for OpenAI tool call + OPFS commit + final completion turn
+    await expect(
+      page.locator(".pane-header", { hasText: "State: completed" }),
+    ).toBeVisible({ timeout: 45_000 });
+
+    // Verify OPFS file tree and IndexedDB journal records
+    await expect(
+      page.locator(".item-row", { hasText: "index.html" }),
+    ).toBeVisible();
+    await expect(
+      page.locator(".item-row", { hasText: "ToolResultCommitted" }),
+    ).toBeVisible();
+    await expect(
+      page.locator(".item-row", { hasText: "RunCompleted" }),
+    ).toBeVisible();
+
+    // Verify live sandboxed iframe rendered the HTML written by OpenAI
+    const frame = page.frameLocator(".preview-frame-container iframe");
+    await expect(frame.locator("#live-openai")).toHaveText(
+      "OpenAI OPFS Verified",
+    );
+  });
 });

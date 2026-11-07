@@ -239,7 +239,7 @@ function buildChatCompletionsBody(request: InferenceStreamRequest): string {
       type: "function",
       function: {
         name: toWireToolName(t.name),
-        description: t.description,
+        description: `${t.description} (Veles tool alias: ${t.name})`,
         parameters: t.parametersSchema ?? { type: "object", properties: {} },
       },
     }));

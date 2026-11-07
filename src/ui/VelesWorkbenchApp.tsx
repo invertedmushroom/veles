@@ -24,9 +24,19 @@ import {
 import { ThreePaneWorkbench } from "./WorkbenchLayout.tsx";
 import "./workbench.css";
 
-const VITE_ENV: Record<string, string | undefined> =
-  (Reflect.get(import.meta, "env") as Record<string, string | undefined> | undefined) ??
-  {};
+declare const __VELES_OPENAI_KEY__: string | undefined;
+declare const __VELES_OPENROUTER_KEY__: string | undefined;
+
+const ENV_OPENAI_KEY =
+  typeof __VELES_OPENAI_KEY__ === "string" && __VELES_OPENAI_KEY__.length > 0
+    ? __VELES_OPENAI_KEY__
+    : undefined;
+
+const ENV_OPENROUTER_KEY =
+  typeof __VELES_OPENROUTER_KEY__ === "string" &&
+  __VELES_OPENROUTER_KEY__.length > 0
+    ? __VELES_OPENROUTER_KEY__
+    : undefined;
 
 const PROVIDER_PRESETS: readonly ProviderModelConfigSpec[] = [
   {
@@ -36,15 +46,15 @@ const PROVIDER_PRESETS: readonly ProviderModelConfigSpec[] = [
   },
   {
     providerId: "openai",
-    baseUrl: VITE_ENV.VITE_OPENAI_BASE_URL ?? "https://api.openai.com/v1",
-    model: VITE_ENV.VITE_OPENAI_MODEL ?? "gpt-4o",
-    apiKey: VITE_ENV.VITE_OPENAI_API_KEY,
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4o",
+    apiKey: ENV_OPENAI_KEY,
   },
   {
     providerId: "openrouter",
     baseUrl: "https://openrouter.ai/api/v1",
     model: "anthropic/claude-3.7-sonnet",
-    apiKey: VITE_ENV.VITE_OPENROUTER_API_KEY,
+    apiKey: ENV_OPENROUTER_KEY,
   },
   {
     providerId: "ollama",
