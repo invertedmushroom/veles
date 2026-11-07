@@ -25,7 +25,7 @@ async function setupM4Workspace(id = "ws-m4") {
   return { store, journalBackend, blobs, lease };
 }
 
-function createInProcessGatewayFetch(gateway: EphemeralExecutionGateway, token = "secret-gw-token") {
+function createInProcessGatewayFetch(gateway: EphemeralExecutionGateway, _token = "secret-gw-token") {
   return async (
     url: string,
     init: {

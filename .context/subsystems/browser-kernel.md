@@ -26,6 +26,7 @@
 | `tests/kernel-m3.test.ts` | Browser workspace tools, path confinement, interactive approval/denial resumption (`RESOLVE_APPROVAL`), `PreviewSandboxHost` isolation (`SEC-INV-01`) |
 | `tests/gateway-m4.test.ts` | Ephemeral gateway 3-stage SSE execution, temp sandbox cleanup & secret redaction (Scenario 10), capability confinement (Scenario 8), reconnect reconciliation (Scenario 4) |
 | `tests/e2e-m5.test.ts` | Full `MessagePort` release journey (`VelesAppClient` <-> `KernelWorkerHost`), all 10 acceptance scenarios, and `bootBrowserKernelWorker` + Chaos Simulator verification |
+| `tests/browser/workbench.spec.ts` | Playwright Chromium E2E suite verifying multi-tab `navigator.locks`, IndexedDB/OPFS persistence across `page.reload()`, `<iframe sandbox="allow-scripts">` isolation, and Chaos Simulator UI |
 
 All eighteen kernel, inference, tool, preview, gateway, and E2E `MessagePort` tests across
 `tests/kernel-m1.test.ts` (5/5), `tests/kernel-m2.test.ts` (4/4),

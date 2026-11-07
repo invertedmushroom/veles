@@ -47,11 +47,14 @@ function bindClientPortListener(
       port.removeEventListener?.("message", handler);
     };
   }
-  port.onmessage = handler;
+  const fallbackPort = port as {
+    onmessage?: ((ev: { readonly data: unknown }) => void) | null;
+  };
+  fallbackPort.onmessage = handler;
   port.start?.();
   return () => {
-    if (port.onmessage === handler) {
-      port.onmessage = null;
+    if (fallbackPort.onmessage === handler) {
+      fallbackPort.onmessage = null;
     }
   };
 }

@@ -335,7 +335,9 @@ describe("SYS-KERNEL Milestone 1 (Workspace Store & Scenarios 5, 6, 7)", () => {
         }
         const handle: OpfsFileHandleLike = {
           getFile: async () => ({
-            arrayBuffer: async () => (opfsFiles.get(name) ?? new Uint8Array()).buffer.slice(0),
+            arrayBuffer: async () =>
+              (opfsFiles.get(name) ?? new Uint8Array()).slice(0)
+                .buffer as ArrayBuffer,
           }),
           createWritable: async () => {
             let buf = new Uint8Array();

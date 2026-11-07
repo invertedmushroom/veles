@@ -17,6 +17,7 @@ const FORBIDDEN_SANDBOX_TOKENS: ReadonlySet<string> = new Set([
 export interface SandboxIframeLike {
   sandbox: string;
   srcdoc: string;
+  onLoad?: (() => void) | null;
   readonly contentWindow: {
     postMessage(message: unknown, targetOrigin: string): void;
   } | null;
@@ -140,18 +141,24 @@ export class PreviewSandboxHost {
       }
     });
 
+    const sendHostInit = () => {
+      if (this.disposed || this.iframe !== frame) return;
+      frame.contentWindow?.postMessage(
+        {
+          channel: "veles:host-init",
+          generation: activeGen,
+          files: { ...bundle.files },
+        },
+        "*",
+      );
+    };
+
+    frame.onLoad = sendHostInit;
     frame.srcdoc = bundle.entryHtml;
     this.iframe = frame;
 
-    // Push virtual file map one-way into the opaque-origin frame
-    frame.contentWindow?.postMessage(
-      {
-        channel: "veles:host-init",
-        generation: activeGen,
-        files: { ...bundle.files },
-      },
-      "*",
-    );
+    // Push virtual file map immediately (for sync test doubles) and on iframe load (real browser srcdoc)
+    sendHostInit();
 
     return activeGen;
   }

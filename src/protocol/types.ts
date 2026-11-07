@@ -184,7 +184,6 @@ export interface WorkspaceStateSnapshot {
 
 export interface WorkerPortLike {
   postMessage(message: unknown): void;
-  onmessage?: ((ev: { readonly data: unknown }) => void) | null;
   addEventListener?(
     type: "message",
     listener: (ev: { readonly data: unknown }) => void,

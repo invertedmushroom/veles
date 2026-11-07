@@ -216,7 +216,7 @@ async function resolveStorageBackends(): Promise<{
   if (typeof navStorage?.getDirectory === "function") {
     try {
       const rootDir = await navStorage.getDirectory();
-      blobBackend = new OpfsBlobBackend(rootDir);
+      blobBackend = new OpfsBlobBackend(async () => rootDir);
     } catch {
       blobBackend = new InMemoryBlobBackend();
     }
@@ -274,5 +274,16 @@ const isDedicatedWorker =
     ?.versions?.node === "undefined";
 
 if (isDedicatedWorker) {
-  void bootBrowserKernelWorker(globalThis as unknown as WorkerPortLike);
+  const workerScope = globalThis as unknown as WorkerPortLike;
+  const earlyQueue: unknown[] = [];
+  const earlyListener = (ev: { readonly data: unknown }) => {
+    earlyQueue.push(ev.data);
+  };
+  workerScope.addEventListener?.("message", earlyListener);
+  void bootBrowserKernelWorker(workerScope).then(async (host) => {
+    workerScope.removeEventListener?.("message", earlyListener);
+    for (const raw of earlyQueue) {
+      await host.receivePortMessage(raw);
+    }
+  });
 }

@@ -230,7 +230,7 @@ describe("SYS-KERNEL & SYS-UI Milestone 3 (Browser Tools, Approval Flow, & Previ
       /ERR_SANDBOX_MISSING_ALLOW_SCRIPTS/,
     );
 
-    let messageListener: ((ev: MessageEventLike) => void) | null = null;
+    let messageListener = null as ((ev: MessageEventLike) => void) | null;
     const postedMessages: unknown[] = [];
     let removedCount = 0;
 

@@ -13,6 +13,12 @@
         "build_or_update_graph_tool,get_minimal_context_tool,get_impact_radius_tool,query_graph_tool,detect_changes_tool,list_graph_stats_tool,get_docs_section_tool"
       ]
     },
+    "playwright": {
+      "command": "npx",
+      "args": [
+        "@playwright/mcp@latest"
+      ]
+    },
     "codified-context-tier3": {
       "command": "uv",
       "args": [

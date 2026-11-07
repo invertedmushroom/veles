@@ -23,7 +23,10 @@ export interface BlobBackend {
  * Compute lowercase hex SHA-256 using standard Web Crypto (`crypto.subtle`).
  */
 export async function computeSha256Hex(data: Uint8Array): Promise<Sha256Hex> {
-  const digestBuffer = await globalThis.crypto.subtle.digest("SHA-256", data);
+  const digestBuffer = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    data as unknown as BufferSource,
+  );
   const bytes = new Uint8Array(digestBuffer);
   let hex = "";
   for (let i = 0; i < bytes.length; i++) {

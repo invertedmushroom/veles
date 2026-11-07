@@ -17,9 +17,9 @@ execution. See the [architecture](.context/architecture.l1-l3.md).
 | Worker-to-UI Bridge & 3-Pane Workbench | `KernelWorkerHost` (`src/kernel/worker-host.ts`), `bootBrowserKernelWorker` (`src/kernel/worker-entry.ts`), `VelesAppClient` (`src/ui/app-client.ts`), `VelesWorkbenchApp` (`src/ui/VelesWorkbenchApp.tsx`), `WorkbenchLayout` (`src/ui/WorkbenchLayout.tsx`), `main.tsx` (`src/ui/main.tsx`) | Three M5 end-to-end `MessagePort`, chaos simulator, & 10-scenario tests pass |
 | Development harness | Instructions, routing, context retrieval, client adapters, skill eval preparation | Static validation and Python regression suite pass |
 
-All six application suites execute and pass (23 tests). The
+All six Node application suites execute and pass (23 tests), alongside the Playwright Chromium E2E suite (`tests/browser/workbench.spec.ts`). The
 [active plan](.context/plan.md) records the completed M0–M5b codebase and live Chromium multi-tab checks.
-Use `npm test` (or `node --experimental-strip-types --test ...`) for zero-dependency verification, or `npm run dev` / `npm run build` with Vite for the 3-Pane Workbench UI.
+Use `npm test` (or `node --experimental-strip-types --test ...`) for zero-dependency verification, `npm run test:browser` for Playwright Chromium E2E verification, or `npm run dev` / `npm run build` with Vite for the 3-Pane Workbench UI.
 
 ## Checks
 

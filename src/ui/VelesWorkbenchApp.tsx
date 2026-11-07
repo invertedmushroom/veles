@@ -63,6 +63,12 @@ function createDomSandboxEnvironment(
         set srcdoc(val: string) {
           iframe.srcdoc = val;
         },
+        get onLoad() {
+          return null;
+        },
+        set onLoad(fn: (() => void) | null | undefined) {
+          iframe.onload = fn ? () => fn() : null;
+        },
         get contentWindow() {
           return iframe.contentWindow;
         },
@@ -501,11 +507,12 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     setPreviewGen(gen);
   };
 
+  const indexHtmlHash = view.snapshot?.fileHashes["index.html"] ?? null;
   useEffect(() => {
-    if (rightTab === "preview" && view.snapshot?.files["index.html"]) {
+    if (rightTab === "preview" && indexHtmlHash) {
       mountPreviewNow();
     }
-  }, [rightTab, view.snapshot?.headSeq]);
+  }, [rightTab, indexHtmlHash]);
 
   const snap = view.snapshot;
   const isObserver = snap?.leaseMode === "ReadOnly_Observer";

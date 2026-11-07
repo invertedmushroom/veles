@@ -34,11 +34,14 @@ function attachPortListener(
       port.removeEventListener?.("message", handler);
     };
   }
-  port.onmessage = handler;
+  const fallbackPort = port as {
+    onmessage?: ((ev: { readonly data: unknown }) => void) | null;
+  };
+  fallbackPort.onmessage = handler;
   port.start?.();
   return () => {
-    if (port.onmessage === handler) {
-      port.onmessage = null;
+    if (fallbackPort.onmessage === handler) {
+      fallbackPort.onmessage = null;
     }
   };
 }
@@ -114,12 +117,16 @@ export class KernelWorkerHost {
       this.forwardRuntimeEvent(ev);
     });
     this.detachPort = attachPortListener(this.port, (ev) => {
-      void this.handleIncomingMessage(ev.data);
+      void this.receivePortMessage(ev.data);
     });
   }
 
   public get isDisposed(): boolean {
     return this.disposed;
+  }
+
+  public async receivePortMessage(raw: unknown): Promise<void> {
+    await this.handleIncomingMessage(raw);
   }
 
   private forwardRuntimeEvent(ev: WorkerRuntimeEvent): void {
@@ -162,6 +169,9 @@ export class KernelWorkerHost {
     req: UiToWorkerRequestPayload,
   ): Promise<WorkerToUiMessage> {
     if (req.type === "INIT_WORKSPACE") {
+      if (this.store.getLeaseMode() === "ReadOnly_Observer") {
+        return this.okObserverInitResponse(requestId, req.title);
+      }
       await this.store.initWorkspace(req.title);
       return this.okSnapshotResponse(requestId);
     }
@@ -234,6 +244,39 @@ export class KernelWorkerHost {
       requestId,
       ok: true,
       snapshot,
+    };
+  }
+
+  private async okObserverInitResponse(
+    requestId: string,
+    fallbackTitle: string,
+  ): Promise<WorkerToUiMessage> {
+    const meta = await this.store.getMetadata();
+    if (meta !== null) {
+      return this.okSnapshotResponse(requestId);
+    }
+    const emptySnapshot: WorkspaceStateSnapshot = {
+      workspaceId: "ws-alpha",
+      title: fallbackTitle,
+      headSeq: 0,
+      activeRunId: null,
+      runState: null,
+      updatedAtMs: Date.now(),
+      leaseMode: "ReadOnly_Observer",
+      gatewayInstanceId: this.runtime.currentGatewayInstanceId,
+      interruptReason: null,
+      files: {},
+      fileHashes: {},
+      messages: [],
+      pendingApproval: null,
+      journal: [],
+    };
+    return {
+      channel: "veles:worker-port",
+      kind: "RESPONSE",
+      requestId,
+      ok: true,
+      snapshot: emptySnapshot,
     };
   }
 
