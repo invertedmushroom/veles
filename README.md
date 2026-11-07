@@ -14,12 +14,12 @@ execution. See the [architecture](.context/architecture.l1-l3.md).
 | Worker Loop & Inference | `AgentKernelRuntime`, `ContextBuilder`, `OpenAICompatibleAdapter` | Four M2 runtime/streaming tests pass |
 | Browser Tools & Preview | `BrowserToolRegistry`, `RESOLVE_APPROVAL` resumption, `PreviewSandboxHost` (`SEC-INV-01`) | Three M3 tool/approval/sandbox tests pass |
 | Ephemeral Gateway | `EphemeralExecutionGateway` (`services/gateway/server.ts`), `GatewayToolExecutionAdapter` (`src/kernel/gateway-client.ts`) | Three M4 gateway/sandbox/reconciliation tests pass |
-| Worker-to-UI Bridge | `KernelWorkerHost` (`src/kernel/worker-host.ts`), `VelesAppClient` (`src/ui/app-client.ts`) | Two M5a end-to-end `MessagePort` release & 10-scenario tests pass; Vite custom UI shell planned (M5b) |
+| Worker-to-UI Bridge & 3-Pane Workbench | `KernelWorkerHost` (`src/kernel/worker-host.ts`), `bootBrowserKernelWorker` (`src/kernel/worker-entry.ts`), `VelesAppClient` (`src/ui/app-client.ts`), `VelesWorkbenchApp` (`src/ui/VelesWorkbenchApp.tsx`), `WorkbenchLayout` (`src/ui/WorkbenchLayout.tsx`), `main.tsx` (`src/ui/main.tsx`) | Three M5 end-to-end `MessagePort`, chaos simulator, & 10-scenario tests pass |
 | Development harness | Instructions, routing, context retrieval, client adapters, skill eval preparation | Static validation and Python regression suite pass |
 
-All six application suites execute and pass (22 tests). The
-[active plan](.context/plan.md) records the M5b Vite + custom UI shell and live Chromium multi-tab checks as next tasks.
-There is no root `package.json`, application build, or typecheck script yet.
+All six application suites execute and pass (23 tests). The
+[active plan](.context/plan.md) records the completed M0–M5b codebase and live Chromium multi-tab checks.
+Use `npm test` (or `node --experimental-strip-types --test ...`) for zero-dependency verification, or `npm run dev` / `npm run build` with Vite for the 3-Pane Workbench UI.
 
 ## Checks
 

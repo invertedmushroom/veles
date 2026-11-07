@@ -269,6 +269,14 @@ export class WorkspaceKernelStore {
     return Object.keys(tree).sort();
   }
 
+  public async getFileTree(): Promise<Record<string, Sha256Hex>> {
+    return this.journalBackend.getFileTree(this.lease.workspaceId);
+  }
+
+  public getLeaseMode(): "ReadWrite_Leader" | "ReadOnly_Observer" {
+    return this.lease.mode;
+  }
+
   public async getMetadata(): Promise<WorkspaceMetadata | null> {
     return this.journalBackend.getMetadata(this.lease.workspaceId);
   }

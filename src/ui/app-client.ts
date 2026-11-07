@@ -175,6 +175,33 @@ export class VelesAppClient {
     return this.applySnapshotFromResponse(res);
   }
 
+  public async resolveUncertainTool(
+    runId: RunId,
+    resolution: "mark_succeeded" | "retry_anyway" | "cancel_run",
+  ): Promise<WorkspaceStateSnapshot> {
+    const res = await this.sendRequest({
+      type: "RESOLVE_UNCERTAIN_TOOL",
+      runId,
+      resolution,
+    });
+    this.streamingDraftText = "";
+    return this.applySnapshotFromResponse(res);
+  }
+
+  public async simulateChaos(
+    scenario:
+      | "quota_exceeded"
+      | "drop_stream_mid_inference"
+      | "uncertain_tool_outcome",
+  ): Promise<WorkspaceStateSnapshot> {
+    const res = await this.sendRequest({
+      type: "SIMULATE_CHAOS",
+      scenario,
+    });
+    this.streamingDraftText = "";
+    return this.applySnapshotFromResponse(res);
+  }
+
   public async recoverBoot(
     currentGatewayInstanceId: GatewayInstanceId | null,
   ): Promise<{

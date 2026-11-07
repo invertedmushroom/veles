@@ -6,6 +6,7 @@
  * Cyclomatic complexity V(G) <= 10 per function.
  */
 import {
+  type InterruptReason,
   type PendingApprovalSummary,
   type RunJournalRecord,
   type ToolEffectClass,
@@ -78,6 +79,18 @@ function extractPendingApproval(
         : {},
     assistantText: typeof p.assistantText === "string" ? p.assistantText : "",
   };
+}
+
+function extractInterruptReason(
+  journal: readonly RunJournalRecord[],
+  activeRunId: string | null,
+  runState: string | null,
+): InterruptReason | null {
+  if (!activeRunId || runState !== "interrupted") return null;
+  const runRecords = journal.filter((r) => r.runId === activeRunId);
+  const tail = runRecords[runRecords.length - 1];
+  if (!tail || tail.type !== "RunInterrupted") return null;
+  return (tail.payload.interruptReason as InterruptReason | undefined) ?? null;
 }
 
 export class KernelWorkerHost {
@@ -198,6 +211,14 @@ export class KernelWorkerHost {
         bundle,
       };
     }
+    if (req.type === "RESOLVE_UNCERTAIN_TOOL") {
+      await this.runtime.resolveUncertainTool(req.runId, req.resolution);
+      return this.okSnapshotResponse(requestId);
+    }
+    if (req.type === "SIMULATE_CHAOS") {
+      await this.executeChaosScenario(req.scenario);
+      return this.okSnapshotResponse(requestId);
+    }
     if (req.type === "IMPORT_BUNDLE") {
       await this.store.importWorkspaceBundle(req.bundle);
       return this.okSnapshotResponse(requestId);
@@ -216,13 +237,100 @@ export class KernelWorkerHost {
     };
   }
 
+  private async executeChaosScenario(
+    scenario:
+      | "quota_exceeded"
+      | "drop_stream_mid_inference"
+      | "uncertain_tool_outcome",
+  ): Promise<void> {
+    if (scenario === "quota_exceeded") {
+      throw new Error(
+        "ERR_STORAGE_QUOTA_EXCEEDED: Simulated OPFS/IndexedDB storage quota exhaustion (Scenario 6)",
+      );
+    }
+    const runId = `run-chaos-${Date.now()}`;
+    await this.store.appendEvent({
+      eventId: `${runId}-1`,
+      runId,
+      type: "RunCreated",
+      nextState: "created",
+      payload: { prompt: `[Chaos Fault Injection: ${scenario}]` },
+    });
+    await this.store.appendEvent({
+      eventId: `${runId}-2`,
+      runId,
+      type: "RunPreparing",
+      nextState: "preparing",
+      payload: {},
+    });
+    await this.store.appendEvent({
+      eventId: `${runId}-3`,
+      runId,
+      type: "CheckpointCommitted",
+      nextState: "inferring",
+      payload: {},
+    });
+    if (scenario === "drop_stream_mid_inference") {
+      this.forwardRuntimeEvent({
+        type: "STREAM_DELTA",
+        runId,
+        state: "inferring",
+        detail: { deltaText: "Uncommitted partial stream before network drop..." },
+      });
+      await this.store.appendEvent({
+        eventId: `${runId}-4`,
+        runId,
+        type: "RunInterrupted",
+        nextState: "interrupted",
+        payload: {
+          interruptReason: "gateway_disconnected_safe_to_retry",
+          canAutoRetry: true,
+        },
+      });
+      return;
+    }
+    await this.seedUncertainToolChaos(runId);
+  }
+
+  private async seedUncertainToolChaos(runId: string): Promise<void> {
+    await this.store.appendEvent({
+      eventId: `${runId}-4`,
+      runId,
+      type: "ToolIntentLogged",
+      nextState: "awaiting_tool",
+      relatedOperationId: `${runId}-op-webhook`,
+      payload: {
+        toolCallId: "call_chaos_webhook",
+        toolName: "webhook.send",
+        effectClass: "non_idempotent",
+        args: { endpoint: "https://hooks.example.test/deploy" },
+        assistantText: "Dispatching production webhook...",
+      },
+    });
+    await this.store.appendEvent({
+      eventId: `${runId}-5`,
+      runId,
+      type: "ToolDispatched",
+      nextState: "executing_tool",
+      relatedOperationId: `${runId}-op-webhook`,
+      payload: {
+        toolCallId: "call_chaos_webhook",
+        toolName: "webhook.send",
+        effectClass: "non_idempotent",
+        gatewayInstanceId: "gw-crashed-old-instance",
+      },
+    });
+    await this.runtime.recoverUnfinishedRun("gw-restarted-new-instance");
+  }
+
   public async buildWorkspaceSnapshot(): Promise<WorkspaceStateSnapshot> {
     const meta = await this.store.getMetadata();
     if (!meta) {
       throw new Error("ERR_WORKSPACE_NOT_INITIALIZED");
     }
     const journal = await this.store.getJournal();
-    const filePaths = await this.store.listFiles();
+    const fileHashes = await this.store.getFileTree();
+    const filePaths = Object.keys(fileHashes).sort();
     const files: Record<string, string> = {};
     for (const relPath of filePaths) {
       files[relPath] = await this.store.readFileText(relPath);
@@ -236,6 +344,11 @@ export class KernelWorkerHost {
       meta.activeRunId,
       meta.runState,
     );
+    const interruptReason = extractInterruptReason(
+      journal,
+      meta.activeRunId,
+      meta.runState,
+    );
     return {
       workspaceId: meta.workspaceId,
       title: meta.title,
@@ -243,7 +356,11 @@ export class KernelWorkerHost {
       activeRunId: meta.activeRunId,
       runState: meta.runState,
       updatedAtMs: meta.updatedAtMs,
+      leaseMode: this.store.getLeaseMode(),
+      gatewayInstanceId: this.runtime.currentGatewayInstanceId,
+      interruptReason,
       files,
+      fileHashes,
       messages,
       pendingApproval,
       journal,

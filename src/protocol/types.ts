@@ -172,7 +172,11 @@ export interface WorkspaceStateSnapshot {
   readonly activeRunId: RunId | null;
   readonly runState: RunState | null;
   readonly updatedAtMs: number;
+  readonly leaseMode: "ReadWrite_Leader" | "ReadOnly_Observer";
+  readonly gatewayInstanceId: GatewayInstanceId | null;
+  readonly interruptReason: InterruptReason | null;
   readonly files: Readonly<Record<string, string>>;
+  readonly fileHashes: Readonly<Record<string, Sha256Hex>>;
   readonly messages: readonly ChatTurnMessage[];
   readonly pendingApproval: PendingApprovalSummary | null;
   readonly journal: readonly RunJournalRecord[];
@@ -211,6 +215,18 @@ export type UiToWorkerRequestPayload =
   | {
       readonly type: "RECOVER_BOOT";
       readonly currentGatewayInstanceId: GatewayInstanceId | null;
+    }
+  | {
+      readonly type: "RESOLVE_UNCERTAIN_TOOL";
+      readonly runId: RunId;
+      readonly resolution: "mark_succeeded" | "retry_anyway" | "cancel_run";
+    }
+  | {
+      readonly type: "SIMULATE_CHAOS";
+      readonly scenario:
+        | "quota_exceeded"
+        | "drop_stream_mid_inference"
+        | "uncertain_tool_outcome";
     }
   | { readonly type: "EXPORT_BUNDLE" }
   | { readonly type: "IMPORT_BUNDLE"; readonly bundle: unknown };

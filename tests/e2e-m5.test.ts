@@ -15,6 +15,7 @@ import {
 import { InMemoryLockProvider } from "../src/kernel/lock.ts";
 import { AgentKernelRuntime } from "../src/kernel/runtime.ts";
 import { BrowserToolRegistry } from "../src/kernel/tools.ts";
+import { bootBrowserKernelWorker } from "../src/kernel/worker-entry.ts";
 import { KernelWorkerHost } from "../src/kernel/worker-host.ts";
 import { VelesAppClient } from "../src/ui/app-client.ts";
 import {
@@ -471,6 +472,19 @@ describe("SYS-UI & SYS-KERNEL Milestone 5a (MessagePort Bridge, First Useful Rel
         recovery.snapshot.files["dist/bundle.js"],
         "console.log('bundled');",
       );
+
+      // Verify Chaos Simulator & Manual Uncertain Tool Resolution (M5b Workbench Telemetry)
+      const chaosUncertain = await leaderClient.simulateChaos("uncertain_tool_outcome");
+      assert.equal(chaosUncertain.runState, "interrupted");
+      assert.equal(chaosUncertain.interruptReason, "uncertain_tool_outcome");
+      assert.equal(chaosUncertain.leaseMode, "ReadWrite_Leader");
+      assert.ok(chaosUncertain.fileHashes["dist/bundle.js"]);
+
+      const cancelledSnap = await leaderClient.resolveUncertainTool(
+        chaosUncertain.activeRunId!,
+        "cancel_run",
+      );
+      assert.equal(cancelledSnap.runState, "cancelled");
     } finally {
       leaderClient.dispose();
       leaderHost.dispose();
@@ -480,6 +494,34 @@ describe("SYS-UI & SYS-KERNEL Milestone 5a (MessagePort Bridge, First Useful Rel
       ch1.port2.close();
       chObs.port1.close();
       chObs.port2.close();
+    }
+  });
+
+  it("boots worker-entry.ts with the built-in veles-demo Counter App flow over MessagePort", async () => {
+    const ch = new MessageChannel();
+    const host = await bootBrowserKernelWorker(ch.port1, "ws-demo-workbench");
+    const client = new VelesAppClient(ch.port2, {
+      providerId: "veles-demo",
+      baseUrl: "local://demo-comet",
+      model: "comet-counter-v1",
+    });
+
+    try {
+      await client.initWorkspace("Alpha Demo");
+      const paused = await client.startRun("run-demo-1", "Build counter app");
+      assert.equal(paused.runState, "awaiting_approval");
+      assert.equal(paused.pendingApproval?.toolName, "workspace.delete_file");
+      assert.ok(paused.files["index.html"]?.includes("Veles Sandboxed Counter"));
+      assert.ok(paused.fileHashes["index.html"]);
+
+      const finished = await client.resolveApproval("run-demo-1", true);
+      assert.equal(finished.runState, "completed");
+      assert.deepEqual(Object.keys(finished.files), ["index.html"]);
+    } finally {
+      client.dispose();
+      host.dispose();
+      ch.port1.close();
+      ch.port2.close();
     }
   });
 });

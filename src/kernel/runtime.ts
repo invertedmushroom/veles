@@ -250,6 +250,10 @@ export class AgentKernelRuntime {
     };
   }
 
+  public get currentGatewayInstanceId(): GatewayInstanceId | null {
+    return this.toolAdapter.currentGatewayInstanceId;
+  }
+
   private emit(ev: WorkerRuntimeEvent): void {
     for (const listener of this.listeners) {
       listener(ev);
@@ -481,6 +485,76 @@ export class AgentKernelRuntime {
         this.activeAbort = null;
       }
     }
+  }
+
+  public async resolveUncertainTool(
+    runId: RunId,
+    resolution: "mark_succeeded" | "retry_anyway" | "cancel_run",
+  ): Promise<RunState> {
+    const meta = await this.store.getMetadata();
+    if (!meta || meta.activeRunId !== runId || meta.runState !== "interrupted") {
+      throw new Error(`ERR_NOT_INTERRUPTED: Run ${runId} is not in interrupted state`);
+    }
+    if (resolution === "cancel_run") {
+      await this.store.appendEvent({
+        eventId: this.nextEventId(runId, "cancel-uncertain"),
+        runId,
+        type: "RunCancelled",
+        nextState: "cancelled",
+        payload: { reason: "user_cancelled_uncertain_tool" },
+      });
+      this.emit({ type: "STATE_CHANGED", runId, state: "cancelled" });
+      return "cancelled";
+    }
+
+    const journal = await this.store.getJournal();
+    const runRecords = journal.filter((r) => r.runId === runId);
+    const config = this.reconstructProviderConfig(runId, runRecords);
+    const abortController = new AbortController();
+    this.activeRunId = runId;
+    this.activeAbort = abortController;
+
+    try {
+      await this.applyUncertainToolResolutionEvent(runId, resolution, runRecords);
+      return await this.executeInferenceCycle(runId, config, abortController.signal);
+    } catch (err) {
+      return await this.handleRunCycleFailure(runId, abortController.signal, err);
+    } finally {
+      if (this.activeRunId === runId) {
+        this.activeRunId = null;
+        this.activeAbort = null;
+      }
+    }
+  }
+
+  private async applyUncertainToolResolutionEvent(
+    runId: RunId,
+    resolution: "mark_succeeded" | "retry_anyway",
+    runRecords: readonly RunJournalRecord[],
+  ): Promise<void> {
+    const dispatched = [...runRecords].reverse().find((r) => r.type === "ToolDispatched");
+    const callId =
+      typeof dispatched?.payload.toolCallId === "string"
+        ? dispatched.payload.toolCallId
+        : "call_0";
+    const toolName = String(dispatched?.payload.toolName ?? "unknown_tool");
+    const outputText =
+      resolution === "mark_succeeded"
+        ? "USER_CONFIRMED_SUCCEEDED: External side effect verified manually by user."
+        : "USER_REQUESTED_RETRY: Previous gateway attempt was interrupted; retry permitted.";
+    await this.store.appendEvent({
+      eventId: this.nextEventId(runId, resolution),
+      runId,
+      type: "ToolResultCommitted",
+      nextState: "inferring",
+      relatedOperationId: dispatched?.relatedOperationId ?? null,
+      payload: {
+        toolCallId: callId,
+        toolName,
+        outputText,
+      },
+    });
+    this.emit({ type: "STATE_CHANGED", runId, state: "inferring" });
   }
 
   private extractApprovalPayload(

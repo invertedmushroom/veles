@@ -1,5 +1,5 @@
 # Browser kernel
-@META subsystem=SYS-KERNEL | globs=["src/kernel/**","src/inference/**","src/ui/**"] | specialist=".harness/specialists/typescript-browser-apps.md" | status=M1_M2_M3_Verified
+@META subsystem=SYS-KERNEL | globs=["src/kernel/**","src/inference/**","src/ui/**"] | specialist=".harness/specialists/typescript-browser-apps.md" | status=M1_M2_M3_M4_M5_Verified
 
 ## Present source
 
@@ -10,23 +10,27 @@
 | `src/kernel/lock.ts` | Memory leases and `BrowserNavigatorLockProvider` |
 | `src/kernel/idb-storage.ts` | `IndexedDbJournalBackend` (`workspaces`, `journal`, `tree_manifests` stores, `tx.oncomplete` durability, version guard) |
 | `src/kernel/opfs-blobs.ts` | `OpfsBlobBackend` (`opfs://blobs/<sha256>`, `.tmp` staging and quota cleanup) |
-| `src/kernel/runtime.ts` | `AgentKernelRuntime` (COMET run loop, `resolveApproval`, boot recovery with gateway status reconciliation, Worker command validation) and `ContextBuilder` |
+| `src/kernel/runtime.ts` | `AgentKernelRuntime` (COMET run loop, `resolveApproval`, `resolveUncertainTool`, boot recovery with gateway status reconciliation, Worker command validation) and `ContextBuilder` |
 | `src/kernel/tools.ts` | `BrowserToolRegistry` (`workspace.read_file`, `workspace.list_files`, `workspace.write_file`, `workspace.delete_file`, path confinement, fallback gateway `queryOperationStatus` delegation) |
 | `src/kernel/gateway-client.ts` | `GatewayToolExecutionAdapter` (SSE `/v1/tools/execute` streaming, `validateStreamEvent` verification, `/v1/operations/:id` status queries) |
-| `src/kernel/worker-host.ts` | `KernelWorkerHost` (bridges `WorkspaceKernelStore` & `AgentKernelRuntime` to `WorkerPortLike` `MessagePort`, forwards streaming/state events, builds `WorkspaceStateSnapshot`) |
+| `src/kernel/worker-host.ts` | `KernelWorkerHost` (bridges `WorkspaceKernelStore` & `AgentKernelRuntime` to `WorkerPortLike` `MessagePort`, forwards streaming/state events, builds `WorkspaceStateSnapshot`, handles `RESOLVE_UNCERTAIN_TOOL` and `SIMULATE_CHAOS`) |
+| `src/kernel/worker-entry.ts` | `bootBrowserKernelWorker` (browser Web Worker entrypoint wiring `IndexedDbJournalBackend` / `OpfsBlobBackend` with fallback to in-memory backends and `VelesHybridInferenceAdapter`) |
 | `src/inference/openai-compatible.ts` | `OpenAICompatibleAdapter` (SSE chunk parser, `tool_calls` wire serialization, tool call delta accumulation, `AbortSignal`, provider/model snapshot isolation) |
-| `src/ui/app-client.ts` | `VelesAppClient` (zero-kernel-import `MessagePort` UI client for workspace init, model selection, run execution, approval resolution, preview mounting, and bundle export/import) |
+| `src/ui/app-client.ts` | `VelesAppClient` (zero-kernel-import `MessagePort` UI client for workspace init, model selection, run execution, approval resolution, uncertain tool resolution, chaos simulation, preview mounting, and bundle export/import) |
 | `src/ui/preview-sandbox.ts` | `PreviewSandboxHost` (`<iframe sandbox="allow-scripts">` without `allow-same-origin`, generation-fenced `postMessage` diagnostics, `dispose()` teardown) |
+| `src/ui/WorkbenchLayout.tsx` | `WorkbenchLayout` & `ResizablePaneDivider` (3-pane CSS-variable resizable shell with pointer capture and `blur`/`pagehide`/`visibilitychange` release) |
+| `src/ui/VelesWorkbenchApp.tsx` | `VelesWorkbenchApp` (Top Authority Bar, Left OPFS File Tree + Monotonic Run Journal + Chaos Simulator, Center COMET Stream + 4-Stage Stepper + Approval/Uncertain-Outcome Gates, Right SHA-256 Code Inspector + Live Sandboxed Preview) |
+| `src/ui/main.tsx` | `mountVelesWorkbench` (main-thread Vite entrypoint spawning `worker-entry.ts` as a `MessagePort` Worker) |
 | `tests/kernel-m1.test.ts` | Simulated reload, observer writes, quota rollback, corrupt archives, IndexedDB `tx.oncomplete` & OPFS staging rollback |
 | `tests/kernel-m2.test.ts` | SSE streaming, COMET tool loop (`KERN-INV-01`), Scenarios 1–4 crash recovery (`KERN-INV-02`), Scenario 9 provider isolation |
 | `tests/kernel-m3.test.ts` | Browser workspace tools, path confinement, interactive approval/denial resumption (`RESOLVE_APPROVAL`), `PreviewSandboxHost` isolation (`SEC-INV-01`) |
 | `tests/gateway-m4.test.ts` | Ephemeral gateway 3-stage SSE execution, temp sandbox cleanup & secret redaction (Scenario 10), capability confinement (Scenario 8), reconnect reconciliation (Scenario 4) |
-| `tests/e2e-m5.test.ts` | Full `MessagePort` release journey (`VelesAppClient` <-> `KernelWorkerHost`) and all 10 acceptance scenarios |
+| `tests/e2e-m5.test.ts` | Full `MessagePort` release journey (`VelesAppClient` <-> `KernelWorkerHost`), all 10 acceptance scenarios, and `bootBrowserKernelWorker` + Chaos Simulator verification |
 
-All seventeen kernel, inference, tool, preview, gateway, and E2E `MessagePort` tests across
+All eighteen kernel, inference, tool, preview, gateway, and E2E `MessagePort` tests across
 `tests/kernel-m1.test.ts` (5/5), `tests/kernel-m2.test.ts` (4/4),
 `tests/kernel-m3.test.ts` (3/3), `tests/gateway-m4.test.ts` (3/3), and
-`tests/e2e-m5.test.ts` (2/2) pass.
+`tests/e2e-m5.test.ts` (3/3) pass.
 
 ## Public seams
 
@@ -54,8 +58,8 @@ All seventeen kernel, inference, tool, preview, gateway, and E2E `MessagePort` t
 ## Verification
 
 ```sh
-rtk proxy node --experimental-strip-types --test tests/kernel-m1.test.ts tests/kernel-m2.test.ts tests/kernel-m3.test.ts
+rtk proxy node --experimental-strip-types --test tests/kernel-m1.test.ts tests/kernel-m2.test.ts tests/kernel-m3.test.ts tests/gateway-m4.test.ts tests/e2e-m5.test.ts
 ```
 
-This passes all twelve assertions across M1, M2, and M3. Ephemeral gateway HTTP
-streaming (M4) and live multi-tab Chromium UI integration (M5) remain planned.
+This passes all eighteen assertions across M1, M2, M3, M4, and M5. Live multi-tab
+Chromium Web Locks / OPFS integration remains an operational browser check.

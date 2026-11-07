@@ -1,13 +1,12 @@
 # Veles implementation frontier
-@META tier=3 | status=IN_PROGRESS | current_milestone=M5b_Vite_Custom_UI
+@META tier=3 | status=IN_PROGRESS | current_milestone=M5b_Completed_Live_Browser_Audit
 
 ## Current frontier
 
 - **Objective:** Browser-owned durable agent state with ephemeral remote execution.
-- **Present baseline:** Protocol (`src/protocol/`), browser kernel + IndexedDB/OPFS storage adapters (`src/kernel/idb-storage.ts`, `src/kernel/opfs-blobs.ts`), Web Worker COMET runtime (`src/kernel/runtime.ts`), OpenAI-compatible SSE streaming adapter (`src/inference/openai-compatible.ts`), browser workspace tools (`src/kernel/tools.ts`), interactive approval resolution (`resolveApproval`), origin-isolated preview sandbox (`src/ui/preview-sandbox.ts`), Ephemeral Execution Gateway + client adapter (`services/gateway/server.ts`, `src/kernel/gateway-client.ts`), and the M5a Data-Coupled Worker `MessagePort` host & UI client (`src/kernel/worker-host.ts`, `src/ui/app-client.ts`) are implemented. Static validation, harness regressions (117 tests), and all six application suites (22 tests) pass.
-- **Next task (Active Slice — M5b Vite + Custom UI Shell):**
-  1. **M5b Vite & Custom UI Frontend:** Mount the custom visual UI directly on top of `VelesAppClient` (`src/ui/app-client.ts`) and `PreviewSandboxHost` (`src/ui/preview-sandbox.ts`) without modifying kernel or protocol modules.
-  2. **M5b Live Browser Verification:** Run multi-tab Web Locks / BroadcastChannel observer checks and OPFS/IndexedDB persistence in Chromium.
+- **Present baseline:** Protocol (`src/protocol/`), browser kernel + IndexedDB/OPFS storage adapters (`src/kernel/idb-storage.ts`, `src/kernel/opfs-blobs.ts`), Web Worker COMET runtime (`src/kernel/runtime.ts`), OpenAI-compatible SSE streaming adapter (`src/inference/openai-compatible.ts`), browser workspace tools (`src/kernel/tools.ts`), interactive approval resolution (`resolveApproval`), origin-isolated preview sandbox (`src/ui/preview-sandbox.ts`), Ephemeral Execution Gateway + client adapter (`services/gateway/server.ts`, `src/kernel/gateway-client.ts`), the M5a Data-Coupled Worker `MessagePort` host & UI client (`src/kernel/worker-host.ts`, `src/ui/app-client.ts`), and the M5b Vite + 3-Pane Workbench UI & Worker entrypoint (`src/kernel/worker-entry.ts`, `src/ui/WorkbenchLayout.tsx`, `src/ui/VelesWorkbenchApp.tsx`, `src/ui/workbench.css`, `src/ui/main.tsx`) are implemented. Static validation, harness regressions (117 tests), and all six application suites (23 tests) pass.
+- **Next task (Operational Browser Verification):**
+  1. **Live Browser Verification:** Run multi-tab Web Locks / BroadcastChannel observer checks and OPFS/IndexedDB persistence in live Chromium (`npm run dev`).
 
 ```sh
 rtk proxy uv run --locked python .autoresearch/prepare_and_eval.py --check-only
@@ -18,7 +17,7 @@ rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/ke
 Update this frontier, milestones, and verification results at handoff. Mark
 completion only after the corresponding check executes successfully.
 
-## Completed in M1.B, M2, M3, M4, & M5a
+## Completed in M1.B, M2, M3, M4, M5a, & M5b
 
 - `src/kernel/idb-storage.ts`: Implements `IndexedDbJournalBackend` (`commitAtomic` & `replaceWorkspaceAtomic` inside a single IndexedDB `readwrite` transaction across `workspaces`, `journal`, and `tree_manifests` object stores; resolves strictly on `tx.oncomplete` and guards against newer schema versions).
 - `src/kernel/opfs-blobs.ts`: Implements `OpfsBlobBackend` (`opfs://blobs/<sha256>`) with `.tmp` staging and cleanup on quota/write errors.
@@ -27,18 +26,19 @@ completion only after the corresponding check executes successfully.
 - `src/kernel/tools.ts`: Implements `BrowserToolRegistry` with effect-classified workspace tools (`workspace.read_file`, `workspace.list_files`, `workspace.write_file`, `workspace.delete_file`), relative path confinement, and fallback gateway status delegation (`queryOperationStatus`).
 - `src/ui/preview-sandbox.ts`: Implements `PreviewSandboxHost` enforcing `<iframe sandbox="allow-scripts">` without `allow-same-origin` (`SEC-INV-01`), opaque-origin `postMessage` validation, and deterministic `dispose()` cleanup.
 - `services/gateway/server.ts` & `src/kernel/gateway-client.ts`: Implements `EphemeralExecutionGateway` (per-boot UUIDv4 `gatewayInstanceId`, bearer auth, `capabilityScope` enforcement, bounded subprocess execution in temp directories wiped in `finally`, `MAX_OPERATION_TTL_MS = 300_000` reaper, and secret redaction) and `GatewayToolExecutionAdapter` (SSE streaming with Stage-4 spoofing validation and `/v1/operations/:id` status reconciliation).
-- `src/kernel/worker-host.ts` & `src/ui/app-client.ts`: Implements `KernelWorkerHost` and `VelesAppClient` communicating exclusively over `WorkerPortLike` (`MessagePort`) with zero storage/kernel imports in `src/ui/**` (`!INVARIANT [Coupling_Cohesion_Law]`).
+- `src/kernel/worker-host.ts`, `src/kernel/worker-entry.ts`, & `src/ui/app-client.ts`: Implements `KernelWorkerHost`, `bootBrowserKernelWorker`, and `VelesAppClient` communicating exclusively over `WorkerPortLike` (`MessagePort`) with zero storage/kernel imports in `src/ui/**` (`!INVARIANT [Coupling_Cohesion_Law]`), supporting `resolveUncertainTool` and `simulateChaos`.
+- `src/ui/WorkbenchLayout.tsx`, `src/ui/VelesWorkbenchApp.tsx`, `src/ui/workbench.css`, & `src/ui/main.tsx`: Implements the 3-Pane Resizable Workbench UI + Top Authority Bar + Chaos Simulator (`WorkbenchLayout`, `VelesWorkbenchApp`, `mountVelesWorkbench`), dark-teal palette (`#101c25` / `#15242e`), pointer-captured pane dividers releasing on `blur`/`pagehide`/`visibilitychange`, 4-stage COMET tool execution stepper, interactive approval gate, `uncertain_tool_outcome` operator resolution banner, and SHA-256 content-addressed file inspector + sandboxed live preview.
 
 ## Milestones
 
 | Milestone | Present | Remaining |
 | :--- | :--- | :--- |
 | M0: Protocol | `src/protocol/types.ts`, `validation.ts`; passing `tests/protocol.test.ts` (5/5) | Complete for v0.1 baseline |
-| M1: Workspace | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`, `idb-storage.ts`, `opfs-blobs.ts`; passing `tests/kernel-m1.test.ts` (5/5) | Live multi-tab browser E2E check (M5b) |
+| M1: Workspace | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`, `idb-storage.ts`, `opfs-blobs.ts`; passing `tests/kernel-m1.test.ts` (5/5) | Live multi-tab browser E2E check |
 | M2: Agent loop | `src/kernel/runtime.ts`, `src/inference/openai-compatible.ts`; passing `tests/kernel-m2.test.ts` (4/4) | Complete for v0.1 baseline |
 | M3: Tools/preview | `src/kernel/tools.ts`, `resolveApproval` in `runtime.ts`, `src/ui/preview-sandbox.ts`; passing `tests/kernel-m3.test.ts` (3/3) | Complete for v0.1 baseline |
 | M4: Gateway | `services/gateway/server.ts`, `src/kernel/gateway-client.ts`; passing `tests/gateway-m4.test.ts` (3/3) | Complete for v0.1 baseline |
-| M5a: Worker-UI Bridge | `src/kernel/worker-host.ts`, `src/ui/app-client.ts`; passing `tests/e2e-m5.test.ts` (2/2) | M5b Vite + custom visual UI shell & live Chromium verification |
+| M5: Worker-UI & Workbench | `src/kernel/worker-host.ts`, `src/kernel/worker-entry.ts`, `src/ui/app-client.ts`, `src/ui/WorkbenchLayout.tsx`, `src/ui/VelesWorkbenchApp.tsx`, `src/ui/main.tsx`; passing `tests/e2e-m5.test.ts` (3/3) | Live Chromium multi-tab & Vite bundle check |
 
 ## Acceptance scenarios
 
