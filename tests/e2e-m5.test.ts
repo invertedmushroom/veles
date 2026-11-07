@@ -1,0 +1,485 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { EphemeralExecutionGateway } from "../services/gateway/server.ts";
+import type { InferenceAdapter } from "../src/inference/openai-compatible.ts";
+import {
+  ContentAddressedBlobStore,
+  InMemoryBlobBackend,
+} from "../src/kernel/blobs.ts";
+import { GatewayToolExecutionAdapter } from "../src/kernel/gateway-client.ts";
+import {
+  InMemoryJournalBackend,
+  type WorkspaceArchiveBundle,
+  WorkspaceKernelStore,
+} from "../src/kernel/journal.ts";
+import { InMemoryLockProvider } from "../src/kernel/lock.ts";
+import { AgentKernelRuntime } from "../src/kernel/runtime.ts";
+import { BrowserToolRegistry } from "../src/kernel/tools.ts";
+import { KernelWorkerHost } from "../src/kernel/worker-host.ts";
+import { VelesAppClient } from "../src/ui/app-client.ts";
+import {
+  PreviewSandboxHost,
+  type MessageEventLike,
+  type PreviewRuntimeDiagnostic,
+  type SandboxEnvironmentLike,
+  type SandboxIframeLike,
+} from "../src/ui/preview-sandbox.ts";
+
+function createTestSandboxEnv() {
+  let listener: ((ev: MessageEventLike) => void) | null = null;
+  const posted: unknown[] = [];
+  let lastSandboxAttr = "";
+  let lastSrcdoc = "";
+  let removed = 0;
+
+  const contentWindow = {
+    postMessage(msg: unknown) {
+      posted.push(msg);
+    },
+  };
+
+  const env: SandboxEnvironmentLike = {
+    createIframe(): SandboxIframeLike {
+      return {
+        get sandbox() {
+          return lastSandboxAttr;
+        },
+        set sandbox(v: string) {
+          lastSandboxAttr = v;
+        },
+        get srcdoc() {
+          return lastSrcdoc;
+        },
+        set srcdoc(v: string) {
+          lastSrcdoc = v;
+        },
+        contentWindow,
+        remove() {
+          removed += 1;
+        },
+      };
+    },
+    addMessageListener(h) {
+      listener = h;
+      return () => {
+        if (listener === h) listener = null;
+      };
+    },
+  };
+
+  return {
+    env,
+    contentWindow,
+    getPosted: () => posted,
+    getSandboxAttr: () => lastSandboxAttr,
+    getSrcdoc: () => lastSrcdoc,
+    getRemoved: () => removed,
+    emitFromIframe: (data: unknown, origin = "null") =>
+      listener?.({ source: contentWindow, origin, data }),
+  };
+}
+
+function createGatewayFetch(gateway: EphemeralExecutionGateway) {
+  return async (
+    url: string,
+    init: {
+      method: string;
+      headers: Record<string, string>;
+      body?: string;
+      signal?: AbortSignal;
+    },
+  ) => {
+    if (!gateway.checkAuthorized(init.headers.Authorization)) {
+      return { ok: false, status: 401, body: null };
+    }
+    const u = new URL(url);
+    if (init.method === "GET" && u.pathname.startsWith("/v1/operations/")) {
+      const opId = decodeURIComponent(u.pathname.slice("/v1/operations/".length));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => gateway.getOperationStatus(opId),
+      };
+    }
+    if (init.method === "POST" && u.pathname === "/v1/tools/execute") {
+      const reqBody: unknown = JSON.parse(init.body ?? "{}");
+      const encoder = new TextEncoder();
+      const iter = gateway.executeToolStream(reqBody)[Symbol.asyncIterator]();
+      const body = new ReadableStream<Uint8Array>({
+        async pull(ctrl) {
+          try {
+            const nxt = await iter.next();
+            if (nxt.done) {
+              ctrl.enqueue(encoder.encode("data: [DONE]\n\n"));
+              ctrl.close();
+              return;
+            }
+            ctrl.enqueue(encoder.encode(`data: ${JSON.stringify(nxt.value)}\n\n`));
+          } catch (e) {
+            ctrl.error(e);
+          }
+        },
+      });
+      return { ok: true, status: 200, body };
+    }
+    return { ok: false, status: 404, body: null };
+  };
+}
+
+describe("SYS-UI & SYS-KERNEL Milestone 5a (MessagePort Bridge, First Useful Release Journey, & All 10 Scenarios)", () => {
+  it("executes the First Useful Release Flow over MessagePort: init -> select model -> prompt -> approve -> preview -> export/import", async () => {
+    const locks = new InMemoryLockProvider();
+    const lease = await locks.acquireWorkspaceLease("ws-m5-journey", "tab-leader");
+    const journalBackend = new InMemoryJournalBackend();
+    const blobBackend = new InMemoryBlobBackend();
+    const store = new WorkspaceKernelStore(
+      journalBackend,
+      new ContentAddressedBlobStore(blobBackend),
+      lease,
+    );
+
+    let turn = 0;
+    const inference: InferenceAdapter = {
+      async *streamChat(req) {
+        turn += 1;
+        if (turn === 1) {
+          yield {
+            providerId: req.config.providerId,
+            model: req.config.model,
+            deltaText: "Writing index.html...",
+            toolCalls: [
+              {
+                id: "tc-write-html",
+                name: "workspace.write_file",
+                argumentsJson: JSON.stringify({
+                  path: "index.html",
+                  content: "<!doctype html><h1>Hello Veles M5</h1>",
+                }),
+              },
+            ],
+            usage: null,
+            finishReason: "tool_calls",
+          };
+          return;
+        }
+        if (turn === 2) {
+          yield {
+            providerId: req.config.providerId,
+            model: req.config.model,
+            deltaText: "Write legacy.js...",
+            toolCalls: [
+              {
+                id: "tc-write-legacy",
+                name: "workspace.write_file",
+                argumentsJson: JSON.stringify({
+                  path: "legacy.js",
+                  content: "// old",
+                }),
+              },
+            ],
+            usage: null,
+            finishReason: "tool_calls",
+          };
+          return;
+        }
+        if (turn === 3) {
+          yield {
+            providerId: req.config.providerId,
+            model: req.config.model,
+            deltaText: "Requesting approval to delete legacy.js...",
+            toolCalls: [
+              {
+                id: "tc-del-legacy",
+                name: "workspace.delete_file",
+                argumentsJson: JSON.stringify({ path: "legacy.js" }),
+              },
+            ],
+            usage: null,
+            finishReason: "tool_calls",
+          };
+          return;
+        }
+        yield {
+          providerId: req.config.providerId,
+          model: req.config.model,
+          deltaText: "Workspace ready for preview!",
+          toolCalls: [],
+          usage: { promptTokens: 30, completionTokens: 10, totalTokens: 40 },
+          finishReason: "stop",
+        };
+      },
+    };
+
+    const tools = new BrowserToolRegistry(store);
+    const runtime = new AgentKernelRuntime(
+      store,
+      inference,
+      tools,
+      tools.getToolDefinitions(),
+    );
+
+    const channel = new MessageChannel();
+    const host = new KernelWorkerHost(store, runtime, channel.port1);
+    const client = new VelesAppClient(channel.port2);
+
+    try {
+      // 1. Create workspace
+      const initialSnap = await client.initWorkspace("Veles M5 Release App");
+      assert.equal(initialSnap.title, "Veles M5 Release App");
+      assert.equal(initialSnap.headSeq, 0);
+
+      // 2. Select provider/model (Scenario 9)
+      client.selectProviderModel({
+        providerId: "openrouter",
+        baseUrl: "https://openrouter.ai/api/v1",
+        model: "anthropic/claude-3.7-sonnet",
+      });
+
+      // 3. Start run -> writes index.html & legacy.js, then pauses at awaiting_approval for delete_file
+      const pausedSnap = await client.startRun("run-m5-1", "Build app and clean legacy.js");
+      assert.equal(pausedSnap.runState, "awaiting_approval");
+      assert.equal(pausedSnap.pendingApproval?.toolName, "workspace.delete_file");
+      assert.equal(pausedSnap.pendingApproval?.toolCallId, "tc-del-legacy");
+      assert.deepEqual(Object.keys(pausedSnap.files).sort(), ["index.html", "legacy.js"]);
+
+      // 4. Approve deletion -> completes run and removes legacy.js
+      const completedSnap = await client.resolveApproval("run-m5-1", true);
+      assert.equal(completedSnap.runState, "completed");
+      assert.equal(completedSnap.pendingApproval, null);
+      assert.deepEqual(Object.keys(completedSnap.files), ["index.html"]);
+      assert.equal(
+        completedSnap.files["index.html"],
+        "<!doctype html><h1>Hello Veles M5</h1>",
+      );
+
+      // 5. Mount generated workspace into isolated <iframe sandbox="allow-scripts"> preview (Scenario 8)
+      const sandboxMock = createTestSandboxEnv();
+      const diagnostics: PreviewRuntimeDiagnostic[] = [];
+      const previewHost = new PreviewSandboxHost(sandboxMock.env, (d) =>
+        diagnostics.push(d),
+      );
+      const gen = client.mountWorkspacePreview(previewHost, "index.html");
+      assert.equal(gen, 1);
+      assert.equal(sandboxMock.getSandboxAttr(), "allow-scripts");
+      assert.equal(
+        sandboxMock.getSrcdoc(),
+        "<!doctype html><h1>Hello Veles M5</h1>",
+      );
+      sandboxMock.emitFromIframe({
+        channel: "veles:preview",
+        generation: 1,
+        type: "preview_ready",
+        message: "Rendered h1",
+      });
+      assert.equal(diagnostics.length, 1);
+      previewHost.dispose();
+      assert.equal(sandboxMock.getRemoved(), 1);
+
+      // 6. Export workspace archive and import into a fresh workspace (Scenario 7)
+      const exportedBundle = (await client.exportWorkspace()) as WorkspaceArchiveBundle;
+      assert.equal(exportedBundle.archiveVersion, 1);
+
+      // Tampered bundle is rejected without corrupting existing workspace
+      const tamperedBundle: WorkspaceArchiveBundle = {
+        ...exportedBundle,
+        metadata: { ...exportedBundle.metadata, headSeq: 999 },
+      };
+      await assert.rejects(
+        () => client.importWorkspace(tamperedBundle),
+        /ERR_IMPORT_HEAD_SEQ_MISMATCH/,
+      );
+      assert.equal(client.getStateView().snapshot?.headSeq, completedSnap.headSeq);
+
+      // Valid bundle imports cleanly
+      const restoredSnap = await client.importWorkspace(exportedBundle);
+      assert.equal(restoredSnap.headSeq, completedSnap.headSeq);
+      assert.equal(
+        restoredSnap.files["index.html"],
+        "<!doctype html><h1>Hello Veles M5</h1>",
+      );
+    } finally {
+      client.dispose();
+      host.dispose();
+      channel.port1.close();
+      channel.port2.close();
+    }
+  });
+
+  it("verifies Scenarios 1, 2, 3, 4, 5, 6, and 10 over the Worker MessagePort seam", async () => {
+    const locks = new InMemoryLockProvider();
+    const leaderLease = await locks.acquireWorkspaceLease("ws-m5-scenarios", "tab-1");
+    const observerLease = await locks.acquireWorkspaceLease("ws-m5-scenarios", "tab-2");
+    assert.equal(leaderLease.mode, "ReadWrite_Leader");
+    assert.equal(observerLease.mode, "ReadOnly_Observer");
+
+    const journalBackend = new InMemoryJournalBackend();
+    const blobs = new ContentAddressedBlobStore(new InMemoryBlobBackend());
+    const leaderStore = new WorkspaceKernelStore(journalBackend, blobs, leaderLease);
+    const observerStore = new WorkspaceKernelStore(journalBackend, blobs, observerLease);
+
+    // Scenario 1 & 3: Stream disconnect during inference discards uncommitted draft and recovers cleanly
+    const disconnectInference: InferenceAdapter = {
+      async *streamChat() {
+        yield {
+          providerId: "openai",
+          model: "gpt-4o",
+          deltaText: "Uncommitted partial token...",
+          toolCalls: [],
+          usage: null,
+          finishReason: null,
+        };
+        throw new Error("ERR_NETWORK_LOST");
+      },
+    };
+
+    const gateway = new EphemeralExecutionGateway({ authToken: "m5-tok" });
+    const gwAdapter = new GatewayToolExecutionAdapter(
+      {
+        baseUrl: "https://gw.example.test",
+        authToken: "m5-tok",
+        defaultScope: {
+          allowedTools: ["sandbox.WriteFile", "sandbox.exec"],
+          allowNetwork: false,
+          writablePaths: ["dist"],
+        },
+        defaultLimits: { timeoutMs: 5000, maxOutputBytes: 16_384 },
+      },
+      createGatewayFetch(gateway),
+      gateway.gatewayInstanceId,
+    );
+    const tools = new BrowserToolRegistry(leaderStore, undefined, gwAdapter);
+    const leaderRuntime = new AgentKernelRuntime(
+      leaderStore,
+      disconnectInference,
+      tools,
+      tools.getToolDefinitions(),
+    );
+
+    const ch1 = new MessageChannel();
+    const leaderHost = new KernelWorkerHost(leaderStore, leaderRuntime, ch1.port1);
+    const leaderClient = new VelesAppClient(ch1.port2);
+
+    // Observer tab setup (Scenario 5)
+    const chObs = new MessageChannel();
+    const observerRuntime = new AgentKernelRuntime(
+      observerStore,
+      disconnectInference,
+      tools,
+    );
+    const observerHost = new KernelWorkerHost(observerStore, observerRuntime, chObs.port1);
+    const observerClient = new VelesAppClient(chObs.port2);
+
+    try {
+      await leaderClient.initWorkspace("Scenarios Workspace");
+
+      // Scenario 5: Secondary observer tab cannot mutate workspace over MessagePort
+      await assert.rejects(
+        () => observerClient.startRun("run-obs-illegal", "Mutate from tab 2"),
+        /ERR_WORKSPACE_LOCKED_BY_OTHER_TAB/,
+      );
+
+      // Scenario 1 & 3: Inference disconnect transitions to interrupted; uncommitted draft is cleared
+      const interruptedSnap = await leaderClient.startRun("run-s1", "Stream disconnect");
+      assert.equal(interruptedSnap.runState, "interrupted");
+      assert.equal(leaderClient.getStateView().streamingDraftText, "");
+      assert.equal(interruptedSnap.messages.length, 1);
+
+      // Scenario 6: Storage quota failure preserves committed headSeq
+      const seqBeforeQuota = interruptedSnap.headSeq;
+      journalBackend.simulateQuotaFailureOnNextCommit(true);
+      await assert.rejects(
+        () => leaderClient.startRun("run-quota", "Trigger quota error"),
+        /ERR_STORAGE_QUOTA_EXCEEDED/,
+      );
+      const snapAfterQuota = await leaderClient.refreshSnapshot();
+      assert.equal(snapAfterQuota.headSeq, seqBeforeQuota);
+
+      // Scenario 2, 4, & 10: Gateway tool execution + reconnect reconciliation over MessagePort
+      for await (const _ of gateway.executeToolStream({
+        protocolVersion: "1.0",
+        operationId: "op-m5-gw-1",
+        runId: "run-gw-recover",
+        operation: "tool.execute",
+        capabilityScope: {
+          allowedTools: ["sandbox.WriteFile"],
+          allowNetwork: false,
+          writablePaths: ["dist"],
+        },
+        limits: { timeoutMs: 5000, maxOutputBytes: 16_384 },
+        payload: {
+          toolName: "sandbox.WriteFile",
+          effectClass: "non_idempotent",
+          host: "gateway",
+          args: { path: "dist/bundle.js", content: "console.log('bundled');" },
+        },
+      })) {
+        // Stage 3 completed on gateway; simulate reload before Stage 4 browser commit
+      }
+      assert.equal(gateway.activeSandboxCount, 0);
+
+      await leaderStore.appendEvent({
+        eventId: "ev-gw-1",
+        runId: "run-gw-recover",
+        type: "RunCreated",
+        nextState: "created",
+        payload: { prompt: "Bundle app" },
+      });
+      await leaderStore.appendEvent({
+        eventId: "ev-gw-2",
+        runId: "run-gw-recover",
+        type: "RunPreparing",
+        nextState: "preparing",
+        payload: {},
+      });
+      await leaderStore.appendEvent({
+        eventId: "ev-gw-3",
+        runId: "run-gw-recover",
+        type: "CheckpointCommitted",
+        nextState: "inferring",
+        payload: {},
+      });
+      await leaderStore.appendEvent({
+        eventId: "ev-gw-4",
+        runId: "run-gw-recover",
+        type: "ToolIntentLogged",
+        nextState: "awaiting_tool",
+        relatedOperationId: "op-m5-gw-1",
+        payload: {
+          toolCallId: "tc-gw-1",
+          toolName: "sandbox.WriteFile",
+          effectClass: "non_idempotent",
+        },
+      });
+      await leaderStore.appendEvent({
+        eventId: "ev-gw-5",
+        runId: "run-gw-recover",
+        type: "ToolDispatched",
+        nextState: "executing_tool",
+        relatedOperationId: "op-m5-gw-1",
+        payload: {
+          toolCallId: "tc-gw-1",
+          toolName: "sandbox.WriteFile",
+          effectClass: "non_idempotent",
+          gatewayInstanceId: gateway.gatewayInstanceId,
+        },
+      });
+
+      // Reconnect via VelesAppClient.recoverBoot against the live gateway instance
+      const recovery = await leaderClient.recoverBoot(gateway.gatewayInstanceId);
+      assert.equal(recovery.decision?.nextState, "inferring");
+      assert.equal(
+        recovery.snapshot.files["dist/bundle.js"],
+        "console.log('bundled');",
+      );
+    } finally {
+      leaderClient.dispose();
+      leaderHost.dispose();
+      observerClient.dispose();
+      observerHost.dispose();
+      ch1.port1.close();
+      ch1.port2.close();
+      chObs.port1.close();
+      chObs.port2.close();
+    }
+  });
+});

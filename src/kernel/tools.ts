@@ -6,7 +6,11 @@
  * Cyclomatic complexity V(G) <= 10 per function.
  */
 import type { ToolDefinitionSpec } from "../inference/openai-compatible.ts";
-import type { GatewayInstanceId, ToolEffectClass } from "../protocol/types.ts";
+import type {
+  GatewayInstanceId,
+  OperationId,
+  ToolEffectClass,
+} from "../protocol/types.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
 import type {
   ToolExecutionAdapter,
@@ -197,5 +201,18 @@ export class BrowserToolRegistry implements ToolExecutionAdapter {
       outputText: result.outputText,
       fileUpdates: result.fileUpdates,
     };
+  }
+
+  public async queryOperationStatus(
+    operationId: OperationId,
+    gatewayInstanceId: GatewayInstanceId,
+  ): Promise<{ readonly completed: boolean; readonly outcome?: ToolExecutionOutcome }> {
+    if (!this.fallbackGateway?.queryOperationStatus) {
+      return { completed: false };
+    }
+    return this.fallbackGateway.queryOperationStatus(
+      operationId,
+      gatewayInstanceId,
+    );
   }
 }

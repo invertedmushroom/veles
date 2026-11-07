@@ -751,8 +751,11 @@ export class AgentKernelRuntime {
     err: unknown,
   ): Promise<RunState> {
     const meta = await this.store.getMetadata();
-    if (!meta || meta.activeRunId !== runId || !isNonTerminalState(meta.runState)) {
-      return meta?.runState ?? "failed";
+    if (!meta || meta.activeRunId !== runId) {
+      throw err;
+    }
+    if (!isNonTerminalState(meta.runState)) {
+      return meta.runState ?? "failed";
     }
     if (signal.aborted) {
       await this.store.appendEvent({

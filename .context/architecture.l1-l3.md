@@ -1,5 +1,5 @@
 # Veles architecture
-@META tier=3 | primary_lang=TypeScript | status=M1_M2_M3_M4_Implemented
+@META tier=3 | primary_lang=TypeScript | status=M0_M1_M2_M3_M4_M5a_Implemented
 
 ## L1: Purpose and observed status
 
@@ -10,31 +10,32 @@ ephemeral and cannot become the authority for committed state.
 **Priorities:** Crash/recovery integrity, origin/capability isolation, provider
 independence, then latency.
 
-Eleven TypeScript source modules implement protocol validation, workspace journal
-and content-addressed blob stores, concrete IndexedDB and OPFS storage adapters,
-the Web Worker COMET runtime (`AgentKernelRuntime` + `ContextBuilder`), the
-OpenAI-compatible SSE streaming adapter, the effect-classified browser tool
+Thirteen TypeScript source modules implement protocol validation, workspace
+journal and content-addressed blob stores, concrete IndexedDB and OPFS storage
+adapters, the Web Worker COMET runtime (`AgentKernelRuntime` + `ContextBuilder`),
+the OpenAI-compatible SSE streaming adapter, the effect-classified browser tool
 registry (`BrowserToolRegistry`), the origin-isolated preview sandbox host
 (`PreviewSandboxHost`), the Ephemeral Execution Gateway (`EphemeralExecutionGateway`),
-and its browser client adapter (`GatewayToolExecutionAdapter`). All five
-application test suites execute and pass (20 tests). The Worker-connected UI
-shell remains planned for M5.
+its browser client adapter (`GatewayToolExecutionAdapter`), and the Data-Coupled
+Worker `MessagePort` host and UI client (`KernelWorkerHost` + `VelesAppClient`).
+All six application test suites execute and pass (22 tests). The Vite + custom
+visual UI shell remains planned for M5b.
 
 ```sh
 rtk proxy uv run --locked python .autoresearch/prepare_and_eval.py --check-only
 rtk proxy uv run --locked python -m unittest discover -s tests -v
-rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-m1.test.ts tests/kernel-m2.test.ts tests/kernel-m3.test.ts tests/gateway-m4.test.ts
+rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-m1.test.ts tests/kernel-m2.test.ts tests/kernel-m3.test.ts tests/gateway-m4.test.ts tests/e2e-m5.test.ts
 ```
 
 ## L2: Subsystem seams
 
 | Subsystem | Present source / seam | Authority | Status / reference |
 | :--- | :--- | :--- | :--- |
-| SYS-PROTO | `src/protocol/types.ts`, `validation.ts`; validation, transitions, recovery | Stateless | Verified; [protocol](subsystems/execution-protocol.md) |
-| SYS-KERNEL | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`, `idb-storage.ts`, `opfs-blobs.ts`, `runtime.ts`, `tools.ts`, `gateway-client.ts` | Injected backends and workspace lease | M1–M4 verified; [kernel](subsystems/browser-kernel.md) |
+| SYS-PROTO | `src/protocol/types.ts`, `validation.ts`; validation, transitions, recovery, `MessagePort` envelopes | Stateless | Verified; [protocol](subsystems/execution-protocol.md) |
+| SYS-KERNEL | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`, `idb-storage.ts`, `opfs-blobs.ts`, `runtime.ts`, `tools.ts`, `gateway-client.ts`, `worker-host.ts` | Injected backends and workspace lease | M1–M5a verified; [kernel](subsystems/browser-kernel.md) |
 | SYS-INFERENCE | `src/inference/openai-compatible.ts`; SSE streaming and provider isolation | Stateless per-run stream | M2 verified; [kernel](subsystems/browser-kernel.md) |
 | SYS-GATEWAY | `services/gateway/server.ts`; ephemeral HTTP/SSE execution, status reconciliation, sandbox cleanup | Ephemeral process (`gw-<uuid>`) | M4 verified; [protocol](subsystems/execution-protocol.md) |
-| SYS-UI | `src/ui/preview-sandbox.ts`; future typed MessagePort UI shell | Ephemeral view / opaque-origin iframe | M3 sandbox verified; UI shell planned (M5); [kernel](subsystems/browser-kernel.md) |
+| SYS-UI | `src/ui/app-client.ts`, `src/ui/preview-sandbox.ts`; `MessagePort` client and isolated preview | Ephemeral view / opaque-origin iframe | M5a verified; Vite custom UI shell planned (M5b); [kernel](subsystems/browser-kernel.md) |
 | DEV-HARNESS | `.harness/`, context server, evaluator | Versioned instructions/configuration | [Tooling](subsystems/tooling.md), [gates](subsystems/decision-gates.md) |
 
 Domain reference pages describe conditional guidance, not implemented features.

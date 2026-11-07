@@ -11,18 +11,22 @@
 | `src/kernel/idb-storage.ts` | `IndexedDbJournalBackend` (`workspaces`, `journal`, `tree_manifests` stores, `tx.oncomplete` durability, version guard) |
 | `src/kernel/opfs-blobs.ts` | `OpfsBlobBackend` (`opfs://blobs/<sha256>`, `.tmp` staging and quota cleanup) |
 | `src/kernel/runtime.ts` | `AgentKernelRuntime` (COMET run loop, `resolveApproval`, boot recovery with gateway status reconciliation, Worker command validation) and `ContextBuilder` |
-| `src/kernel/tools.ts` | `BrowserToolRegistry` (`workspace.read_file`, `workspace.list_files`, `workspace.write_file`, `workspace.delete_file`, path confinement) |
+| `src/kernel/tools.ts` | `BrowserToolRegistry` (`workspace.read_file`, `workspace.list_files`, `workspace.write_file`, `workspace.delete_file`, path confinement, fallback gateway `queryOperationStatus` delegation) |
 | `src/kernel/gateway-client.ts` | `GatewayToolExecutionAdapter` (SSE `/v1/tools/execute` streaming, `validateStreamEvent` verification, `/v1/operations/:id` status queries) |
+| `src/kernel/worker-host.ts` | `KernelWorkerHost` (bridges `WorkspaceKernelStore` & `AgentKernelRuntime` to `WorkerPortLike` `MessagePort`, forwards streaming/state events, builds `WorkspaceStateSnapshot`) |
 | `src/inference/openai-compatible.ts` | `OpenAICompatibleAdapter` (SSE chunk parser, `tool_calls` wire serialization, tool call delta accumulation, `AbortSignal`, provider/model snapshot isolation) |
+| `src/ui/app-client.ts` | `VelesAppClient` (zero-kernel-import `MessagePort` UI client for workspace init, model selection, run execution, approval resolution, preview mounting, and bundle export/import) |
 | `src/ui/preview-sandbox.ts` | `PreviewSandboxHost` (`<iframe sandbox="allow-scripts">` without `allow-same-origin`, generation-fenced `postMessage` diagnostics, `dispose()` teardown) |
 | `tests/kernel-m1.test.ts` | Simulated reload, observer writes, quota rollback, corrupt archives, IndexedDB `tx.oncomplete` & OPFS staging rollback |
 | `tests/kernel-m2.test.ts` | SSE streaming, COMET tool loop (`KERN-INV-01`), Scenarios 1–4 crash recovery (`KERN-INV-02`), Scenario 9 provider isolation |
 | `tests/kernel-m3.test.ts` | Browser workspace tools, path confinement, interactive approval/denial resumption (`RESOLVE_APPROVAL`), `PreviewSandboxHost` isolation (`SEC-INV-01`) |
 | `tests/gateway-m4.test.ts` | Ephemeral gateway 3-stage SSE execution, temp sandbox cleanup & secret redaction (Scenario 10), capability confinement (Scenario 8), reconnect reconciliation (Scenario 4) |
+| `tests/e2e-m5.test.ts` | Full `MessagePort` release journey (`VelesAppClient` <-> `KernelWorkerHost`) and all 10 acceptance scenarios |
 
-All fifteen kernel, inference, tool, preview, and gateway client tests across
+All seventeen kernel, inference, tool, preview, gateway, and E2E `MessagePort` tests across
 `tests/kernel-m1.test.ts` (5/5), `tests/kernel-m2.test.ts` (4/4),
-`tests/kernel-m3.test.ts` (3/3), and `tests/gateway-m4.test.ts` (3/3) pass.
+`tests/kernel-m3.test.ts` (3/3), `tests/gateway-m4.test.ts` (3/3), and
+`tests/e2e-m5.test.ts` (2/2) pass.
 
 ## Public seams
 

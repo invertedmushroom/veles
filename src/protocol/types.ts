@@ -131,3 +131,118 @@ export interface RunJournalRecord<TPayload = Record<string, unknown>> {
   readonly committedState: RunState;
   readonly payload: TPayload;
 }
+
+/**
+ * Pure Data-Coupled Worker <-> UI MessagePort wire contracts (Milestone 5a).
+ * Ensures `src/ui/**` communicates with the Web Worker Kernel strictly over MessagePort
+ * without importing storage or runtime internals (`!INVARIANT [Coupling_Cohesion_Law]`).
+ */
+export interface ProviderModelConfigSpec {
+  readonly providerId: string;
+  readonly baseUrl: string;
+  readonly model: string;
+  readonly apiKey?: string;
+}
+
+export interface ChatTurnMessage {
+  readonly role: "system" | "user" | "assistant" | "tool";
+  readonly content: string;
+  readonly toolCallId?: string;
+  readonly toolCalls?: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly argumentsJson: string;
+  }[];
+}
+
+export interface PendingApprovalSummary {
+  readonly runId: RunId;
+  readonly operationId: OperationId | null;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly effectClass: ToolEffectClass;
+  readonly args: Record<string, unknown>;
+  readonly assistantText: string;
+}
+
+export interface WorkspaceStateSnapshot {
+  readonly workspaceId: WorkspaceId;
+  readonly title: string;
+  readonly headSeq: number;
+  readonly activeRunId: RunId | null;
+  readonly runState: RunState | null;
+  readonly updatedAtMs: number;
+  readonly files: Readonly<Record<string, string>>;
+  readonly messages: readonly ChatTurnMessage[];
+  readonly pendingApproval: PendingApprovalSummary | null;
+  readonly journal: readonly RunJournalRecord[];
+}
+
+export interface WorkerPortLike {
+  postMessage(message: unknown): void;
+  onmessage?: ((ev: { readonly data: unknown }) => void) | null;
+  addEventListener?(
+    type: "message",
+    listener: (ev: { readonly data: unknown }) => void,
+  ): void;
+  removeEventListener?(
+    type: "message",
+    listener: (ev: { readonly data: unknown }) => void,
+  ): void;
+  start?(): void;
+  close?(): void;
+}
+
+export type UiToWorkerRequestPayload =
+  | { readonly type: "INIT_WORKSPACE"; readonly title: string }
+  | { readonly type: "GET_SNAPSHOT" }
+  | {
+      readonly type: "START_RUN";
+      readonly runId: RunId;
+      readonly prompt: string;
+      readonly providerConfig: ProviderModelConfigSpec;
+    }
+  | { readonly type: "CANCEL_RUN"; readonly runId: RunId }
+  | {
+      readonly type: "RESOLVE_APPROVAL";
+      readonly runId: RunId;
+      readonly approved: boolean;
+    }
+  | {
+      readonly type: "RECOVER_BOOT";
+      readonly currentGatewayInstanceId: GatewayInstanceId | null;
+    }
+  | { readonly type: "EXPORT_BUNDLE" }
+  | { readonly type: "IMPORT_BUNDLE"; readonly bundle: unknown };
+
+export interface UiToWorkerMessage {
+  readonly channel: "veles:worker-port";
+  readonly requestId: string;
+  readonly request: UiToWorkerRequestPayload;
+}
+
+export type WorkerToUiMessage =
+  | {
+      readonly channel: "veles:worker-port";
+      readonly kind: "RESPONSE";
+      readonly requestId: string;
+      readonly ok: boolean;
+      readonly snapshot?: WorkspaceStateSnapshot;
+      readonly bundle?: unknown;
+      readonly recoveryDecision?: {
+        readonly nextState: RunState;
+        readonly interruptReason?: InterruptReason;
+        readonly canAutoRetry: boolean;
+        readonly queryGatewayStatus: boolean;
+      } | null;
+      readonly error?: string;
+    }
+  | {
+      readonly channel: "veles:worker-port";
+      readonly kind: "EVENT";
+      readonly eventType: "STATE_CHANGED" | "STREAM_DELTA" | "RECOVERY_RESOLVED" | "ERROR";
+      readonly runId: RunId | null;
+      readonly state: RunState | null;
+      readonly detail?: Record<string, unknown>;
+      readonly snapshot?: WorkspaceStateSnapshot;
+    };
