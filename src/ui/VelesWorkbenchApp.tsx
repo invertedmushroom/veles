@@ -24,6 +24,10 @@ import {
 import { ThreePaneWorkbench } from "./WorkbenchLayout.tsx";
 import "./workbench.css";
 
+const VITE_ENV: Record<string, string | undefined> =
+  (Reflect.get(import.meta, "env") as Record<string, string | undefined> | undefined) ??
+  {};
+
 const PROVIDER_PRESETS: readonly ProviderModelConfigSpec[] = [
   {
     providerId: "veles-demo",
@@ -32,13 +36,20 @@ const PROVIDER_PRESETS: readonly ProviderModelConfigSpec[] = [
   },
   {
     providerId: "openai",
-    baseUrl: "https://api.openai.com/v1",
-    model: "gpt-4o",
+    baseUrl: VITE_ENV.VITE_OPENAI_BASE_URL ?? "https://api.openai.com/v1",
+    model: VITE_ENV.VITE_OPENAI_MODEL ?? "gpt-4o",
+    apiKey: VITE_ENV.VITE_OPENAI_API_KEY,
   },
   {
     providerId: "openrouter",
     baseUrl: "https://openrouter.ai/api/v1",
     model: "anthropic/claude-3.7-sonnet",
+    apiKey: VITE_ENV.VITE_OPENROUTER_API_KEY,
+  },
+  {
+    providerId: "ollama",
+    baseUrl: "http://localhost:11434/v1",
+    model: "qwen2.5-coder:7b",
   },
 ];
 
@@ -134,7 +145,12 @@ function TopAuthorityBar({
             const found = PROVIDER_PRESETS.find(
               (p) => `${p.providerId}:${p.model}` === ev.target.value,
             );
-            if (found) onSelectPreset(found);
+            if (found) {
+              onSelectPreset({
+                ...found,
+                apiKey: found.apiKey ?? provider.apiKey,
+              });
+            }
           }}
         >
           {PROVIDER_PRESETS.map((p) => (
@@ -143,6 +159,30 @@ function TopAuthorityBar({
             </option>
           ))}
         </select>
+        {provider.providerId !== "veles-demo" && (
+          <input
+            type="password"
+            aria-label="Provider API Key"
+            placeholder={
+              provider.providerId === "ollama"
+                ? "API Key (optional)"
+                : "API Key (sk-...)"
+            }
+            value={provider.apiKey ?? ""}
+            onChange={(ev) =>
+              onSelectPreset({ ...provider, apiKey: ev.target.value })
+            }
+            style={{
+              background: "#101c25",
+              color: "#dbe5e4",
+              border: "1px solid #30434b",
+              borderRadius: "4px",
+              padding: "4px 8px",
+              fontSize: "12px",
+              width: "145px",
+            }}
+          />
+        )}
         <button type="button" onClick={onExport}>
           Export Bundle (.json)
         </button>
@@ -422,6 +462,12 @@ function CenterRunStreamPane({
             <strong>
               ⚡ Interrupted: <code>{snap?.interruptReason ?? "gateway_disconnected_safe_to_retry"}</code>
             </strong>
+            {typeof snap?.journal[snap.journal.length - 1]?.payload.error ===
+              "string" && (
+              <pre className="code-pre" style={{ marginTop: 6, marginBottom: 4 }}>
+                {String(snap.journal[snap.journal.length - 1]?.payload.error)}
+              </pre>
+            )}
             <p style={{ margin: "6px 0" }}>
               Uncommitted stream tokens were discarded cleanly. Safe to resume or start a new run.
             </p>

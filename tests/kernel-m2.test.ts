@@ -52,8 +52,8 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
   it("OpenAICompatibleAdapter normalizes split SSE chunks, tool call deltas, usage, and AbortSignal", async () => {
     const rawSseChunks = [
       'data: {"choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}\n\n',
-      'data: {"choices":[{"delta":{"content":"world!","tool_calls":[{"index":0,"id":"call_1","function":{"name":"fs_","arguments":"{\\"path\\":"}}]}}]}\n',
-      '\ndata: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write","arguments":"\\"a.txt\\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n',
+      'data: {"choices":[{"delta":{"content":"world!","tool_calls":[{"index":0,"id":"call_1","function":{"name":"workspace__","arguments":"{\\"path\\":"}}]}}]}\n',
+      '\ndata: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write_file","arguments":"\\"a.txt\\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n',
       "data: [DONE]\n\n",
     ];
 
@@ -81,13 +81,20 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
     const collected = [];
     for await (const chunk of adapter.streamChat({
       config,
+      tools: [
+        {
+          name: "workspace.write_file",
+          description: "Write a file",
+          effectClass: "idempotent_write",
+        },
+      ],
       messages: [
         { role: "user", content: "Write a.txt" },
         {
           role: "assistant",
-          content: "Calling fs_write",
+          content: "Calling workspace.write_file",
           toolCalls: [
-            { id: "call_0", name: "fs_write", argumentsJson: '{"path":"a.txt"}' },
+            { id: "call_0", name: "workspace.write_file", argumentsJson: '{"path":"a.txt"}' },
           ],
         },
         { role: "tool", content: "ok", toolCallId: "call_0" },
@@ -103,7 +110,7 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
       {
         id: "call_0",
         type: "function",
-        function: { name: "fs_write", arguments: '{"path":"a.txt"}' },
+        function: { name: "workspace__write_file", arguments: '{"path":"a.txt"}' },
       },
     ]);
     assert.equal(wireMessages[2]?.tool_call_id, "call_0");
@@ -114,7 +121,7 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
     const finalChunk = collected[2]!;
     assert.equal(finalChunk.finishReason, "tool_calls");
     assert.deepEqual(finalChunk.toolCalls, [
-      { id: "call_1", name: "fs_write", argumentsJson: '{"path":"a.txt"}' },
+      { id: "call_1", name: "workspace.write_file", argumentsJson: '{"path":"a.txt"}' },
     ]);
     assert.deepEqual(finalChunk.usage, {
       promptTokens: 10,

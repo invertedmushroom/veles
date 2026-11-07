@@ -54,8 +54,12 @@ export class GatewayToolExecutionAdapter implements ToolExecutionAdapter {
     fetchImpl?: GatewayFetchLike,
     initialGatewayInstanceId: GatewayInstanceId | null = null,
   ) {
-    const resolved =
-      fetchImpl ?? (globalThis.fetch as unknown as GatewayFetchLike | undefined);
+    const defaultFetch =
+      typeof globalThis.fetch === "function"
+        ? ((url: string, init: Parameters<GatewayFetchLike>[1]) =>
+            globalThis.fetch(url, init)) as unknown as GatewayFetchLike
+        : undefined;
+    const resolved = fetchImpl ?? defaultFetch;
     if (!resolved) {
       throw new Error("ERR_FETCH_UNAVAILABLE: globalThis.fetch is required");
     }

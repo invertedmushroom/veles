@@ -125,8 +125,12 @@ const deleteWorkspaceFileTool: RegisteredBrowserTool = {
   },
   async handler(args, store) {
     const safePath = assertSafeWorkspacePath(args.path);
-    // Verify file exists before staging deletion
-    await store.readFileText(safePath);
+    const existing = await store.listFiles();
+    if (!existing.includes(safePath)) {
+      return {
+        outputText: `File ${safePath} not found (already absent)`,
+      };
+    }
     return {
       outputText: `Deleted ${safePath}`,
       fileUpdates: { [safePath]: null },

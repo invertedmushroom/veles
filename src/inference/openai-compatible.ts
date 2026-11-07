@@ -84,6 +84,7 @@ export type FetchLike = (
   readonly ok: boolean;
   readonly status: number;
   readonly body: ReadableStream<Uint8Array> | null;
+  readonly text?: () => Promise<string>;
 }>;
 
 interface RawToolCallDelta {
@@ -127,9 +128,23 @@ function normalizeUsage(raw: unknown): TokenUsage | null {
   return { promptTokens, completionTokens, totalTokens };
 }
 
+function toWireToolName(name: string): string {
+  return name.replaceAll(".", "__");
+}
+
+function fromWireToolName(
+  wireName: string,
+  tools?: readonly ToolDefinitionSpec[],
+): string {
+  if (!tools) return wireName;
+  const match = tools.find((t) => toWireToolName(t.name) === wireName);
+  return match ? match.name : wireName;
+}
+
 function mergeToolCallDeltas(
   accumulators: Map<number, MutableToolCallAccumulator>,
   deltas: unknown,
+  tools?: readonly ToolDefinitionSpec[],
 ): ToolCallSpec[] {
   if (!Array.isArray(deltas)) return [];
   const updated: ToolCallSpec[] = [];
@@ -150,7 +165,7 @@ function mergeToolCallDeltas(
     accumulators.set(idx, acc);
     updated.push({
       id: acc.id,
-      name: acc.name,
+      name: fromWireToolName(acc.name, tools),
       argumentsJson: acc.argumentsJson,
     });
   }
@@ -161,6 +176,7 @@ function parseSseDataPayload(
   dataLine: string,
   config: ProviderModelConfig,
   toolAccumulators: Map<number, MutableToolCallAccumulator>,
+  tools?: readonly ToolDefinitionSpec[],
 ): NormalizedStreamChunk | "DONE" | null {
   const trimmed = dataLine.trim();
   if (!trimmed || trimmed === "[DONE]") {
@@ -177,7 +193,11 @@ function parseSseDataPayload(
   const firstChoice = (choices[0] ?? {}) as Record<string, unknown>;
   const delta = (firstChoice.delta ?? {}) as Record<string, unknown>;
   const deltaText = typeof delta.content === "string" ? delta.content : "";
-  const toolCalls = mergeToolCallDeltas(toolAccumulators, delta.tool_calls);
+  const toolCalls = mergeToolCallDeltas(
+    toolAccumulators,
+    delta.tool_calls,
+    tools,
+  );
   const finishReason = normalizeFinishReason(firstChoice.finish_reason);
   const usage = normalizeUsage(parsed.usage);
 
@@ -204,17 +224,21 @@ function buildChatCompletionsBody(request: InferenceStreamRequest): string {
             tool_calls: m.toolCalls.map((tc) => ({
               id: tc.id,
               type: "function",
-              function: { name: tc.name, arguments: tc.argumentsJson },
+              function: {
+                name: toWireToolName(tc.name),
+                arguments: tc.argumentsJson,
+              },
             })),
           }
         : {}),
     })),
   };
   if (request.tools && request.tools.length > 0) {
+    payload.parallel_tool_calls = false;
     payload.tools = request.tools.map((t) => ({
       type: "function",
       function: {
-        name: t.name,
+        name: toWireToolName(t.name),
         description: t.description,
         parameters: t.parametersSchema ?? { type: "object", properties: {} },
       },
@@ -238,8 +262,12 @@ export class OpenAICompatibleAdapter implements InferenceAdapter {
   private readonly fetchImpl: FetchLike;
 
   constructor(fetchImpl?: FetchLike) {
-    const resolved =
-      fetchImpl ?? (globalThis.fetch as unknown as FetchLike | undefined);
+    const defaultFetch =
+      typeof globalThis.fetch === "function"
+        ? ((url: string, init: Parameters<FetchLike>[1]) =>
+            globalThis.fetch(url, init)) as unknown as FetchLike
+        : undefined;
+    const resolved = fetchImpl ?? defaultFetch;
     if (!resolved) {
       throw new Error("ERR_FETCH_UNAVAILABLE: globalThis.fetch is required");
     }
@@ -265,7 +293,16 @@ export class OpenAICompatibleAdapter implements InferenceAdapter {
     });
 
     if (!response.ok || !response.body) {
-      throw new Error(`ERR_INFERENCE_HTTP_${response.status}: Stream failed`);
+      let detail = "Stream failed";
+      if (typeof response.text === "function") {
+        try {
+          const errText = (await response.text()).trim();
+          if (errText) detail = errText.slice(0, 240);
+        } catch {
+          // ignore body read error
+        }
+      }
+      throw new Error(`ERR_INFERENCE_HTTP_${response.status}: ${detail}`);
     }
 
     const reader = response.body.getReader();
@@ -290,6 +327,7 @@ export class OpenAICompatibleAdapter implements InferenceAdapter {
             line.slice(5),
             frozenConfig,
             toolAccumulators,
+            request.tools,
           );
           if (item === "DONE") return;
           if (item !== null) yield item;
