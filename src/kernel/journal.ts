@@ -48,7 +48,7 @@ export interface AppendJournalInput<TPayload = Record<string, unknown>> {
   readonly nextState: RunState;
   readonly relatedOperationId?: OperationId | null;
   readonly payload: TPayload;
-  readonly fileUpdates?: Readonly<Record<string, Uint8Array | string>>;
+  readonly fileUpdates?: Readonly<Record<string, Uint8Array | string | null>>;
 }
 
 export interface JournalStorageBackend {
@@ -202,19 +202,7 @@ export class WorkspaceKernelStore {
     }
 
     // Step 1: Write content-addressed blobs BEFORE committing the journal transaction
-    const tree = await this.journalBackend.getFileTree(wsId);
-    if (input.fileUpdates) {
-      for (const [relPath, content] of Object.entries(input.fileUpdates)) {
-        if (relPath.startsWith("/") || relPath.includes("..") || relPath.includes("\\")) {
-          throw new Error(`ERR_UNSAFE_FILE_PATH: ${relPath}`);
-        }
-        const sha256 =
-          typeof content === "string"
-            ? await this.blobStore.putText(content)
-            : await this.blobStore.putBytes(content);
-        tree[relPath] = sha256;
-      }
-    }
+    const tree = await this.stageFileUpdates(wsId, input.fileUpdates);
 
     const nextSeq = meta.headSeq + 1;
     const now = Date.now();
@@ -244,6 +232,29 @@ export class WorkspaceKernelStore {
     return record;
   }
 
+  private async stageFileUpdates(
+    wsId: WorkspaceId,
+    fileUpdates?: Readonly<Record<string, Uint8Array | string | null>>,
+  ): Promise<Record<string, Sha256Hex>> {
+    const tree = await this.journalBackend.getFileTree(wsId);
+    if (!fileUpdates) return tree;
+    for (const [relPath, content] of Object.entries(fileUpdates)) {
+      if (relPath.startsWith("/") || relPath.includes("..") || relPath.includes("\\")) {
+        throw new Error(`ERR_UNSAFE_FILE_PATH: ${relPath}`);
+      }
+      if (content === null) {
+        delete tree[relPath];
+        continue;
+      }
+      const sha256 =
+        typeof content === "string"
+          ? await this.blobStore.putText(content)
+          : await this.blobStore.putBytes(content);
+      tree[relPath] = sha256;
+    }
+    return tree;
+  }
+
   public async readFileText(relPath: string): Promise<string> {
     const tree = await this.journalBackend.getFileTree(this.lease.workspaceId);
     const hash = tree[relPath];
@@ -251,6 +262,11 @@ export class WorkspaceKernelStore {
       throw new Error(`ERR_FILE_NOT_FOUND: ${relPath}`);
     }
     return this.blobStore.getTextVerified(hash);
+  }
+
+  public async listFiles(): Promise<string[]> {
+    const tree = await this.journalBackend.getFileTree(this.lease.workspaceId);
+    return Object.keys(tree).sort();
   }
 
   public async getMetadata(): Promise<WorkspaceMetadata | null> {

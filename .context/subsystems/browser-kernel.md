@@ -1,48 +1,54 @@
 # Browser kernel
-@META subsystem=SYS-KERNEL | globs=["src/kernel/**","src/inference/**","src/ui/**"] | specialist=".harness/specialists/typescript-browser-apps.md" | status=M1_M2_Adapter_Tested
+@META subsystem=SYS-KERNEL | globs=["src/kernel/**","src/inference/**","src/ui/**"] | specialist=".harness/specialists/typescript-browser-apps.md" | status=M1_M2_M3_Verified
 
 ## Present source
 
 | Source | Responsibility |
 | :--- | :--- |
-| `src/kernel/journal.ts` | `WorkspaceKernelStore`, journal/metadata/tree transactions, archives |
+| `src/kernel/journal.ts` | `WorkspaceKernelStore`, journal/metadata/tree transactions, `listFiles`, tombstone (`null`) deletions, archives |
 | `src/kernel/blobs.ts` | Content-addressed storage, SHA-256 verification, quota simulation |
 | `src/kernel/lock.ts` | Memory leases and `BrowserNavigatorLockProvider` |
 | `src/kernel/idb-storage.ts` | `IndexedDbJournalBackend` (`workspaces`, `journal`, `tree_manifests` stores, `tx.oncomplete` durability, version guard) |
 | `src/kernel/opfs-blobs.ts` | `OpfsBlobBackend` (`opfs://blobs/<sha256>`, `.tmp` staging and quota cleanup) |
-| `src/kernel/runtime.ts` | `AgentKernelRuntime` (COMET run loop, boot recovery, Worker command validation) and `ContextBuilder` |
-| `src/inference/openai-compatible.ts` | `OpenAICompatibleAdapter` (SSE chunk parser, tool call delta accumulation, `AbortSignal`, provider/model snapshot isolation) |
+| `src/kernel/runtime.ts` | `AgentKernelRuntime` (COMET run loop, `resolveApproval`, boot recovery, Worker command validation) and `ContextBuilder` |
+| `src/kernel/tools.ts` | `BrowserToolRegistry` (`workspace.read_file`, `workspace.list_files`, `workspace.write_file`, `workspace.delete_file`, path confinement) |
+| `src/inference/openai-compatible.ts` | `OpenAICompatibleAdapter` (SSE chunk parser, `tool_calls` wire serialization, tool call delta accumulation, `AbortSignal`, provider/model snapshot isolation) |
+| `src/ui/preview-sandbox.ts` | `PreviewSandboxHost` (`<iframe sandbox="allow-scripts">` without `allow-same-origin`, generation-fenced `postMessage` diagnostics, `dispose()` teardown) |
 | `tests/kernel-m1.test.ts` | Simulated reload, observer writes, quota rollback, corrupt archives, IndexedDB `tx.oncomplete` & OPFS staging rollback |
 | `tests/kernel-m2.test.ts` | SSE streaming, COMET tool loop (`KERN-INV-01`), Scenarios 1–4 crash recovery (`KERN-INV-02`), Scenario 9 provider isolation |
+| `tests/kernel-m3.test.ts` | Browser workspace tools, path confinement, interactive approval/denial resumption (`RESOLVE_APPROVAL`), `PreviewSandboxHost` isolation (`SEC-INV-01`) |
 
-All nine kernel and inference tests across `tests/kernel-m1.test.ts` (5/5) and
-`tests/kernel-m2.test.ts` (4/4) pass.
+All twelve kernel, inference, tool, and preview tests across `tests/kernel-m1.test.ts` (5/5),
+`tests/kernel-m2.test.ts` (4/4), and `tests/kernel-m3.test.ts` (3/3) pass.
 
 ## Public seams
 
 - `WorkspaceKernelStore` receives `JournalStorageBackend` (`InMemoryJournalBackend` or `IndexedDbJournalBackend`), `ContentAddressedBlobStore` (`InMemoryBlobBackend` or `OpfsBlobBackend`), and `WorkspaceLease`.
-- Store methods: `initWorkspace`, `appendEvent`, `readFileText`, `getMetadata`, `getJournal`, `exportWorkspaceBundle`, `importWorkspaceBundle`.
+- Store methods: `initWorkspace`, `appendEvent` (supporting `Uint8Array | string | null` tombstone file updates), `readFileText`, `listFiles`, `getMetadata`, `getJournal`, `exportWorkspaceBundle`, `importWorkspaceBundle`.
 - `IndexedDbJournalBackend`: opens `veles_kernel_v1` (schema version 1), rejects unknown newer database versions (`ERR_IDB_NEWER_VERSION`), and commits metadata, journal record, and tree manifest in a single `readwrite` transaction that resolves only on `tx.oncomplete`.
 - `OpfsBlobBackend`: writes content-addressed blobs under `blobs/<sha256>` via `.tmp` staging so failed or quota-exceeded writes leave no partial files.
-- `AgentKernelRuntime`: coordinates the COMET state machine (`created -> preparing -> inferring -> awaiting_tool/approval -> executing_tool -> completed/cancelled/interrupted`), reconstructs LLM prompt context strictly from committed `RunJournalRecord[]` via `ContextBuilder`, and resolves unfinished runs on boot via `recoverUnfinishedRun`.
-- `OpenAICompatibleAdapter`: streams `/chat/completions` SSE responses with `AbortSignal` and freezes per-run `ProviderModelConfig`.
+- `AgentKernelRuntime`: coordinates the COMET state machine (`created -> preparing -> inferring -> awaiting_tool/approval -> executing_tool -> completed/cancelled/interrupted`), resolves interactive approvals via `resolveApproval`, reconstructs LLM prompt context strictly from committed `RunJournalRecord[]` via `ContextBuilder`, and resolves unfinished runs on boot via `recoverUnfinishedRun`.
+- `BrowserToolRegistry`: dispatches local workspace tools (`pure_read`, `idempotent_write`, `non_idempotent` with `requiresApproval`) or delegates to an optional fallback gateway adapter.
+- `OpenAICompatibleAdapter`: streams `/chat/completions` SSE responses with `AbortSignal`, serializes assistant `tool_calls`, and freezes per-run `ProviderModelConfig`.
+- `PreviewSandboxHost`: mounts generated HTML/JS inside an opaque-origin `<iframe sandbox="allow-scripts">`, validates `veles:preview` diagnostics from `origin === "null"` for the active generation, and detaches listeners/DOM on `dispose()`.
 
 ## Persistence and authority invariants
 
 - Metadata tracks workspace identity, `headSeq`, active run/state, and update time.
 - Protocol journal records use monotonic per-workspace `seq`.
-- File trees map relative paths to immutable lowercase SHA-256 blobs.
+- File trees map relative paths to immutable lowercase SHA-256 blobs; `null` updates delete the path entry atomically in the journal commit.
 - Archive version 1 carries metadata, journal, tree, and base64 blob data.
 - Stage/verify blobs before atomically publishing metadata, journal, and file mappings; failed publication preserves the previous workspace.
 - IndexedDB owns metadata/journal/manifests; OPFS owns blob bytes.
 - Commit `ToolIntentLogged` (`awaiting_tool`) and `ToolDispatched` (`executing_tool`) before invoking `ToolExecutionAdapter.executeTool` (`KERN-INV-01`).
+- Preview frames must include `allow-scripts` and strictly exclude `allow-same-origin`, `allow-top-navigation`, and `allow-popups-to-escape-sandbox` (`SEC-INV-01`).
 - Quota/denial cannot advance the committed head or report a successful save (`ERR_STORAGE_QUOTA_EXCEEDED`).
 
 ## Verification
 
 ```sh
-rtk proxy node --experimental-strip-types --test tests/kernel-m1.test.ts tests/kernel-m2.test.ts
+rtk proxy node --experimental-strip-types --test tests/kernel-m1.test.ts tests/kernel-m2.test.ts tests/kernel-m3.test.ts
 ```
 
-This passes all nine assertions across M1 and M2. Real multi-tab Chromium
-execution and UI preview sandbox checks remain planned for M3 and M5.
+This passes all twelve assertions across M1, M2, and M3. Ephemeral gateway HTTP
+streaming (M4) and live multi-tab Chromium UI integration (M5) remain planned.

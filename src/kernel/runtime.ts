@@ -1,8 +1,8 @@
 /**
  * @module SYS-KERNEL/runtime
  * Web Worker Agent Runtime owning the COMET state loop, deterministic crash recovery
- * (`resolveUnfinishedRunTail`), and `ContextBuilder` (reconstructing LLM context
- * strictly from committed `RunJournalRecord[]`).
+ * (`resolveUnfinishedRunTail`), interactive tool approval resolution (`resolveApproval`),
+ * and `ContextBuilder` (reconstructing LLM context strictly from committed `RunJournalRecord[]`).
  * Enforces !INVARIANT [KERN-INV-01], [KERN-INV-02], and Scenarios 1, 2, 3, 4, 9.
  * Cyclomatic complexity V(G) <= 10 per function.
  */
@@ -39,7 +39,7 @@ export interface ToolExecutionRequest {
 export interface ToolExecutionOutcome {
   readonly gatewayInstanceId: GatewayInstanceId;
   readonly outputText: string;
-  readonly fileUpdates?: Readonly<Record<string, Uint8Array | string>>;
+  readonly fileUpdates?: Readonly<Record<string, Uint8Array | string | null>>;
 }
 
 export interface ToolExecutionAdapter {
@@ -113,8 +113,11 @@ export class ContextBuilder {
       messages.push({ role: "assistant", content: p.assistantText });
       return;
     }
-    if (rec.type === "ToolIntentLogged" && typeof p.toolName === "string") {
-      messages.push(ContextBuilder.buildToolIntentMessage(p, p.toolName));
+    if (
+      (rec.type === "ToolIntentLogged" || rec.type === "ToolDenied") &&
+      typeof p.toolName === "string"
+    ) {
+      ContextBuilder.appendToolIntentOrDenied(messages, rec.type, p, p.toolName);
       return;
     }
     if (rec.type === "ToolResultCommitted" && typeof p.outputText === "string") {
@@ -130,12 +133,14 @@ export class ContextBuilder {
     }
   }
 
-  private static buildToolIntentMessage(
+  private static appendToolIntentOrDenied(
+    messages: ChatMessage[],
+    recordType: "ToolIntentLogged" | "ToolDenied",
     p: Record<string, unknown>,
     toolName: string,
-  ): ChatMessage {
+  ): void {
     const callId = typeof p.toolCallId === "string" ? p.toolCallId : "call_0";
-    return {
+    messages.push({
       role: "assistant",
       content: typeof p.assistantText === "string" ? p.assistantText : "",
       toolCalls: [
@@ -145,7 +150,14 @@ export class ContextBuilder {
           argumentsJson: JSON.stringify(p.args ?? {}),
         },
       ],
-    };
+    });
+    if (recordType === "ToolDenied") {
+      messages.push({
+        role: "tool",
+        toolCallId: callId,
+        content: "USER_APPROVAL_DENIED: Action was rejected by the user.",
+      });
+    }
   }
 }
 
@@ -194,6 +206,8 @@ export function validateWorkerCommand(input: unknown): WorkerCommand {
   if (
     cmd.type === "RESOLVE_APPROVAL" &&
     typeof cmd.runId === "string" &&
+    !cmd.runId.startsWith(" ") &&
+    cmd.runId.length > 0 &&
     typeof cmd.approved === "boolean"
   ) {
     return cmd as unknown as WorkerCommand;
@@ -209,6 +223,7 @@ export class AgentKernelRuntime {
   private readonly inference: InferenceAdapter;
   private readonly toolAdapter: ToolExecutionAdapter;
   private readonly tools = new Map<string, ToolDefinitionSpec>();
+  private readonly runConfigs = new Map<RunId, ProviderModelConfig>();
   private readonly listeners = new Set<(ev: WorkerRuntimeEvent) => void>();
   private activeAbort: AbortController | null = null;
   private activeRunId: RunId | null = null;
@@ -326,6 +341,7 @@ export class AgentKernelRuntime {
     providerConfig: ProviderModelConfig,
   ): Promise<RunState> {
     const isolatedConfig: ProviderModelConfig = { ...providerConfig };
+    this.runConfigs.set(runId, isolatedConfig);
     const abortController = new AbortController();
     this.activeRunId = runId;
     this.activeAbort = abortController;
@@ -347,6 +363,118 @@ export class AgentKernelRuntime {
     }
   }
 
+  /**
+   * Resolves a pending `awaiting_approval` state (`RESOLVE_APPROVAL` command, M3.2).
+   * If approved: logs `ToolIntentLogged` -> `ToolDispatched` -> executes tool -> resumes inference.
+   * If denied: logs `ToolDenied` -> resumes inference so the model sees the rejection.
+   */
+  public async resolveApproval(
+    runId: RunId,
+    approved: boolean,
+  ): Promise<RunState> {
+    const meta = await this.store.getMetadata();
+    if (!meta || meta.activeRunId !== runId || meta.runState !== "awaiting_approval") {
+      throw new Error(
+        `ERR_NO_PENDING_APPROVAL: Run ${runId} is not in awaiting_approval state`,
+      );
+    }
+
+    const journal = await this.store.getJournal();
+    const runRecords = journal.filter((r) => r.runId === runId);
+    const approvalRec = runRecords[runRecords.length - 1];
+    if (!approvalRec || approvalRec.type !== "ApprovalRequested") {
+      throw new Error("ERR_MISSING_APPROVAL_RECORD");
+    }
+
+    const config = this.reconstructProviderConfig(runId, runRecords);
+    const abortController = new AbortController();
+    this.activeRunId = runId;
+    this.activeAbort = abortController;
+
+    try {
+      const { operationId, callId, toolName, effectClass, args, assistantText } =
+        this.extractApprovalPayload(runId, approvalRec);
+
+      if (!approved) {
+        await this.store.appendEvent({
+          eventId: this.nextEventId(runId, "denied"),
+          runId,
+          type: "ToolDenied",
+          nextState: "inferring",
+          relatedOperationId: operationId,
+          payload: { toolCallId: callId, toolName, effectClass, args, assistantText },
+        });
+        this.emit({ type: "STATE_CHANGED", runId, state: "inferring" });
+      } else {
+        await this.commitAndExecuteTool(
+          runId,
+          operationId,
+          callId,
+          toolName,
+          effectClass,
+          args,
+          assistantText,
+          abortController.signal,
+        );
+      }
+
+      return await this.executeInferenceCycle(
+        runId,
+        config,
+        abortController.signal,
+      );
+    } catch (err) {
+      return await this.handleRunCycleFailure(runId, abortController.signal, err);
+    } finally {
+      if (this.activeRunId === runId) {
+        this.activeRunId = null;
+        this.activeAbort = null;
+      }
+    }
+  }
+
+  private extractApprovalPayload(
+    runId: RunId,
+    approvalRec: RunJournalRecord,
+  ): {
+    operationId: OperationId;
+    callId: string;
+    toolName: string;
+    effectClass: ToolEffectClass;
+    args: Record<string, unknown>;
+    assistantText: string;
+  } {
+    const p = approvalRec.payload;
+    return {
+      operationId:
+        approvalRec.relatedOperationId ?? `${runId}-op-${this.eventCounter + 1}`,
+      callId: typeof p.toolCallId === "string" ? p.toolCallId : "call_0",
+      toolName: String(p.toolName ?? ""),
+      effectClass:
+        (p.effectClass as ToolEffectClass | undefined) ?? "non_idempotent",
+      args:
+        typeof p.args === "object" && p.args !== null
+          ? (p.args as Record<string, unknown>)
+          : {},
+      assistantText:
+        typeof p.assistantText === "string" ? p.assistantText : "",
+    };
+  }
+
+  private reconstructProviderConfig(
+    runId: RunId,
+    runRecords: readonly RunJournalRecord[],
+  ): ProviderModelConfig {
+    const cached = this.runConfigs.get(runId);
+    if (cached) return cached;
+    const created = runRecords.find((r) => r.type === "RunCreated");
+    return {
+      providerId: String(created?.payload.providerId ?? "openai"),
+      baseUrl: String(created?.payload.baseUrl ?? "https://api.openai.com/v1"),
+      model: String(created?.payload.model ?? "gpt-4o-mini"),
+    };
+  }
+
   private async transitionToInferring(
     runId: RunId,
     prompt: string,
@@ -360,6 +488,7 @@ export class AgentKernelRuntime {
       payload: {
         prompt,
         providerId: config.providerId,
+        baseUrl: config.baseUrl,
         model: config.model,
       },
     });
@@ -487,6 +616,28 @@ export class AgentKernelRuntime {
       return "awaiting_approval";
     }
 
+    return this.commitAndExecuteTool(
+      runId,
+      operationId,
+      call.id,
+      call.name,
+      effectClass,
+      args,
+      assistantText,
+      signal,
+    );
+  }
+
+  private async commitAndExecuteTool(
+    runId: RunId,
+    operationId: OperationId,
+    toolCallId: string,
+    toolName: string,
+    effectClass: ToolEffectClass,
+    args: Record<string, unknown>,
+    assistantText: string,
+    signal: AbortSignal,
+  ): Promise<RunState> {
     // KERN-INV-01: Commit ToolIntentLogged BEFORE dispatching effect
     await this.store.appendEvent({
       eventId: this.nextEventId(runId, "intent"),
@@ -495,8 +646,8 @@ export class AgentKernelRuntime {
       nextState: "awaiting_tool",
       relatedOperationId: operationId,
       payload: {
-        toolCallId: call.id,
-        toolName: call.name,
+        toolCallId,
+        toolName,
         effectClass,
         args,
         assistantText,
@@ -511,8 +662,8 @@ export class AgentKernelRuntime {
       nextState: "executing_tool",
       relatedOperationId: operationId,
       payload: {
-        toolCallId: call.id,
-        toolName: call.name,
+        toolCallId,
+        toolName,
         effectClass,
         gatewayInstanceId: this.toolAdapter.currentGatewayInstanceId,
       },
@@ -521,7 +672,7 @@ export class AgentKernelRuntime {
     const outcome = await this.toolAdapter.executeTool({
       runId,
       operationId,
-      toolName: call.name,
+      toolName,
       effectClass,
       args,
       signal,
@@ -534,8 +685,8 @@ export class AgentKernelRuntime {
       nextState: "inferring",
       relatedOperationId: operationId,
       payload: {
-        toolCallId: call.id,
-        toolName: call.name,
+        toolCallId,
+        toolName,
         outputText: outcome.outputText,
         gatewayInstanceId: outcome.gatewayInstanceId,
       },
@@ -589,6 +740,9 @@ export class AgentKernelRuntime {
     if (cmd.type === "CANCEL_RUN") {
       await this.cancelActiveRun(cmd.runId);
       return "cancelled";
+    }
+    if (cmd.type === "RESOLVE_APPROVAL") {
+      return this.resolveApproval(cmd.runId, cmd.approved);
     }
     if (cmd.type === "RECOVER_BOOT") {
       const decision = await this.recoverUnfinishedRun(

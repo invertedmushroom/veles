@@ -1,0 +1,201 @@
+/**
+ * @module SYS-KERNEL/tools
+ * Effect-classified browser tool registry and local workspace tools.
+ * Enforces runtime input validation, relative path confinement (Scenario 8),
+ * and atomic staging so failed tools never corrupt committed workspace state.
+ * Cyclomatic complexity V(G) <= 10 per function.
+ */
+import type { ToolDefinitionSpec } from "../inference/openai-compatible.ts";
+import type { GatewayInstanceId, ToolEffectClass } from "../protocol/types.ts";
+import type { WorkspaceKernelStore } from "./journal.ts";
+import type {
+  ToolExecutionAdapter,
+  ToolExecutionOutcome,
+  ToolExecutionRequest,
+} from "./runtime.ts";
+
+export const LOCAL_BROWSER_INSTANCE_ID: GatewayInstanceId = "browser-local-v1";
+
+export type LocalToolHandler = (
+  args: Record<string, unknown>,
+  store: WorkspaceKernelStore,
+  signal?: AbortSignal,
+) => Promise<{
+  readonly outputText: string;
+  readonly fileUpdates?: Readonly<Record<string, Uint8Array | string | null>>;
+}>;
+
+export interface RegisteredBrowserTool {
+  readonly spec: ToolDefinitionSpec;
+  readonly handler: LocalToolHandler;
+}
+
+export function assertSafeWorkspacePath(rawPath: unknown): string {
+  if (typeof rawPath !== "string" || !rawPath.trim()) {
+    throw new Error("ERR_TOOL_INVALID_PATH: Path must be a non-empty string");
+  }
+  const normalized = rawPath.trim();
+  if (
+    normalized.startsWith("/") ||
+    normalized.includes("\\") ||
+    normalized.split("/").some((part) => part === ".." || part === "." || part.length === 0)
+  ) {
+    throw new Error(
+      `ERR_TOOL_UNSAFE_PATH: Path '${rawPath}' must be a clean relative workspace path`,
+    );
+  }
+  return normalized;
+}
+
+const readWorkspaceFileTool: RegisteredBrowserTool = {
+  spec: {
+    name: "workspace.read_file",
+    description: "Read a UTF-8 text file from the committed browser workspace.",
+    effectClass: "pure_read",
+    requiresApproval: false,
+    parametersSchema: {
+      type: "object",
+      properties: { path: { type: "string" } },
+      required: ["path"],
+    },
+  },
+  async handler(args, store) {
+    const safePath = assertSafeWorkspacePath(args.path);
+    const content = await store.readFileText(safePath);
+    return { outputText: content };
+  },
+};
+
+const listWorkspaceFilesTool: RegisteredBrowserTool = {
+  spec: {
+    name: "workspace.list_files",
+    description: "List all file paths in the committed browser workspace.",
+    effectClass: "pure_read",
+    requiresApproval: false,
+    parametersSchema: { type: "object", properties: {} },
+  },
+  async handler(_args, store) {
+    const paths = await store.listFiles();
+    return { outputText: JSON.stringify(paths) };
+  },
+};
+
+const writeWorkspaceFileTool: RegisteredBrowserTool = {
+  spec: {
+    name: "workspace.write_file",
+    description: "Create or overwrite a UTF-8 file in the browser workspace.",
+    effectClass: "idempotent_write",
+    requiresApproval: false,
+    parametersSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        content: { type: "string" },
+      },
+      required: ["path", "content"],
+    },
+  },
+  async handler(args) {
+    const safePath = assertSafeWorkspacePath(args.path);
+    if (typeof args.content !== "string") {
+      throw new Error("ERR_TOOL_INVALID_ARGS: 'content' must be a string");
+    }
+    return {
+      outputText: `Updated ${safePath} (${args.content.length} chars)`,
+      fileUpdates: { [safePath]: args.content },
+    };
+  },
+};
+
+const deleteWorkspaceFileTool: RegisteredBrowserTool = {
+  spec: {
+    name: "workspace.delete_file",
+    description: "Delete a file from the browser workspace (requires user approval).",
+    effectClass: "non_idempotent",
+    requiresApproval: true,
+    parametersSchema: {
+      type: "object",
+      properties: { path: { type: "string" } },
+      required: ["path"],
+    },
+  },
+  async handler(args, store) {
+    const safePath = assertSafeWorkspacePath(args.path);
+    // Verify file exists before staging deletion
+    await store.readFileText(safePath);
+    return {
+      outputText: `Deleted ${safePath}`,
+      fileUpdates: { [safePath]: null },
+    };
+  },
+};
+
+export function createDefaultWorkspaceTools(): RegisteredBrowserTool[] {
+  return [
+    readWorkspaceFileTool,
+    listWorkspaceFilesTool,
+    writeWorkspaceFileTool,
+    deleteWorkspaceFileTool,
+  ];
+}
+
+export class BrowserToolRegistry implements ToolExecutionAdapter {
+  public readonly currentGatewayInstanceId: GatewayInstanceId =
+    LOCAL_BROWSER_INSTANCE_ID;
+  private readonly store: WorkspaceKernelStore;
+  private readonly tools = new Map<string, RegisteredBrowserTool>();
+  private readonly fallbackGateway: ToolExecutionAdapter | null;
+
+  constructor(
+    store: WorkspaceKernelStore,
+    customTools: readonly RegisteredBrowserTool[] = createDefaultWorkspaceTools(),
+    fallbackGateway: ToolExecutionAdapter | null = null,
+  ) {
+    this.store = store;
+    this.fallbackGateway = fallbackGateway;
+    for (const tool of customTools) {
+      this.registerTool(tool);
+    }
+  }
+
+  public registerTool(tool: RegisteredBrowserTool): void {
+    if (!tool.spec.name.trim()) {
+      throw new Error("ERR_TOOL_INVALID_NAME: Tool name cannot be empty");
+    }
+    this.tools.set(tool.spec.name, tool);
+  }
+
+  public getToolDefinitions(): ToolDefinitionSpec[] {
+    return Array.from(this.tools.values()).map((t) => t.spec);
+  }
+
+  public getEffectClass(toolName: string): ToolEffectClass {
+    return this.tools.get(toolName)?.spec.effectClass ?? "non_idempotent";
+  }
+
+  public async executeTool(
+    request: ToolExecutionRequest,
+  ): Promise<ToolExecutionOutcome> {
+    if (request.signal?.aborted) {
+      throw new Error("ERR_TOOL_ABORTED: Tool execution cancelled before start");
+    }
+    const localTool = this.tools.get(request.toolName);
+    if (!localTool) {
+      if (this.fallbackGateway) {
+        return this.fallbackGateway.executeTool(request);
+      }
+      throw new Error(`ERR_TOOL_NOT_REGISTERED: ${request.toolName}`);
+    }
+
+    const result = await localTool.handler(
+      request.args,
+      this.store,
+      request.signal,
+    );
+    return {
+      gatewayInstanceId: this.currentGatewayInstanceId,
+      outputText: result.outputText,
+      fileUpdates: result.fileUpdates,
+    };
+  }
+}
