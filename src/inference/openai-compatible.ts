@@ -199,6 +199,15 @@ function buildChatCompletionsBody(request: InferenceStreamRequest): string {
       role: m.role,
       content: m.content,
       ...(m.toolCallId ? { tool_call_id: m.toolCallId } : {}),
+      ...(m.toolCalls && m.toolCalls.length > 0
+        ? {
+            tool_calls: m.toolCalls.map((tc) => ({
+              id: tc.id,
+              type: "function",
+              function: { name: tc.name, arguments: tc.argumentsJson },
+            })),
+          }
+        : {}),
     })),
   };
   if (request.tools && request.tools.length > 0) {

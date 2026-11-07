@@ -113,6 +113,10 @@ export class ContextBuilder {
       messages.push({ role: "assistant", content: p.assistantText });
       return;
     }
+    if (rec.type === "ToolIntentLogged" && typeof p.toolName === "string") {
+      messages.push(ContextBuilder.buildToolIntentMessage(p, p.toolName));
+      return;
+    }
     if (rec.type === "ToolResultCommitted" && typeof p.outputText === "string") {
       messages.push({
         role: "tool",
@@ -124,6 +128,24 @@ export class ContextBuilder {
     if (rec.type === "RunCompleted" && typeof p.assistantText === "string") {
       messages.push({ role: "assistant", content: p.assistantText });
     }
+  }
+
+  private static buildToolIntentMessage(
+    p: Record<string, unknown>,
+    toolName: string,
+  ): ChatMessage {
+    const callId = typeof p.toolCallId === "string" ? p.toolCallId : "call_0";
+    return {
+      role: "assistant",
+      content: typeof p.assistantText === "string" ? p.assistantText : "",
+      toolCalls: [
+        {
+          id: callId,
+          name: toolName,
+          argumentsJson: JSON.stringify(p.args ?? {}),
+        },
+      ],
+    };
   }
 }
 
@@ -453,7 +475,13 @@ export class AgentKernelRuntime {
         type: "ApprovalRequested",
         nextState: "awaiting_approval",
         relatedOperationId: operationId,
-        payload: { toolName: call.name, effectClass, args, assistantText },
+        payload: {
+          toolCallId: call.id,
+          toolName: call.name,
+          effectClass,
+          args,
+          assistantText,
+        },
       });
       this.emit({ type: "STATE_CHANGED", runId, state: "awaiting_approval" });
       return "awaiting_approval";

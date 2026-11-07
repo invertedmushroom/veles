@@ -57,10 +57,12 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
       "data: [DONE]\n\n",
     ];
 
+    let capturedBody: Record<string, unknown> | null = null;
     const fakeFetch: FetchLike = async (_url, init) => {
       if (init.signal?.aborted) {
         throw new Error("Aborted");
       }
+      capturedBody = JSON.parse(init.body) as Record<string, unknown>;
       return {
         ok: true,
         status: 200,
@@ -79,10 +81,32 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
     const collected = [];
     for await (const chunk of adapter.streamChat({
       config,
-      messages: [{ role: "user", content: "Write a.txt" }],
+      messages: [
+        { role: "user", content: "Write a.txt" },
+        {
+          role: "assistant",
+          content: "Calling fs_write",
+          toolCalls: [
+            { id: "call_0", name: "fs_write", argumentsJson: '{"path":"a.txt"}' },
+          ],
+        },
+        { role: "tool", content: "ok", toolCallId: "call_0" },
+      ],
     })) {
       collected.push(chunk);
     }
+
+    const wireMessages = (capturedBody as { messages?: Array<Record<string, unknown>> } | null)
+      ?.messages;
+    assert.ok(wireMessages);
+    assert.deepEqual(wireMessages[1]?.tool_calls, [
+      {
+        id: "call_0",
+        type: "function",
+        function: { name: "fs_write", arguments: '{"path":"a.txt"}' },
+      },
+    ]);
+    assert.equal(wireMessages[2]?.tool_call_id, "call_0");
 
     assert.equal(collected.length, 3);
     assert.equal(collected[0]!.deltaText, "Hello ");
@@ -141,8 +165,24 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
           };
           return;
         }
-        // Round 2: ContextBuilder must include committed ToolResultCommitted
-        assert.equal(req.messages.some((m) => m.role === "tool" && m.content === "Wrote greeting.txt"), true);
+        // Round 2: ContextBuilder must include assistant toolCalls followed by committed ToolResultCommitted
+        assert.equal(req.messages.length, 3);
+        assert.deepEqual(req.messages[1], {
+          role: "assistant",
+          content: "Writing file...",
+          toolCalls: [
+            {
+              id: "tc-1",
+              name: "fs.write",
+              argumentsJson: JSON.stringify({ path: "greeting.txt" }),
+            },
+          ],
+        });
+        assert.deepEqual(req.messages[2], {
+          role: "tool",
+          content: "Wrote greeting.txt",
+          toolCallId: "tc-1",
+        });
         yield {
           providerId: req.config.providerId,
           model: req.config.model,
@@ -199,6 +239,53 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
         "RunCompleted",
       ],
     );
+
+    // Verify ApprovalRequested records toolCallId in payload for M3.1 resume readiness
+    const approvalInference: InferenceAdapter = {
+      async *streamChat(req) {
+        yield {
+          providerId: req.config.providerId,
+          model: req.config.model,
+          deltaText: "Requesting delete...",
+          toolCalls: [
+            {
+              id: "tc-del-99",
+              name: "fs.delete",
+              argumentsJson: JSON.stringify({ path: "greeting.txt" }),
+            },
+          ],
+          usage: null,
+          finishReason: "tool_calls",
+        };
+      },
+    };
+    const approvalRuntime = new AgentKernelRuntime(
+      store,
+      approvalInference,
+      toolAdapter,
+      [
+        {
+          name: "fs.delete",
+          description: "Delete file",
+          effectClass: "non_idempotent",
+          requiresApproval: true,
+        },
+      ],
+    );
+    const approvalState = await approvalRuntime.startRun(
+      "run-approval-1",
+      "Delete greeting.txt",
+      {
+        providerId: "openai",
+        baseUrl: "https://api.example.test/v1",
+        model: "gpt-4o",
+      },
+    );
+    assert.equal(approvalState, "awaiting_approval");
+    const afterApprovalJournal = await store.getJournal();
+    const approvalRec = afterApprovalJournal[afterApprovalJournal.length - 1]!;
+    assert.equal(approvalRec.type, "ApprovalRequested");
+    assert.equal(approvalRec.payload.toolCallId, "tc-del-99");
   });
 
   it("Scenarios 1, 2, 3, 4: recovers deterministically from inference loss, uncertain tool outcomes, and reload", async () => {
