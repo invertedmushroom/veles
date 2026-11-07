@@ -1,5 +1,5 @@
 # Veles architecture
-@META tier=3 | primary_lang=TypeScript | status=M1_M2_M3_Implemented
+@META tier=3 | primary_lang=TypeScript | status=M1_M2_M3_M4_Implemented
 
 ## L1: Purpose and observed status
 
@@ -10,19 +10,20 @@ ephemeral and cannot become the authority for committed state.
 **Priorities:** Crash/recovery integrity, origin/capability isolation, provider
 independence, then latency.
 
-Nine TypeScript source modules implement protocol validation, workspace journal
+Eleven TypeScript source modules implement protocol validation, workspace journal
 and content-addressed blob stores, concrete IndexedDB and OPFS storage adapters,
 the Web Worker COMET runtime (`AgentKernelRuntime` + `ContextBuilder`), the
 OpenAI-compatible SSE streaming adapter, the effect-classified browser tool
-registry (`BrowserToolRegistry`), and the origin-isolated preview sandbox host
-(`PreviewSandboxHost`). All four application test suites execute and pass (17
-tests). Gateway server (`services/gateway/`) and the full UI shell remain
-planned for M4–M5.
+registry (`BrowserToolRegistry`), the origin-isolated preview sandbox host
+(`PreviewSandboxHost`), the Ephemeral Execution Gateway (`EphemeralExecutionGateway`),
+and its browser client adapter (`GatewayToolExecutionAdapter`). All five
+application test suites execute and pass (20 tests). The Worker-connected UI
+shell remains planned for M5.
 
 ```sh
 rtk proxy uv run --locked python .autoresearch/prepare_and_eval.py --check-only
 rtk proxy uv run --locked python -m unittest discover -s tests -v
-rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-m1.test.ts tests/kernel-m2.test.ts tests/kernel-m3.test.ts
+rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-m1.test.ts tests/kernel-m2.test.ts tests/kernel-m3.test.ts tests/gateway-m4.test.ts
 ```
 
 ## L2: Subsystem seams
@@ -30,9 +31,9 @@ rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/ke
 | Subsystem | Present source / seam | Authority | Status / reference |
 | :--- | :--- | :--- | :--- |
 | SYS-PROTO | `src/protocol/types.ts`, `validation.ts`; validation, transitions, recovery | Stateless | Verified; [protocol](subsystems/execution-protocol.md) |
-| SYS-KERNEL | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`, `idb-storage.ts`, `opfs-blobs.ts`, `runtime.ts`, `tools.ts` | Injected backends and workspace lease | M1/M2/M3 verified; [kernel](subsystems/browser-kernel.md) |
+| SYS-KERNEL | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`, `idb-storage.ts`, `opfs-blobs.ts`, `runtime.ts`, `tools.ts`, `gateway-client.ts` | Injected backends and workspace lease | M1–M4 verified; [kernel](subsystems/browser-kernel.md) |
 | SYS-INFERENCE | `src/inference/openai-compatible.ts`; SSE streaming and provider isolation | Stateless per-run stream | M2 verified; [kernel](subsystems/browser-kernel.md) |
-| SYS-GATEWAY | Future inference/tool streaming and status operations | Ephemeral process | Planned (M4); [protocol](subsystems/execution-protocol.md) |
+| SYS-GATEWAY | `services/gateway/server.ts`; ephemeral HTTP/SSE execution, status reconciliation, sandbox cleanup | Ephemeral process (`gw-<uuid>`) | M4 verified; [protocol](subsystems/execution-protocol.md) |
 | SYS-UI | `src/ui/preview-sandbox.ts`; future typed MessagePort UI shell | Ephemeral view / opaque-origin iframe | M3 sandbox verified; UI shell planned (M5); [kernel](subsystems/browser-kernel.md) |
 | DEV-HARNESS | `.harness/`, context server, evaluator | Versioned instructions/configuration | [Tooling](subsystems/tooling.md), [gates](subsystems/decision-gates.md) |
 

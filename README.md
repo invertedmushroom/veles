@@ -9,14 +9,15 @@ execution. See the [architecture](.context/architecture.l1-l3.md).
 
 | Area | Present | Status |
 | :--- | :--- | :--- |
-| Protocol | Types, validators, transitions, recovery decisions | Five unit tests pass; gateway integration remains planned |
+| Protocol | Types, validators, transitions, recovery decisions | Five unit tests pass |
 | Kernel & Storage | Journal, blobs, leases, archives, `IndexedDbJournalBackend`, `OpfsBlobBackend` | Five M1 unit/adapter tests pass; live multi-tab browser check planned (M5) |
-| Worker Loop & Inference | `AgentKernelRuntime`, `ContextBuilder`, `OpenAICompatibleAdapter` | Four M2 runtime/streaming tests pass; gateway HTTP wiring planned (M4) |
-| Browser Tools & Preview | `BrowserToolRegistry`, `RESOLVE_APPROVAL` resumption, `PreviewSandboxHost` (`SEC-INV-01`) | Three M3 tool/approval/sandbox tests pass; UI shell planned (M5) |
+| Worker Loop & Inference | `AgentKernelRuntime`, `ContextBuilder`, `OpenAICompatibleAdapter` | Four M2 runtime/streaming tests pass |
+| Browser Tools & Preview | `BrowserToolRegistry`, `RESOLVE_APPROVAL` resumption, `PreviewSandboxHost` (`SEC-INV-01`) | Three M3 tool/approval/sandbox tests pass |
+| Ephemeral Gateway | `EphemeralExecutionGateway` (`services/gateway/server.ts`), `GatewayToolExecutionAdapter` (`src/kernel/gateway-client.ts`) | Three M4 gateway/sandbox/reconciliation tests pass |
 | Development harness | Instructions, routing, context retrieval, client adapters, skill eval preparation | Static validation and Python regression suite pass |
 
-All four application suites execute and pass (17 tests). The
-[active plan](.context/plan.md) records the M4 ephemeral execution gateway and M5 Worker-connected UI as next tasks.
+All five application suites execute and pass (20 tests). The
+[active plan](.context/plan.md) records the M5 Worker-connected UI shell and live multi-tab browser scenarios as next tasks.
 There is no root `package.json`, application build, or typecheck script yet.
 
 ## Checks
@@ -27,7 +28,7 @@ application command uses Node's built-in TypeScript stripping.
 ```sh
 rtk proxy python .autoresearch/prepare_and_eval.py --check-only
 rtk proxy python -m unittest discover -s tests -v
-rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-m1.test.ts tests/kernel-m2.test.ts tests/kernel-m3.test.ts
+rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-m1.test.ts tests/kernel-m2.test.ts tests/kernel-m3.test.ts tests/gateway-m4.test.ts
 ```
 
 Use `rtk proxy uv sync --locked` to prepare the local Python environment;

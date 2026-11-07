@@ -294,6 +294,15 @@ export class AgentKernelRuntime {
       dispatchedGw,
       currentGatewayInstanceId,
     );
+    if (decision.queryGatewayStatus) {
+      const reconciled = await this.tryReconcileGatewayStatus(
+        meta.activeRunId,
+        tail,
+        toolName,
+        currentGatewayInstanceId,
+      );
+      if (reconciled) return reconciled;
+    }
 
     if (decision.nextState === "interrupted") {
       await this.store.appendEvent({
@@ -316,6 +325,47 @@ export class AgentKernelRuntime {
       detail: { ...decision },
     });
     return decision;
+  }
+
+  private async tryReconcileGatewayStatus(
+    runId: RunId,
+    tail: RunJournalRecord,
+    toolName: string,
+    currentGatewayInstanceId: GatewayInstanceId | null,
+  ): Promise<CrashRecoveryDecision | null> {
+    if (
+      !tail.relatedOperationId ||
+      !currentGatewayInstanceId ||
+      !this.toolAdapter.queryOperationStatus
+    ) {
+      return null;
+    }
+    const status = await this.toolAdapter.queryOperationStatus(
+      tail.relatedOperationId,
+      currentGatewayInstanceId,
+    );
+    if (!status.completed || !status.outcome) {
+      return null;
+    }
+    await this.store.appendEvent({
+      eventId: this.nextEventId(runId, "reconciled"),
+      runId,
+      type: "ToolResultCommitted",
+      nextState: "inferring",
+      relatedOperationId: tail.relatedOperationId,
+      payload: {
+        toolCallId: tail.payload.toolCallId,
+        toolName,
+        outputText: status.outcome.outputText,
+        gatewayInstanceId: status.outcome.gatewayInstanceId,
+      },
+      fileUpdates: status.outcome.fileUpdates,
+    });
+    return {
+      nextState: "inferring",
+      canAutoRetry: false,
+      queryGatewayStatus: true,
+    };
   }
 
   public async cancelActiveRun(runId: RunId): Promise<void> {
