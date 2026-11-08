@@ -9,16 +9,16 @@ execution. See the [architecture](.context/architecture.l1-l3.md).
 
 | Area | Present | Status |
 | :--- | :--- | :--- |
-| Protocol | Types, validators, transitions, recovery decisions, `MessagePort` wire contracts | Five unit tests pass |
-| Kernel & Storage | Journal, blobs, leases, archives, `IndexedDbJournalBackend`, `OpfsBlobBackend` | Five M1 unit/adapter tests pass |
-| Worker Loop & Inference | `AgentKernelRuntime`, `ContextBuilder`, `OpenAICompatibleAdapter` | Four M2 runtime/streaming tests pass |
-| Browser Tools & Preview | `BrowserToolRegistry`, `RESOLVE_APPROVAL` resumption, `PreviewSandboxHost` (`SEC-INV-01`) | Three M3 tool/approval/sandbox tests pass |
-| Ephemeral Gateway | `EphemeralExecutionGateway` (`services/gateway/server.ts`), `GatewayToolExecutionAdapter` (`src/kernel/gateway-client.ts`) | Three M4 gateway/sandbox/reconciliation tests pass |
-| Worker-to-UI Bridge & 3-Pane Workbench | `KernelWorkerHost` (`src/kernel/worker-host.ts`), `bootBrowserKernelWorker` (`src/kernel/worker-entry.ts`), `VelesAppClient` (`src/ui/app-client.ts`), `VelesWorkbenchApp` (`src/ui/VelesWorkbenchApp.tsx`), `WorkbenchLayout` (`src/ui/WorkbenchLayout.tsx`), `main.tsx` (`src/ui/main.tsx`) | Three M5 Node `MessagePort` tests and three real-Chromium Playwright E2E tests (including live OpenAI `gpt-4o` SSE tool execution) pass |
+| Protocol | Types, validators, transitions, recovery decisions, `MessagePort` wire contracts | Five unit tests pass (`tests/protocol.test.ts`) |
+| Kernel & Storage | Journal, blobs, leases, archives, `IndexedDbJournalBackend`, `OpfsBlobBackend` | Five storage/adapter tests pass (`tests/kernel-storage.test.ts`) |
+| Worker Loop, Sessions & Inference | `AgentKernelRuntime`, 4-Layer `ContextBuilder`, `AgentManager`, `OpenAICompatibleAdapter` | Five runtime/session/streaming tests pass (`tests/kernel-runtime.test.ts`) |
+| Browser Tools & Preview | `BrowserToolRegistry`, `RESOLVE_APPROVAL` resumption, `PreviewSandboxHost` & `compileMultiFileSrcdoc` (`SEC-INV-01`) | Three tool/approval/sandbox tests pass (`tests/kernel-tools-preview.test.ts`) |
+| Ephemeral Gateway | `EphemeralExecutionGateway` (`services/gateway/server.ts`), `GatewayToolExecutionAdapter` (`src/kernel/gateway-client.ts`) | Three gateway/sandbox/reconciliation tests pass (`tests/gateway.test.ts`) |
+| Worker-to-UI Bridge & 3-Pane Workbench | `KernelWorkerHost` (`src/kernel/worker-host.ts`), `bootBrowserKernelWorker` (`src/kernel/worker-entry.ts`), `VelesAppClient` (`src/ui/app-client.ts`), `VelesWorkbenchApp` (`src/ui/VelesWorkbenchApp.tsx`), `WorkbenchLayout` (`src/ui/WorkbenchLayout.tsx`), `main.tsx` (`src/ui/main.tsx`) | Three Node `MessagePort` tests (`tests/worker-bridge-e2e.test.ts`) and three real-Chromium Playwright E2E tests (`tests/browser/workbench.spec.ts`, including live OpenAI `gpt-4o` SSE tool execution) pass |
 | Development harness | Instructions, routing, context retrieval, client adapters, skill eval preparation | Static validation and Python regression suite pass |
 
-All six Node application suites execute and pass (23 tests), alongside the Playwright Chromium E2E suite (`tests/browser/workbench.spec.ts`). The
-[active plan](.context/plan.md) records the completed M0–M5b codebase and live Chromium multi-tab checks.
+All six Node application suites execute and pass (24 tests), alongside the Playwright Chromium E2E suite (`tests/browser/workbench.spec.ts`, 3 tests). The
+[active plan](.context/plan.md) records the verified v0.1 baseline and upcoming roadmap.
 Use `npm test` (or `node --experimental-strip-types --test ...`) for zero-dependency verification, `npm run test:browser` for Playwright Chromium E2E verification, or `npm run dev` / `npm run build` with Vite for the 3-Pane Workbench UI.
 
 ## Checks
@@ -29,14 +29,14 @@ application command uses Node's built-in TypeScript stripping.
 ```sh
 rtk proxy python .autoresearch/prepare_and_eval.py --check-only
 rtk proxy python -m unittest discover -s tests -v
-rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-m1.test.ts tests/kernel-m2.test.ts tests/kernel-m3.test.ts tests/gateway-m4.test.ts tests/e2e-m5.test.ts
+rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-storage.test.ts tests/kernel-runtime.test.ts tests/kernel-tools-preview.test.ts tests/gateway.test.ts tests/worker-bridge-e2e.test.ts
 ```
 
 Use `rtk proxy uv sync --locked` to prepare the local Python environment;
 `rtk proxy uv run --locked python ...` runs checks with that interpreter. The
-Python checks validate the development harness. The Node tests exercise protocol
-and memory-backed kernel behavior; real browser persistence, Worker, and gateway
-integration remain unverified.
+Python checks validate the development harness; `npm test` exercises the Node
+protocol, kernel, and gateway suites; and `npm run test:browser` verifies real
+Chromium Web Locks, IndexedDB, OPFS, sandboxed preview, and live OpenAI SSE integration.
 
 ## Optional domain packs
 

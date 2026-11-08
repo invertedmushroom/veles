@@ -15,13 +15,13 @@ import { InMemoryLockProvider } from "../src/kernel/lock.ts";
 import { AgentKernelRuntime } from "../src/kernel/runtime.ts";
 import { PROTOCOL_VERSION } from "../src/protocol/types.ts";
 
-async function setupM4Workspace(id = "ws-m4") {
+async function setupGatewayWorkspace(id = "ws-gateway") {
   const locks = new InMemoryLockProvider();
-  const lease = await locks.acquireWorkspaceLease(id, "worker-m4");
+  const lease = await locks.acquireWorkspaceLease(id, "worker-gw");
   const journalBackend = new InMemoryJournalBackend();
   const blobs = new ContentAddressedBlobStore(new InMemoryBlobBackend());
   const store = new WorkspaceKernelStore(journalBackend, blobs, lease);
-  await store.initWorkspace("M4 Gateway Workspace");
+  await store.initWorkspace("Gateway Workspace");
   return { store, journalBackend, blobs, lease };
 }
 
@@ -75,10 +75,10 @@ function createInProcessGatewayFetch(gateway: EphemeralExecutionGateway, _token 
   };
 }
 
-describe("SYS-GATEWAY Milestone 4 (Ephemeral Gateway, Sandboxed Execution & Scenarios 2, 4, 8, 10)", () => {
+describe("SYS-GATEWAY Ephemeral Gateway, Sandboxed Execution & Scenarios 2, 4, 8, 10", () => {
   it("streams 3-stage tool execution, cleans up temp sandboxes, and redacts leaked secrets (Scenario 10)", async () => {
     const gateway = new EphemeralExecutionGateway({ authToken: "tok-1" });
-    const { store } = await setupM4Workspace("ws-gw-exec");
+    const { store } = await setupGatewayWorkspace("ws-gw-exec");
 
     const client = new GatewayToolExecutionAdapter(
       {
@@ -189,7 +189,7 @@ describe("SYS-GATEWAY Milestone 4 (Ephemeral Gateway, Sandboxed Execution & Scen
 
   it("Scenario 4 (Gateway Reconnect vs. Gateway Restart): reconciles buffered result if alive, or interrupts if restarted", async () => {
     const gateway1 = new EphemeralExecutionGateway({ authToken: "tok-reconnect" });
-    const { store } = await setupM4Workspace("ws-reconnect");
+    const { store } = await setupGatewayWorkspace("ws-reconnect");
 
     // 1. Run tool on gateway1 so result is buffered under op-buffered-99
     for await (const _ of gateway1.executeToolStream({

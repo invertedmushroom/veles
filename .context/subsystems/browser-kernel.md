@@ -1,11 +1,11 @@
 # Browser kernel
-@META subsystem=SYS-KERNEL | globs=["src/kernel/**","src/inference/**","src/ui/**"] | specialist=".harness/specialists/typescript-browser-apps.md" | status=M1_M2_M3_M4_M5_Verified
+@META subsystem=SYS-KERNEL | globs=["src/kernel/**","src/inference/**","src/ui/**"] | specialist=".harness/specialists/typescript-browser-apps.md" | status=Verified
 
 ## Present source
 
 | Source | Responsibility |
 | :--- | :--- |
-| `src/kernel/journal.ts` | `WorkspaceKernelStore`, journal/metadata/tree transactions, `listFiles`, tombstone (`null`) deletions, archives |
+| `src/kernel/journal.ts` | `WorkspaceKernelStore`, journal/metadata/tree transactions, `listFiles`, `writeWorkspaceFile`, tombstone (`null`) deletions, archives |
 | `src/kernel/blobs.ts` | Content-addressed storage, SHA-256 verification, quota simulation |
 | `src/kernel/lock.ts` | Memory leases and `BrowserNavigatorLockProvider` |
 | `src/kernel/idb-storage.ts` | `IndexedDbJournalBackend` (`workspaces`, `journal`, `tree_manifests` stores, `tx.oncomplete` durability, version guard) |
@@ -22,17 +22,17 @@
 | `src/ui/WorkbenchLayout.tsx` | `WorkbenchLayout` & `ResizablePaneDivider` (3-pane CSS-variable resizable shell with pointer capture and `blur`/`pagehide`/`visibilitychange` release) |
 | `src/ui/VelesWorkbenchApp.tsx` | `VelesWorkbenchApp` (Top Authority Bar, Left OPFS File Tree + Monotonic Run Journal + Chaos Simulator, Center COMET Stream + 4-Stage Stepper + Approval/Uncertain-Outcome Gates, Right SHA-256 Code Inspector + Live Sandboxed Preview) |
 | `src/ui/main.tsx` | `mountVelesWorkbench` (main-thread Vite entrypoint spawning `worker-entry.ts` as a `MessagePort` Worker) |
-| `tests/kernel-m1.test.ts` | Simulated reload, observer writes, quota rollback, corrupt archives, IndexedDB `tx.oncomplete` & OPFS staging rollback |
-| `tests/kernel-m2.test.ts` | SSE streaming, COMET tool loop (`KERN-INV-01`), Scenarios 1–4 crash recovery (`KERN-INV-02`), Scenario 9 provider isolation |
-| `tests/kernel-m3.test.ts` | Browser workspace tools, path confinement, interactive approval/denial resumption (`RESOLVE_APPROVAL`), `PreviewSandboxHost` isolation (`SEC-INV-01`) |
-| `tests/gateway-m4.test.ts` | Ephemeral gateway 3-stage SSE execution, temp sandbox cleanup & secret redaction (Scenario 10), capability confinement (Scenario 8), reconnect reconciliation (Scenario 4) |
-| `tests/e2e-m5.test.ts` | Full `MessagePort` release journey (`VelesAppClient` <-> `KernelWorkerHost`), all 10 acceptance scenarios, and `bootBrowserKernelWorker` + Chaos Simulator verification |
-| `tests/browser/workbench.spec.ts` | Playwright Chromium E2E suite verifying multi-tab `navigator.locks`, IndexedDB/OPFS persistence across `page.reload()`, `<iframe sandbox="allow-scripts">` isolation, and Chaos Simulator UI |
+| `tests/kernel-storage.test.ts` | Simulated reload, observer writes, quota rollback, corrupt archives, IndexedDB `tx.oncomplete` & OPFS staging rollback |
+| `tests/kernel-runtime.test.ts` | SSE streaming, COMET tool loop (`KERN-INV-01`), Scenarios 1–4 crash recovery (`KERN-INV-02`), Scenario 9 provider isolation, 4-Layer Tiered `ContextBuilder`, `AgentSession` & `AgentManager` isolation |
+| `tests/kernel-tools-preview.test.ts` | Browser workspace tools, path confinement, interactive approval/denial resumption (`RESOLVE_APPROVAL`), `PreviewSandboxHost` isolation (`SEC-INV-01`), and `compileMultiFileSrcdoc` |
+| `tests/gateway.test.ts` | Ephemeral gateway 3-stage SSE execution, temp sandbox cleanup & secret redaction (Scenario 10), capability confinement (Scenario 8), reconnect reconciliation (Scenario 4) |
+| `tests/worker-bridge-e2e.test.ts` | Full `MessagePort` release journey (`VelesAppClient` <-> `KernelWorkerHost`), all 10 acceptance scenarios, and `bootBrowserKernelWorker` + Chaos Simulator verification |
+| `tests/browser/workbench.spec.ts` | Playwright Chromium E2E suite verifying multi-tab `navigator.locks`, IndexedDB/OPFS persistence across `page.reload()`, `<iframe sandbox="allow-scripts">` isolation, Chaos Simulator UI, and live OpenAI `gpt-4o` SSE tool execution |
 
-All eighteen kernel, inference, tool, preview, gateway, and E2E `MessagePort` tests across
-`tests/kernel-m1.test.ts` (5/5), `tests/kernel-m2.test.ts` (4/4),
-`tests/kernel-m3.test.ts` (3/3), `tests/gateway-m4.test.ts` (3/3), and
-`tests/e2e-m5.test.ts` (3/3) pass.
+All nineteen kernel, inference, session, tool, preview, gateway, and E2E `MessagePort` tests across
+`tests/kernel-storage.test.ts` (5/5), `tests/kernel-runtime.test.ts` (5/5),
+`tests/kernel-tools-preview.test.ts` (3/3), `tests/gateway.test.ts` (3/3), and
+`tests/worker-bridge-e2e.test.ts` (3/3) pass, alongside all three Chromium Playwright E2E tests in `tests/browser/workbench.spec.ts` (3/3).
 
 ## Public seams
 
@@ -60,8 +60,8 @@ All eighteen kernel, inference, tool, preview, gateway, and E2E `MessagePort` te
 ## Verification
 
 ```sh
-rtk proxy node --experimental-strip-types --test tests/kernel-m1.test.ts tests/kernel-m2.test.ts tests/kernel-m3.test.ts tests/gateway-m4.test.ts tests/e2e-m5.test.ts
+rtk proxy node --experimental-strip-types --test tests/kernel-storage.test.ts tests/kernel-runtime.test.ts tests/kernel-tools-preview.test.ts tests/gateway.test.ts tests/worker-bridge-e2e.test.ts
+rtk proxy npm run test:browser
 ```
 
-This passes all eighteen assertions across M1, M2, M3, M4, and M5. Live multi-tab
-Chromium Web Locks / OPFS integration remains an operational browser check.
+This passes all nineteen Node kernel/adapter assertions and all three real-Chromium Playwright E2E assertions.

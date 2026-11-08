@@ -8,7 +8,7 @@ import {
   validateStreamEvent,
 } from "../src/protocol/validation.ts";
 
-describe("SYS-PROTO & SYS-KERNEL M0/M1 Invariants", () => {
+describe("SYS-PROTO & SYS-KERNEL Protocol Invariants", () => {
   it("enforces valid COMET run state transitions and rejects illegal jumps", () => {
     assert.equal(isValidStateTransition("created", "preparing"), true);
     assert.equal(isValidStateTransition("preparing", "inferring"), true);

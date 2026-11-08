@@ -589,7 +589,7 @@ export class AgentKernelRuntime {
   }
 
   /**
-   * Resolves a pending `awaiting_approval` state (`RESOLVE_APPROVAL` command, M3.2).
+   * Resolves a pending `awaiting_approval` state (`RESOLVE_APPROVAL` command).
    * If approved: logs `ToolIntentLogged` -> `ToolDispatched` -> executes tool -> resumes inference.
    * If denied: logs `ToolDenied` -> resumes inference so the model sees the rejection.
    */

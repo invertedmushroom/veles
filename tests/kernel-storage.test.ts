@@ -28,7 +28,7 @@ import {
   type OpfsFileHandleLike,
 } from "../src/kernel/opfs-blobs.ts";
 
-describe("SYS-KERNEL Milestone 1 (Workspace Store & Scenarios 5, 6, 7)", () => {
+describe("SYS-KERNEL Workspace Storage (IndexedDB, OPFS & Scenarios 5, 6, 7)", () => {
   it("persists workspace files and monotonic journal across simulated browser reload", async () => {
     const locks = new InMemoryLockProvider();
     const journalBackend = new InMemoryJournalBackend();

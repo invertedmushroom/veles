@@ -1,5 +1,5 @@
 # Execution protocol and gateway contract
-@META subsystem=SYS-PROTO | globs=["src/protocol/**","services/gateway/**"] | specialist=".harness/specialists/cmcts-solver.md" | status=M0_M4_Verified
+@META subsystem=SYS-PROTO | globs=["src/protocol/**","services/gateway/**"] | specialist=".harness/specialists/cmcts-solver.md" | status=Verified
 
 ## Present source and boundary
 
@@ -7,7 +7,7 @@
 - `src/protocol/validation.ts`: `validateCommandRequest`, `validateStreamEvent`, `isValidStateTransition`, `resolveUnfinishedRunTail`.
 - `services/gateway/server.ts`: `EphemeralExecutionGateway` (per-boot `gw-<uuid>` identity, bearer token check, `capabilityScope` and `ResourceLimits` enforcement, ephemeral temp-directory subprocess execution with immediate `rm(..., { recursive: true, force: true })` cleanup, `MAX_OPERATION_TTL_MS = 300_000` expiry reaper, and `redactGatewayOutput` secret scrubbing).
 - `src/kernel/gateway-client.ts`: `GatewayToolExecutionAdapter` (SSE stream consumer enforcing `validateStreamEvent` and `/v1/operations/:id` reconnect status queries).
-- `tests/protocol.test.ts` & `tests/gateway-m4.test.ts`: transitions, Stage-4 spoofing, lexical and runtime sandbox path confinement, secret redaction, temp sandbox cleanup, and Scenario 4 reconnect vs. restart reconciliation (8 passing tests across both suites).
+- `tests/protocol.test.ts` & `tests/gateway.test.ts`: transitions, Stage-4 spoofing, lexical and runtime sandbox path confinement, secret redaction, temp sandbox cleanup, and Scenario 4 reconnect vs. restart reconciliation (8 passing tests across both suites).
 
 ## Versioned operation names and HTTP endpoints
 
@@ -44,8 +44,8 @@ to the kernel.
 - Every sandbox directory (`mkdtemp`) is deleted unconditionally in `finally`, and buffered operation metadata is purged by `reapExpiredOperations()` after at most 300,000 ms (`SEC-INV-02`, Scenario 10).
 
 ```sh
-rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/gateway-m4.test.ts
+rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/gateway.test.ts
 ```
 
-The command passes all eight protocol and gateway tests. Remaining UI integration tasks are tracked in
+The command passes all eight protocol and gateway tests. Upcoming tasks are tracked in
 [the active plan](../plan.md).

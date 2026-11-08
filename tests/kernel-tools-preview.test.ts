@@ -31,20 +31,20 @@ const DEFAULT_CONFIG: ProviderModelConfig = {
   model: "gpt-4o",
 };
 
-async function setupM3Store(workspaceId = "ws-m3") {
+async function setupToolsStore(workspaceId = "ws-tools") {
   const locks = new InMemoryLockProvider();
-  const lease = await locks.acquireWorkspaceLease(workspaceId, "worker-m3");
+  const lease = await locks.acquireWorkspaceLease(workspaceId, "worker-tools");
   const journalBackend = new InMemoryJournalBackend();
   const blobBackend = new InMemoryBlobBackend();
   const blobs = new ContentAddressedBlobStore(blobBackend);
   const store = new WorkspaceKernelStore(journalBackend, blobs, lease);
-  await store.initWorkspace("M3 Workspace");
+  await store.initWorkspace("Tools Workspace");
   return { store, journalBackend, blobBackend, lease };
 }
 
-describe("SYS-KERNEL & SYS-UI Milestone 3 (Browser Tools, Approval Flow, & Preview Sandbox Isolation)", () => {
+describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Isolation", () => {
   it("executes browser workspace tools (write, list, read) and blocks path traversal", async () => {
-    const { store } = await setupM3Store("ws-tools-basic");
+    const { store } = await setupToolsStore("ws-tools-basic");
     const registry = new BrowserToolRegistry(store);
     let step = 0;
 
@@ -140,7 +140,7 @@ describe("SYS-KERNEL & SYS-UI Milestone 3 (Browser Tools, Approval Flow, & Previ
   });
 
   it("pauses on requiresApproval tools (workspace.delete_file) and resumes on approve or deny", async () => {
-    const { store } = await setupM3Store("ws-approval");
+    const { store } = await setupToolsStore("ws-approval");
     const registry = new BrowserToolRegistry(store);
 
     // Seed an existing file to delete

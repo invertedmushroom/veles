@@ -127,7 +127,7 @@ function createGatewayFetch(gateway: EphemeralExecutionGateway) {
   };
 }
 
-describe("SYS-UI & SYS-KERNEL Milestone 5a (MessagePort Bridge, First Useful Release Journey, & All 10 Scenarios)", () => {
+describe("SYS-UI & SYS-KERNEL Worker MessagePort Bridge, Release Journey, & All 10 Scenarios", () => {
   it("executes the First Useful Release Flow over MessagePort: init -> select model -> prompt -> approve -> preview -> export/import", async () => {
     const locks = new InMemoryLockProvider();
     const lease = await locks.acquireWorkspaceLease("ws-m5-journey", "tab-leader");
@@ -473,7 +473,7 @@ describe("SYS-UI & SYS-KERNEL Milestone 5a (MessagePort Bridge, First Useful Rel
         "console.log('bundled');",
       );
 
-      // Verify Chaos Simulator & Manual Uncertain Tool Resolution (M5b Workbench Telemetry)
+      // Verify Chaos Simulator & Manual Uncertain Tool Resolution (Workbench Telemetry)
       const chaosUncertain = await leaderClient.simulateChaos("uncertain_tool_outcome");
       assert.equal(chaosUncertain.runState, "interrupted");
       assert.equal(chaosUncertain.interruptReason, "uncertain_tool_outcome");

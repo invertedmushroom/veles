@@ -41,18 +41,18 @@ function makeSseReadableStream(chunks: readonly string[]): ReadableStream<Uint8A
   });
 }
 
-async function createTestStore(workspaceId = "ws-m2") {
+async function createTestStore(workspaceId = "ws-runtime") {
   const locks = new InMemoryLockProvider();
   const lease = await locks.acquireWorkspaceLease(workspaceId, "worker-1");
   const journalBackend = new InMemoryJournalBackend();
   const blobBackend = new InMemoryBlobBackend();
   const blobs = new ContentAddressedBlobStore(blobBackend);
   const store = new WorkspaceKernelStore(journalBackend, blobs, lease);
-  await store.initWorkspace("M2 Test Workspace");
+  await store.initWorkspace("Runtime Test Workspace");
   return { store, journalBackend, blobBackend, lease };
 }
 
-describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & Scenarios 1, 2, 3, 4, 9)", () => {
+describe("SYS-KERNEL & SYS-INFERENCE Worker Runtime (SSE Adapter, COMET Loop & Scenarios 1, 2, 3, 4, 9)", () => {
   it("OpenAICompatibleAdapter normalizes split SSE chunks, tool call deltas, usage, and AbortSignal", async () => {
     const rawSseChunks = [
       'data: {"choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}\n\n',
@@ -251,7 +251,7 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
       ],
     );
 
-    // Verify ApprovalRequested records toolCallId in payload for M3.1 resume readiness
+    // Verify ApprovalRequested records toolCallId in payload for interactive approval resumption
     const approvalInference: InferenceAdapter = {
       async *streamChat(req) {
         yield {
@@ -537,7 +537,7 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
     );
   });
 
-  it("Milestone 4 AgentSession & AgentManager: isolates interleaved sessions, enforces allowedTools, keeps tool pairs intact on compaction, and recovers across restart", async () => {
+  it("AgentSession & AgentManager: isolates interleaved sessions, enforces allowedTools, keeps tool pairs intact on compaction, and recovers across restart", async () => {
     const { store } = await createTestStore("ws-multi-agent");
 
     const observedBySession = new Map<
