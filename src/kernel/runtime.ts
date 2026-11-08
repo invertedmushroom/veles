@@ -612,6 +612,7 @@ export class AgentKernelRuntime {
     }
 
     const config = this.reconstructProviderConfig(runId, runRecords);
+    const runOpts = this.reconstructRunOptions(runId, runRecords);
     const abortController = new AbortController();
     this.activeRunId = runId;
     this.activeAbort = abortController;
@@ -647,6 +648,7 @@ export class AgentKernelRuntime {
         runId,
         config,
         abortController.signal,
+        runOpts,
       );
     } catch (err) {
       return await this.handleRunCycleFailure(runId, abortController.signal, err);
@@ -681,13 +683,19 @@ export class AgentKernelRuntime {
     const journal = await this.store.getJournal();
     const runRecords = journal.filter((r) => r.runId === runId);
     const config = this.reconstructProviderConfig(runId, runRecords);
+    const runOpts = this.reconstructRunOptions(runId, runRecords);
     const abortController = new AbortController();
     this.activeRunId = runId;
     this.activeAbort = abortController;
 
     try {
       await this.applyUncertainToolResolutionEvent(runId, resolution, runRecords);
-      return await this.executeInferenceCycle(runId, config, abortController.signal);
+      return await this.executeInferenceCycle(
+        runId,
+        config,
+        abortController.signal,
+        runOpts,
+      );
     } catch (err) {
       return await this.handleRunCycleFailure(runId, abortController.signal, err);
     } finally {
@@ -768,6 +776,32 @@ export class AgentKernelRuntime {
       baseUrl: String(created?.payload.baseUrl ?? "https://api.openai.com/v1"),
       model: String(created?.payload.model ?? "gpt-4o-mini"),
     };
+  }
+
+  private reconstructRunOptions(
+    runId: RunId,
+    runRecords: readonly RunJournalRecord[],
+  ): StartRunOptions {
+    const cached = this.runOptions.get(runId);
+    if (cached) return cached;
+    const created = runRecords.find((r) => r.type === "RunCreated");
+    const p = created?.payload;
+    if (!p) return {};
+    const opts: StartRunOptions = {
+      ...(typeof p.sessionId === "string" ? { sessionId: p.sessionId } : {}),
+      ...(typeof p.parentSessionId === "string"
+        ? { parentSessionId: p.parentSessionId }
+        : {}),
+      ...(Array.isArray(p.allowedTools)
+        ? {
+            allowedTools: p.allowedTools.filter(
+              (t): t is string => typeof t === "string",
+            ),
+          }
+        : {}),
+    };
+    this.runOptions.set(runId, opts);
+    return opts;
   }
 
   private async transitionToInferring(

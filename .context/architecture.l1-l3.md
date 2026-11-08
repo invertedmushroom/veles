@@ -10,9 +10,10 @@ ephemeral and cannot become the authority for committed state.
 **Priorities:** Crash/recovery integrity, origin/capability isolation, provider
 independence, then latency.
 
-Seventeen TypeScript/TSX source modules implement protocol validation, workspace
+Eighteen TypeScript/TSX source modules implement protocol validation, workspace
 journal and content-addressed blob stores, concrete IndexedDB and OPFS storage
 adapters, the Web Worker COMET runtime (`AgentKernelRuntime` + `ContextBuilder`),
+multi-agent session orchestration (`AgentSession` + `AgentManager`),
 the OpenAI-compatible SSE streaming adapter, the effect-classified browser tool
 registry (`BrowserToolRegistry`), the origin-isolated preview sandbox host
 (`PreviewSandboxHost`), the Ephemeral Execution Gateway (`EphemeralExecutionGateway`),
@@ -20,7 +21,7 @@ its browser client adapter (`GatewayToolExecutionAdapter`), the Data-Coupled
 Worker `MessagePort` host, Worker entrypoint, and UI client (`KernelWorkerHost` +
 `bootBrowserKernelWorker` + `VelesAppClient`), and the 3-Pane Workbench UI
 (`WorkbenchLayout` + `VelesWorkbenchApp` + `main.tsx`).
-All six application test suites execute and pass (23 tests).
+All six application test suites execute and pass (24 tests).
 
 ```sh
 rtk proxy uv run --locked python .autoresearch/prepare_and_eval.py --check-only
@@ -33,7 +34,7 @@ rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/ke
 | Subsystem | Present source / seam | Authority | Status / reference |
 | :--- | :--- | :--- | :--- |
 | SYS-PROTO | `src/protocol/types.ts`, `validation.ts`; validation, transitions, recovery, `MessagePort` envelopes | Stateless | Verified; [protocol](subsystems/execution-protocol.md) |
-| SYS-KERNEL | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`, `idb-storage.ts`, `opfs-blobs.ts`, `runtime.ts`, `tools.ts`, `gateway-client.ts`, `worker-host.ts`, `worker-entry.ts` | Injected backends and workspace lease | M1–M5 verified; [kernel](subsystems/browser-kernel.md) |
+| SYS-KERNEL | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`, `idb-storage.ts`, `opfs-blobs.ts`, `runtime.ts`, `agent-session.ts`, `tools.ts`, `gateway-client.ts`, `worker-host.ts`, `worker-entry.ts` | Injected backends and workspace lease | M1–M5 verified; [kernel](subsystems/browser-kernel.md) |
 | SYS-INFERENCE | `src/inference/openai-compatible.ts`; SSE streaming and provider isolation | Stateless per-run stream | M2 verified; [kernel](subsystems/browser-kernel.md) |
 | SYS-GATEWAY | `services/gateway/server.ts`; ephemeral HTTP/SSE execution, status reconciliation, sandbox cleanup | Ephemeral process (`gw-<uuid>`) | M4 verified; [protocol](subsystems/execution-protocol.md) |
 | SYS-UI | `src/ui/app-client.ts`, `src/ui/preview-sandbox.ts`, `src/ui/WorkbenchLayout.tsx`, `src/ui/VelesWorkbenchApp.tsx`, `src/ui/main.tsx`; `MessagePort` client, 3-Pane Workbench, and isolated preview | Ephemeral view / opaque-origin iframe | M5 verified; [kernel](subsystems/browser-kernel.md) |

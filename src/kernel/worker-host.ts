@@ -241,10 +241,12 @@ export class KernelWorkerHost {
     req: UiToWorkerRequestPayload,
   ): Promise<WorkerToUiMessage> {
     if (req.type === "SWITCH_WORKSPACE") {
+      await this.cancelInFlightRunBeforeWorkspaceChange();
       await this.store.switchWorkspace(req.workspaceId, req.title);
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "DELETE_WORKSPACE") {
+      await this.cancelInFlightRunBeforeWorkspaceChange();
       await this.store.deleteWorkspace(req.workspaceId);
       return this.okSnapshotResponse(requestId);
     }
@@ -253,6 +255,21 @@ export class KernelWorkerHost {
       return this.okSnapshotResponse(requestId);
     }
     throw new Error("ERR_UNKNOWN_UI_REQUEST");
+  }
+
+  private async cancelInFlightRunBeforeWorkspaceChange(): Promise<void> {
+    const meta = await this.store.getMetadata();
+    const state = meta?.runState;
+    if (
+      meta?.activeRunId &&
+      state &&
+      state !== "completed" &&
+      state !== "failed" &&
+      state !== "cancelled" &&
+      state !== "interrupted"
+    ) {
+      await this.runtime.cancelActiveRun(meta.activeRunId);
+    }
   }
 
   private async okSnapshotResponse(requestId: string): Promise<WorkerToUiMessage> {

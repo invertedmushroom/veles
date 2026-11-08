@@ -488,6 +488,8 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
           workspaceId: "ws",
           runId: "run-old",
           type: "RunCreated",
+          schemaVersion: 1,
+          relatedOperationId: null,
           committedState: "created",
           timestampMs: 1,
           payload: { prompt: "Build Mario" },
@@ -498,6 +500,8 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
           workspaceId: "ws",
           runId: "run-old",
           type: "ToolIntentLogged",
+          schemaVersion: 1,
+          relatedOperationId: "op-1",
           committedState: "awaiting_tool",
           timestampMs: 2,
           payload: {
@@ -512,6 +516,8 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
           workspaceId: "ws",
           runId: "run-hot",
           type: "RunCreated",
+          schemaVersion: 1,
+          relatedOperationId: null,
           committedState: "created",
           timestampMs: 3,
           payload: { prompt: "Make Mario jump higher" },
@@ -704,6 +710,17 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
     assert.equal(recoveredB.status, "completed");
     assert.equal(recoveredB.parentSessionId, "agent-alpha");
     assert.deepEqual(recoveredB.allowedTools, []);
+
+    // 5. Verify writeWorkspaceFile advances headSeq, records CheckpointCommitted, and rejects unsafe paths
+    const beforeMeta = await store.getMetadata();
+    assert.ok(beforeMeta);
+    await store.writeWorkspaceFile("assets/logo.svg", "<svg></svg>");
+    const afterMeta = await store.getMetadata();
+    assert.equal(afterMeta?.headSeq, beforeMeta.headSeq + 1);
+    await assert.rejects(
+      () => store.writeWorkspaceFile("./unsafe.txt", "bad"),
+      /ERR_UNSAFE_FILE_PATH/,
+    );
   });
 });
 

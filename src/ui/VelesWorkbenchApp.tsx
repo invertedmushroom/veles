@@ -771,36 +771,48 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     const id = `ws-${slug}-${Date.now().toString(36).slice(-4)}`;
     setNewWorkspaceName("");
     setPromptInput("");
-    void client.switchWorkspace(id, cleanTitle).then((nextSnap) => {
-      resetLocalWorkspaceView(nextSnap);
-    });
+    void client
+      .switchWorkspace(id, cleanTitle)
+      .then((nextSnap) => {
+        resetLocalWorkspaceView(nextSnap);
+      })
+      .catch(() => {});
   };
 
   const handleSwitchWorkspace = (id: string, title?: string) => {
     if (isObserver) return;
-    void client.switchWorkspace(id, title).then((nextSnap) => {
-      resetLocalWorkspaceView(nextSnap);
-    });
+    void client
+      .switchWorkspace(id, title)
+      .then((nextSnap) => {
+        resetLocalWorkspaceView(nextSnap);
+      })
+      .catch(() => {});
   };
 
   const handleDeleteWorkspace = () => {
     if (!snap || isObserver) return;
-    void client.deleteWorkspace(snap.workspaceId).then((nextSnap) => {
-      resetLocalWorkspaceView(nextSnap);
-    });
+    void client
+      .deleteWorkspace(snap.workspaceId)
+      .then((nextSnap) => {
+        resetLocalWorkspaceView(nextSnap);
+      })
+      .catch(() => {});
   };
 
   const handleExport = () => {
-    void client.exportWorkspace().then((bundle) => {
-      const json = JSON.stringify(bundle, null, 2);
-      const blob = new Blob([json], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `veles-${snap?.workspaceId ?? "workspace"}-seq-${snap?.headSeq ?? 0}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-    });
+    void client
+      .exportWorkspace()
+      .then((bundle) => {
+        const json = JSON.stringify(bundle, null, 2);
+        const blob = new Blob([json], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `veles-${snap?.workspaceId ?? "workspace"}-seq-${snap?.headSeq ?? 0}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      })
+      .catch(() => {});
   };
 
   const handleImportPrompt = () => {
@@ -808,7 +820,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     if (!raw) return;
     try {
       const parsed: unknown = JSON.parse(raw);
-      void client.importWorkspace(parsed);
+      void client.importWorkspace(parsed).catch(() => {});
     } catch (err) {
       window.alert(err instanceof Error ? err.message : String(err));
     }
@@ -964,7 +976,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
             setRightTab("code");
           }}
           onUploadFile={(path, content) => {
-            void client.uploadWorkspaceFile(path, content);
+            void client.uploadWorkspaceFile(path, content).catch(() => {});
           }}
           onTriggerChaos={(scenario) => {
             void client.simulateChaos(scenario).catch(() => {});
@@ -981,12 +993,12 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           onSubmitPrompt={handleRunPrompt}
           onApprove={(approved) => {
             if (snap?.activeRunId) {
-              void client.resolveApproval(snap.activeRunId, approved);
+              void client.resolveApproval(snap.activeRunId, approved).catch(() => {});
             }
           }}
           onResolveUncertain={(res) => {
             if (snap?.activeRunId) {
-              void client.resolveUncertainTool(snap.activeRunId, res);
+              void client.resolveUncertainTool(snap.activeRunId, res).catch(() => {});
             }
           }}
         />

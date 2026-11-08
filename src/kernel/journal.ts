@@ -23,6 +23,20 @@ import {
 } from "./blobs.ts";
 import type { WorkspaceLease } from "./lock.ts";
 
+function normalizeSafeWorkspacePath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.startsWith("/") || trimmed.includes("\\")) {
+    throw new Error(`ERR_UNSAFE_FILE_PATH: ${rawPath}`);
+  }
+  const segments = trimmed.split("/");
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === "..") {
+      throw new Error(`ERR_UNSAFE_FILE_PATH: ${rawPath}`);
+    }
+  }
+  return segments.join("/");
+}
+
 export interface WorkspaceMetadata {
   readonly workspaceId: WorkspaceId;
   readonly title: string;
@@ -210,6 +224,7 @@ export class WorkspaceKernelStore {
     title?: string,
   ): Promise<WorkspaceMetadata> {
     this.assertLeaderWriteAuthority();
+    await this.assertNoActiveInFlightRun();
     const cleanId = workspaceId.trim();
     if (!cleanId) {
       throw new Error("ERR_INVALID_WORKSPACE_ID: Workspace ID cannot be empty");
@@ -220,6 +235,7 @@ export class WorkspaceKernelStore {
 
   public async deleteWorkspace(workspaceId: WorkspaceId): Promise<WorkspaceMetadata> {
     this.assertLeaderWriteAuthority();
+    await this.assertNoActiveInFlightRun();
     if (this.journalBackend.deleteWorkspace) {
       await this.journalBackend.deleteWorkspace(workspaceId);
     }
@@ -236,17 +252,52 @@ export class WorkspaceKernelStore {
 
   public async writeWorkspaceFile(relPath: string, content: string): Promise<void> {
     this.assertLeaderWriteAuthority();
+    const normalizedPath = normalizeSafeWorkspacePath(relPath);
     const wsId = this.activeWorkspaceId;
     const meta = await this.journalBackend.getMetadata(wsId);
     if (!meta) {
       throw new Error(`ERR_WORKSPACE_NOT_FOUND: ${wsId}`);
     }
-    const tree = await this.stageFileUpdates(wsId, { [relPath]: content });
+    const tree = await this.stageFileUpdates(wsId, { [normalizedPath]: content });
+    const nextSeq = meta.headSeq + 1;
+    const now = Date.now();
+    const record: RunJournalRecord = {
+      eventId: `upload-${wsId}-${nextSeq}`,
+      workspaceId: wsId,
+      runId: meta.activeRunId ?? "workspace-upload",
+      seq: nextSeq,
+      type: "CheckpointCommitted",
+      schemaVersion: 1,
+      timestampMs: now,
+      relatedOperationId: null,
+      committedState: meta.runState ?? "completed",
+      payload: {
+        uploadedPath: normalizedPath,
+        sha256: tree[normalizedPath],
+      },
+    };
     const nextMeta: WorkspaceMetadata = {
       ...meta,
-      updatedAtMs: Date.now(),
+      headSeq: nextSeq,
+      updatedAtMs: now,
     };
-    await this.journalBackend.commitAtomic(wsId, nextMeta, null, tree);
+    await this.journalBackend.commitAtomic(wsId, nextMeta, record, tree);
+  }
+
+  private async assertNoActiveInFlightRun(): Promise<void> {
+    const current = await this.getMetadata();
+    const state = current?.runState;
+    if (
+      state &&
+      state !== "completed" &&
+      state !== "failed" &&
+      state !== "cancelled" &&
+      state !== "interrupted"
+    ) {
+      throw new Error(
+        `ERR_WORKSPACE_RUN_ACTIVE: Cannot switch or delete workspace while run '${current.activeRunId ?? ""}' is in state '${state}'`,
+      );
+    }
   }
 
   /**
@@ -312,18 +363,16 @@ export class WorkspaceKernelStore {
     const tree = await this.journalBackend.getFileTree(wsId);
     if (!fileUpdates) return tree;
     for (const [relPath, content] of Object.entries(fileUpdates)) {
-      if (relPath.startsWith("/") || relPath.includes("..") || relPath.includes("\\")) {
-        throw new Error(`ERR_UNSAFE_FILE_PATH: ${relPath}`);
-      }
+      const safePath = normalizeSafeWorkspacePath(relPath);
       if (content === null) {
-        delete tree[relPath];
+        delete tree[safePath];
         continue;
       }
       const sha256 =
         typeof content === "string"
           ? await this.blobStore.putText(content)
           : await this.blobStore.putBytes(content);
-      tree[relPath] = sha256;
+      tree[safePath] = sha256;
     }
     return tree;
   }

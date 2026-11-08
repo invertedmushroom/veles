@@ -10,7 +10,8 @@
 | `src/kernel/lock.ts` | Memory leases and `BrowserNavigatorLockProvider` |
 | `src/kernel/idb-storage.ts` | `IndexedDbJournalBackend` (`workspaces`, `journal`, `tree_manifests` stores, `tx.oncomplete` durability, version guard) |
 | `src/kernel/opfs-blobs.ts` | `OpfsBlobBackend` (`opfs://blobs/<sha256>`, `.tmp` staging and quota cleanup) |
-| `src/kernel/runtime.ts` | `AgentKernelRuntime` (COMET run loop, `resolveApproval`, `resolveUncertainTool`, boot recovery with gateway status reconciliation, Worker command validation) and 4-Layer Tiered `ContextBuilder` (live OPFS Workspace Tree header + Chain-of-Draft folding for runs older than `hotRunWindow`) |
+| `src/kernel/runtime.ts` | `AgentKernelRuntime` (COMET run loop, `resolveApproval`, `resolveUncertainTool`, boot recovery with gateway status reconciliation, Worker command validation) and 4-Layer Tiered `ContextBuilder` (live OPFS Workspace Tree header + Chain-of-Draft folding for runs older than `hotRunWindow` + pair-safe budget compaction) |
+| `src/kernel/agent-session.ts` | `AgentSession` & `AgentManager` (interleaved multi-agent session isolation, per-session `allowedTools` scoping, `SessionConfigured` journal persistence, and `recoverSessionsFromJournal`) |
 | `src/kernel/tools.ts` | `BrowserToolRegistry` (`workspace.read_file`, `workspace.list_files`, `workspace.write_file`, `workspace.delete_file`, path confinement, fallback gateway `queryOperationStatus` delegation) |
 | `src/kernel/gateway-client.ts` | `GatewayToolExecutionAdapter` (SSE `/v1/tools/execute` streaming, `validateStreamEvent` verification, `/v1/operations/:id` status queries) |
 | `src/kernel/worker-host.ts` | `KernelWorkerHost` (bridges `WorkspaceKernelStore` & `AgentKernelRuntime` to `WorkerPortLike` `MessagePort`, forwards streaming/state events, builds multi-turn `WorkspaceStateSnapshot`, handles `RESOLVE_UNCERTAIN_TOOL` and `SIMULATE_CHAOS`) |
