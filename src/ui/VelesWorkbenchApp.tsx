@@ -134,6 +134,8 @@ function TopAuthorityBar({
   snap,
   provider,
   persisted,
+  newWorkspaceName,
+  onChangeNewWorkspaceName,
   onSelectPreset,
   onSwitchWorkspace,
   onCreateWorkspace,
@@ -144,6 +146,8 @@ function TopAuthorityBar({
   readonly snap: WorkspaceStateSnapshot | null;
   readonly provider: ProviderModelConfigSpec;
   readonly persisted: boolean;
+  readonly newWorkspaceName: string;
+  readonly onChangeNewWorkspaceName: (val: string) => void;
   readonly onSelectPreset: (preset: ProviderModelConfigSpec) => void;
   readonly onSwitchWorkspace: (workspaceId: string, title?: string) => void;
   readonly onCreateWorkspace: () => void;
@@ -158,7 +162,7 @@ function TopAuthorityBar({
   return (
     <header className="workspace-toolbar" aria-label="System Authority and Telemetry Bar">
       <span className="workspace-brand">VELES</span>
-      <span className="telemetry-pill" title="Active Workspace">
+      <span className="telemetry-pill" title="Active User Workspace">
         Workspace: <strong>{snap?.title ?? "Initializing..."}</strong>
       </span>
       <select
@@ -185,16 +189,39 @@ function TopAuthorityBar({
         )}
         {workspaces.map((w) => (
           <option key={w.workspaceId} value={w.workspaceId}>
-            {w.title} (#{w.headSeq})
+            {w.title}
           </option>
         ))}
       </select>
+      <input
+        type="text"
+        aria-label="New Workspace Name"
+        placeholder="New workspace name..."
+        value={newWorkspaceName}
+        disabled={!isLeader}
+        onChange={(ev) => onChangeNewWorkspaceName(ev.target.value)}
+        onKeyDown={(ev) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            onCreateWorkspace();
+          }
+        }}
+        style={{
+          background: "#101c25",
+          color: "#dbe5e4",
+          border: "1px solid #30434b",
+          borderRadius: "4px",
+          padding: "3px 6px",
+          fontSize: "12px",
+          width: "130px",
+        }}
+      />
       <button
         type="button"
         className="wb-btn"
         disabled={!isLeader}
         onClick={onCreateWorkspace}
-        title="Create a new isolated workspace"
+        title="Create a brand-new isolated user workspace"
       >
         + New Workspace
       </button>
@@ -638,9 +665,21 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   const [diagnostics, setDiagnostics] = useState<PreviewRuntimeDiagnostic[]>([]);
   const [previewGen, setPreviewGen] = useState(0);
   const [persisted, setPersisted] = useState(false);
+  const [newWorkspaceName, setNewWorkspaceName] = useState("");
 
   const iframeHostContainerRef = useRef<HTMLDivElement | null>(null);
   const sandboxHostRef = useRef<PreviewSandboxHost | null>(null);
+
+  const resetLocalWorkspaceView = (nextSnap?: WorkspaceStateSnapshot) => {
+    const firstFile = nextSnap ? (Object.keys(nextSnap.files)[0] ?? null) : null;
+    setSelectedFile(firstFile);
+    setSelectedRecord(null);
+    setDiagnostics([]);
+    setPreviewGen(0);
+    if (!firstFile && iframeHostContainerRef.current) {
+      iframeHostContainerRef.current.innerHTML = "";
+    }
+  };
 
   useEffect(() => {
     const unsub = client.onStateChange((nextView) => {
@@ -720,16 +759,35 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   };
 
   const handleCreateWorkspace = () => {
-    const title = window.prompt("New workspace name:", `Workspace ${(snap?.workspaces?.length ?? 1) + 1}`);
-    if (!title || !title.trim()) return;
-    const cleanTitle = title.trim();
-    const id = `ws-${cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${Date.now().toString(36).slice(-4)}`;
-    void client.switchWorkspace(id, cleanTitle);
+    if (isObserver) return;
+    const existingCount = snap?.workspaces?.length ?? 1;
+    const cleanTitle =
+      newWorkspaceName.trim() || `Workspace ${existingCount + 1}`;
+    const slug =
+      cleanTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "workspace";
+    const id = `ws-${slug}-${Date.now().toString(36).slice(-4)}`;
+    setNewWorkspaceName("");
+    setPromptInput("");
+    void client.switchWorkspace(id, cleanTitle).then((nextSnap) => {
+      resetLocalWorkspaceView(nextSnap);
+    });
+  };
+
+  const handleSwitchWorkspace = (id: string, title?: string) => {
+    if (isObserver) return;
+    void client.switchWorkspace(id, title).then((nextSnap) => {
+      resetLocalWorkspaceView(nextSnap);
+    });
   };
 
   const handleDeleteWorkspace = () => {
-    if (!snap) return;
-    void client.deleteWorkspace(snap.workspaceId);
+    if (!snap || isObserver) return;
+    void client.deleteWorkspace(snap.workspaceId).then((nextSnap) => {
+      resetLocalWorkspaceView(nextSnap);
+    });
   };
 
   const handleExport = () => {
@@ -874,10 +932,10 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           snap={snap}
           provider={view.selectedProvider}
           persisted={persisted}
+          newWorkspaceName={newWorkspaceName}
+          onChangeNewWorkspaceName={setNewWorkspaceName}
           onSelectPreset={(p) => client.selectProviderModel(p)}
-          onSwitchWorkspace={(id, title) => {
-            void client.switchWorkspace(id, title);
-          }}
+          onSwitchWorkspace={handleSwitchWorkspace}
           onCreateWorkspace={handleCreateWorkspace}
           onDeleteWorkspace={handleDeleteWorkspace}
           onExport={handleExport}

@@ -56,11 +56,12 @@ test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB,
     await page.getByRole("button", { name: "Remount Preview" }).click();
     await expect(frame.locator("#count-val")).toHaveText("42");
 
-    // 4c. Create a second workspace, verify isolation, and delete it to return to Alpha
-    page.once("dialog", (dialog) => dialog.accept("Sandbox Beta"));
+    // 4c. Create a second workspace, verify full isolation (0 files, Head Seq #0), and delete it to return to Alpha
+    await page.getByLabel("New Workspace Name").fill("Sandbox Beta");
     await page.getByRole("button", { name: "+ New Workspace" }).click();
     await expect(toolbar).toContainText("Workspace: Sandbox Beta");
     await expect(toolbar).toContainText("Head Seq: #0");
+    await expect(page.locator(".pane-header", { hasText: "0 files" })).toBeVisible();
     await page.getByRole("button", { name: /Delete/i }).click();
     await expect(toolbar).toContainText("Workspace: Alpha");
 
