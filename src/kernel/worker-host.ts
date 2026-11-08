@@ -16,6 +16,7 @@ import {
   type WorkerToUiMessage,
   type WorkspaceStateSnapshot,
 } from "../protocol/types.ts";
+import { AgentManager } from "./agent-session.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
 import {
   type AgentKernelRuntime,
@@ -99,7 +100,9 @@ function extractInterruptReason(
 export class KernelWorkerHost {
   private readonly store: WorkspaceKernelStore;
   private readonly runtime: AgentKernelRuntime;
+  public readonly agentManager: AgentManager;
   private readonly port: WorkerPortLike;
+  private activeSessionId = "session-main";
   private detachPort: (() => void) | null = null;
   private unsubscribeRuntime: (() => void) | null = null;
   private disposed = false;
@@ -108,9 +111,11 @@ export class KernelWorkerHost {
     store: WorkspaceKernelStore,
     runtime: AgentKernelRuntime,
     port: WorkerPortLike,
+    agentManager?: AgentManager,
   ) {
     this.store = store;
     this.runtime = runtime;
+    this.agentManager = agentManager ?? new AgentManager(store, runtime);
     this.port = port;
 
     this.unsubscribeRuntime = this.runtime.onEvent((ev) => {
@@ -173,21 +178,48 @@ export class KernelWorkerHost {
         return this.okObserverInitResponse(requestId, req.title);
       }
       await this.store.initWorkspace(req.title);
+      await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "GET_SNAPSHOT") {
       return this.okSnapshotResponse(requestId);
     }
+    if (req.type === "CREATE_SESSION") {
+      await this.agentManager.createSession({
+        id: req.session.id,
+        parentSessionId: req.session.parentSessionId,
+        workspaceId: req.session.workspaceId || this.store.getActiveWorkspaceId(),
+        model: req.session.model,
+        allowedTools:
+          req.session.allowedTools ?? this.runtime.getRegisteredToolNames(),
+        status: "idle",
+      });
+      return this.okSnapshotResponse(requestId);
+    }
     if (req.type === "START_RUN") {
-      await this.runtime.startRun(req.runId, req.prompt, req.providerConfig);
+      const sessionId = req.sessionId?.trim() || "session-main";
+      this.activeSessionId = sessionId;
+      const existing = this.agentManager.getSession(sessionId);
+      this.agentManager.upsertSessionInMemory({
+        id: sessionId,
+        parentSessionId: existing?.parentSessionId,
+        workspaceId: this.store.getActiveWorkspaceId(),
+        model: req.providerConfig,
+        allowedTools:
+          existing?.allowedTools ?? this.runtime.getRegisteredToolNames(),
+        status: "idle",
+      });
+      await this.agentManager.runWithId(sessionId, req.prompt, req.runId);
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "CANCEL_RUN") {
       await this.runtime.cancelActiveRun(req.runId);
+      await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "RESOLVE_APPROVAL") {
       await this.runtime.resolveApproval(req.runId, req.approved);
+      await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }
     return this.dispatchRecoveryOrArchiveRequest(requestId, req);
@@ -201,6 +233,7 @@ export class KernelWorkerHost {
       const decision = await this.runtime.recoverUnfinishedRun(
         req.currentGatewayInstanceId,
       );
+      await this.agentManager.recoverSessionsFromJournal();
       const snapshot = await this.buildWorkspaceSnapshot();
       return {
         channel: "veles:worker-port",
@@ -223,14 +256,17 @@ export class KernelWorkerHost {
     }
     if (req.type === "RESOLVE_UNCERTAIN_TOOL") {
       await this.runtime.resolveUncertainTool(req.runId, req.resolution);
+      await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "SIMULATE_CHAOS") {
       await this.executeChaosScenario(req.scenario);
+      await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "IMPORT_BUNDLE") {
       await this.store.importWorkspaceBundle(req.bundle);
+      await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }
     return this.dispatchWorkspaceRequest(requestId, req);
@@ -243,11 +279,13 @@ export class KernelWorkerHost {
     if (req.type === "SWITCH_WORKSPACE") {
       await this.cancelInFlightRunBeforeWorkspaceChange();
       await this.store.switchWorkspace(req.workspaceId, req.title);
+      await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "DELETE_WORKSPACE") {
       await this.cancelInFlightRunBeforeWorkspaceChange();
       await this.store.deleteWorkspace(req.workspaceId);
+      await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "WRITE_WORKSPACE_FILE") {
@@ -412,7 +450,7 @@ export class KernelWorkerHost {
     const filePaths = Object.keys(fileHashes).sort();
     const files: Record<string, string> = {};
     for (const relPath of filePaths) {
-      files[relPath] = await this.store.readFileText(relPath);
+      files[relPath] = await this.store.readFileTextOrDataUrl(relPath);
     }
     const messages = ContextBuilder.buildMessages(journal, {
       hotRunWindow: 2,
@@ -450,6 +488,8 @@ export class KernelWorkerHost {
       pendingApproval,
       journal,
       workspaces,
+      sessions: this.agentManager.listSessions(),
+      activeSessionId: this.activeSessionId,
     };
   }
 

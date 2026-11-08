@@ -172,6 +172,26 @@ export interface WorkspaceSummary {
   readonly updatedAtMs: number;
 }
 
+export type AgentSessionStatus =
+  | "idle"
+  | "running"
+  | "awaiting_approval"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted";
+
+export interface AgentSessionSpec {
+  readonly id: string;
+  readonly parentSessionId?: string;
+  readonly workspaceId: WorkspaceId;
+  readonly model: ProviderModelConfigSpec;
+  readonly systemPrompt?: string;
+  readonly allowedTools?: readonly string[];
+  readonly status: AgentSessionStatus;
+  readonly activeRunId?: RunId | null;
+}
+
 export interface WorkspaceStateSnapshot {
   readonly workspaceId: WorkspaceId;
   readonly title: string;
@@ -188,6 +208,8 @@ export interface WorkspaceStateSnapshot {
   readonly pendingApproval: PendingApprovalSummary | null;
   readonly journal: readonly RunJournalRecord[];
   readonly workspaces?: readonly WorkspaceSummary[];
+  readonly sessions?: readonly AgentSessionSpec[];
+  readonly activeSessionId?: string;
 }
 
 export interface WorkerPortLike {
@@ -212,6 +234,11 @@ export type UiToWorkerRequestPayload =
       readonly runId: RunId;
       readonly prompt: string;
       readonly providerConfig: ProviderModelConfigSpec;
+      readonly sessionId?: string;
+    }
+  | {
+      readonly type: "CREATE_SESSION";
+      readonly session: AgentSessionSpec;
     }
   | { readonly type: "CANCEL_RUN"; readonly runId: RunId }
   | {
@@ -249,7 +276,7 @@ export type UiToWorkerRequestPayload =
   | {
       readonly type: "WRITE_WORKSPACE_FILE";
       readonly path: string;
-      readonly content: string;
+      readonly content: string | Uint8Array;
     };
 
 export interface UiToWorkerMessage {

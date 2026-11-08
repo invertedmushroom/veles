@@ -50,6 +50,7 @@ export class AgentManager implements AgentManagerContract {
   private readonly runtime: AgentKernelRuntime;
   private readonly sessions = new Map<string, AgentSession>();
   private readonly activeRunBySession = new Map<string, RunId>();
+  private runMutex: Promise<void> = Promise.resolve();
   private runSeq = 0;
 
   constructor(store: WorkspaceKernelStore, runtime: AgentKernelRuntime) {
@@ -57,18 +58,42 @@ export class AgentManager implements AgentManagerContract {
     this.runtime = runtime;
   }
 
-  public async createSession(config: AgentSession): Promise<void> {
+  private enqueueExclusive<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.runMutex.then(task, task);
+    this.runMutex = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  public upsertSessionInMemory(config: AgentSession): AgentSession {
     const cleanId = config.id.trim();
     if (!cleanId) {
       throw new Error("ERR_INVALID_SESSION_ID: Session ID must be non-empty");
     }
-    this.sessions.set(cleanId, {
+    const normalized: AgentSession = {
       id: cleanId,
       parentSessionId: config.parentSessionId,
       workspaceId: config.workspaceId,
       model: { ...config.model },
       allowedTools: [...config.allowedTools],
       status: config.status ?? "idle",
+    };
+    this.sessions.set(cleanId, normalized);
+    return normalized;
+  }
+
+  public async createSession(config: AgentSession): Promise<void> {
+    const normalized = this.upsertSessionInMemory(config);
+    await this.store.recordSessionConfiguration(normalized.id, {
+      parentSessionId: normalized.parentSessionId,
+      workspaceId: normalized.workspaceId,
+      providerId: normalized.model.providerId,
+      baseUrl: normalized.model.baseUrl,
+      model: normalized.model.model,
+      allowedTools: [...normalized.allowedTools],
+      status: normalized.status,
     });
   }
 
@@ -91,37 +116,68 @@ export class AgentManager implements AgentManagerContract {
   }
 
   public async run(sessionId: string, prompt: string): Promise<string> {
+    const res = await this.runWithId(sessionId, prompt);
+    return res.assistantText;
+  }
+
+  public async runWithId(
+    sessionId: string,
+    prompt: string,
+    explicitRunId?: RunId,
+  ): Promise<{ readonly runId: RunId; readonly state: RunState; readonly assistantText: string }> {
+    if (!this.sessions.has(sessionId)) {
+      throw new Error(`ERR_SESSION_NOT_FOUND: ${sessionId}`);
+    }
+    return this.enqueueExclusive(() =>
+      this.executeSessionRun(sessionId, prompt, explicitRunId),
+    );
+  }
+
+  private async executeSessionRun(
+    sessionId: string,
+    prompt: string,
+    explicitRunId?: RunId,
+  ): Promise<{ readonly runId: RunId; readonly state: RunState; readonly assistantText: string }> {
     const session = this.sessions.get(sessionId);
     if (!session) {
       throw new Error(`ERR_SESSION_NOT_FOUND: ${sessionId}`);
     }
     this.runSeq += 1;
-    const runId = `${sessionId}-run-${this.runSeq}-${Date.now()}`;
+    const runId = explicitRunId ?? `${sessionId}-run-${this.runSeq}-${Date.now()}`;
     this.activeRunBySession.set(sessionId, runId);
     this.sessions.set(sessionId, { ...session, status: "running" });
 
-    const finalState = await this.runtime.startRun(
-      runId,
-      prompt,
-      session.model,
-      {
-        sessionId: session.id,
-        parentSessionId: session.parentSessionId,
-        allowedTools: session.allowedTools,
-      },
-    );
+    try {
+      const effectiveAllowedTools =
+        session.id === "session-main" && session.allowedTools.length === 0
+          ? undefined
+          : session.allowedTools;
+      const finalState = await this.runtime.startRun(
+        runId,
+        prompt,
+        session.model,
+        {
+          sessionId: session.id,
+          parentSessionId: session.parentSessionId,
+          allowedTools: effectiveAllowedTools,
+        },
+      );
 
-    const nextStatus = mapRunStateToSessionStatus(finalState);
-    this.sessions.set(sessionId, { ...session, status: nextStatus });
-    this.activeRunBySession.delete(sessionId);
+      const nextStatus = mapRunStateToSessionStatus(finalState);
+      this.sessions.set(sessionId, { ...session, status: nextStatus });
 
-    const journal = await this.store.getJournal();
-    const completedRec = [...journal]
-      .reverse()
-      .find((r) => r.runId === runId && r.type === "RunCompleted");
-    return typeof completedRec?.payload.assistantText === "string"
-      ? completedRec.payload.assistantText
-      : "";
+      const journal = await this.store.getJournal();
+      const completedRec = [...journal]
+        .reverse()
+        .find((r) => r.runId === runId && r.type === "RunCompleted");
+      const assistantText =
+        typeof completedRec?.payload.assistantText === "string"
+          ? completedRec.payload.assistantText
+          : "";
+      return { runId, state: finalState, assistantText };
+    } finally {
+      this.activeRunBySession.delete(sessionId);
+    }
   }
 
   public async cancel(sessionId: string): Promise<void> {
@@ -149,9 +205,11 @@ export class AgentManager implements AgentManagerContract {
 
   /**
    * Reconstructs all persisted `AgentSession` states and relationships from the
-   * committed IndexedDB journal after a Web Worker restart.
+   * committed IndexedDB journal after a Web Worker restart or workspace switch.
    */
   public async recoverSessionsFromJournal(): Promise<void> {
+    this.sessions.clear();
+    this.activeRunBySession.clear();
     const journal = await this.store.getJournal();
     const runToSession = new Map<RunId, string>();
     for (const rec of journal) {
@@ -164,12 +222,22 @@ export class AgentManager implements AgentManagerContract {
     runToSession: Map<RunId, string>,
   ): void {
     const p = rec.payload;
-    if (rec.type === "RunCreated" && typeof p.sessionId === "string") {
+    if (
+      (rec.type === "RunCreated" ||
+        (rec.type === "CheckpointCommitted" && p.sessionConfigured === true)) &&
+      typeof p.sessionId === "string"
+    ) {
       const sessionId = p.sessionId;
-      runToSession.set(rec.runId, sessionId);
+      if (rec.type === "RunCreated") {
+        runToSession.set(rec.runId, sessionId);
+      }
       const allowedTools = Array.isArray(p.allowedTools)
         ? p.allowedTools.filter((t): t is string => typeof t === "string")
         : [];
+      const status: AgentSessionStatus =
+        rec.type === "CheckpointCommitted" && p.sessionConfigured === true
+          ? "idle"
+          : mapRunStateToSessionStatus(rec.committedState);
       this.sessions.set(sessionId, {
         id: sessionId,
         parentSessionId:
@@ -181,7 +249,7 @@ export class AgentManager implements AgentManagerContract {
           model: String(p.model ?? "gpt-4o-mini"),
         },
         allowedTools,
-        status: mapRunStateToSessionStatus(rec.committedState),
+        status,
       });
       return;
     }

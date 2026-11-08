@@ -177,13 +177,23 @@ export class ContextBuilder {
     if (opts.isolateToRunId !== undefined) {
       return new Set<RunId>([opts.isolateToRunId]);
     }
+    const excludedChildRuns = new Set<RunId>();
     const allowed = new Set<RunId>();
     for (const rec of records) {
       if (opts.sessionId !== undefined) {
         if (rec.type === "RunCreated" && rec.payload.sessionId === opts.sessionId) {
           allowed.add(rec.runId);
         }
-      } else if (typeof rec.payload.parentRunId !== "string") {
+        continue;
+      }
+      if (
+        rec.type === "RunCreated" &&
+        (typeof rec.payload.parentRunId === "string" ||
+          typeof rec.payload.parentSessionId === "string")
+      ) {
+        excludedChildRuns.add(rec.runId);
+        allowed.delete(rec.runId);
+      } else if (!excludedChildRuns.has(rec.runId)) {
         allowed.add(rec.runId);
       }
     }
@@ -420,6 +430,10 @@ export class AgentKernelRuntime {
 
   public get currentGatewayInstanceId(): GatewayInstanceId | null {
     return this.toolAdapter.currentGatewayInstanceId;
+  }
+
+  public getRegisteredToolNames(): string[] {
+    return Array.from(this.tools.keys());
   }
 
   private emit(ev: WorkerRuntimeEvent): void {

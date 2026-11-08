@@ -19,9 +19,28 @@ import {
   ContentAddressedBlobStore,
   StorageQuotaError,
   base64ToBytes,
+  bytesToBase64,
   computeSha256Hex,
 } from "./blobs.ts";
-import type { WorkspaceLease } from "./lock.ts";
+import type { LockProvider, WorkspaceLease } from "./lock.ts";
+
+const BINARY_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+};
+
+function inferBinaryMimeType(relPath: string): string | null {
+  const lower = relPath.toLowerCase();
+  const dotIdx = lower.lastIndexOf(".");
+  if (dotIdx < 0) return null;
+  return BINARY_MIME_BY_EXT[lower.slice(dotIdx)] ?? null;
+}
 
 function normalizeSafeWorkspacePath(rawPath: string): string {
   const trimmed = rawPath.trim();
@@ -167,17 +186,20 @@ export class InMemoryJournalBackend implements JournalStorageBackend {
 export class WorkspaceKernelStore {
   private readonly journalBackend: JournalStorageBackend;
   private readonly blobStore: ContentAddressedBlobStore;
-  private readonly lease: WorkspaceLease;
+  private readonly lockProvider?: LockProvider;
+  private lease: WorkspaceLease;
   private activeWorkspaceId: WorkspaceId;
 
   constructor(
     journalBackend: JournalStorageBackend,
     blobStore: ContentAddressedBlobStore,
     lease: WorkspaceLease,
+    lockProvider?: LockProvider,
   ) {
     this.journalBackend = journalBackend;
     this.blobStore = blobStore;
     this.lease = lease;
+    this.lockProvider = lockProvider;
     this.activeWorkspaceId = lease.workspaceId;
   }
 
@@ -191,6 +213,21 @@ export class WorkspaceKernelStore {
         "ERR_WORKSPACE_LOCKED_BY_OTHER_TAB: Secondary observer tab cannot mutate workspace state",
       );
     }
+  }
+
+  private async reacquireWorkspaceLease(targetWorkspaceId: WorkspaceId): Promise<void> {
+    if (!this.lockProvider || targetWorkspaceId === this.lease.workspaceId) {
+      this.activeWorkspaceId = targetWorkspaceId;
+      return;
+    }
+    const previousLease = this.lease;
+    const nextLease = await this.lockProvider.acquireWorkspaceLease(
+      targetWorkspaceId,
+      previousLease.holderId,
+    );
+    await previousLease.release();
+    this.lease = nextLease;
+    this.activeWorkspaceId = targetWorkspaceId;
   }
 
   public async initWorkspace(title: string): Promise<WorkspaceMetadata> {
@@ -229,7 +266,19 @@ export class WorkspaceKernelStore {
     if (!cleanId) {
       throw new Error("ERR_INVALID_WORKSPACE_ID: Workspace ID cannot be empty");
     }
-    this.activeWorkspaceId = cleanId;
+    await this.reacquireWorkspaceLease(cleanId);
+    if (this.lease.mode === "ReadOnly_Observer") {
+      const existing = await this.journalBackend.getMetadata(cleanId);
+      if (existing) return existing;
+      return {
+        workspaceId: cleanId,
+        title: title?.trim() || cleanId,
+        headSeq: 0,
+        activeRunId: null,
+        runState: null,
+        updatedAtMs: Date.now(),
+      };
+    }
     return this.initWorkspace(title?.trim() || cleanId);
   }
 
@@ -242,15 +291,18 @@ export class WorkspaceKernelStore {
     const remaining = await this.listWorkspaces();
     const nextWs = remaining.find((w) => w.workspaceId !== workspaceId);
     if (nextWs) {
-      this.activeWorkspaceId = nextWs.workspaceId;
+      await this.reacquireWorkspaceLease(nextWs.workspaceId);
       return nextWs;
     }
     const fallbackId = workspaceId === "ws-alpha" ? "ws-default" : "ws-alpha";
-    this.activeWorkspaceId = fallbackId;
+    await this.reacquireWorkspaceLease(fallbackId);
     return this.initWorkspace("Alpha");
   }
 
-  public async writeWorkspaceFile(relPath: string, content: string): Promise<void> {
+  public async writeWorkspaceFile(
+    relPath: string,
+    content: string | Uint8Array,
+  ): Promise<void> {
     this.assertLeaderWriteAuthority();
     const normalizedPath = normalizeSafeWorkspacePath(relPath);
     const wsId = this.activeWorkspaceId;
@@ -274,6 +326,45 @@ export class WorkspaceKernelStore {
       payload: {
         uploadedPath: normalizedPath,
         sha256: tree[normalizedPath],
+        byteLength:
+          typeof content === "string"
+            ? new TextEncoder().encode(content).byteLength
+            : content.byteLength,
+      },
+    };
+    const nextMeta: WorkspaceMetadata = {
+      ...meta,
+      headSeq: nextSeq,
+      updatedAtMs: now,
+    };
+    await this.journalBackend.commitAtomic(wsId, nextMeta, record, tree);
+  }
+
+  public async recordSessionConfiguration(
+    sessionId: string,
+    configPayload: Record<string, unknown>,
+  ): Promise<void> {
+    if (this.lease.mode !== "ReadWrite_Leader") return;
+    const wsId = this.activeWorkspaceId;
+    const meta = await this.journalBackend.getMetadata(wsId);
+    if (!meta) return;
+    const tree = await this.journalBackend.getFileTree(wsId);
+    const nextSeq = meta.headSeq + 1;
+    const now = Date.now();
+    const record: RunJournalRecord = {
+      eventId: `session-cfg-${wsId}-${nextSeq}`,
+      workspaceId: wsId,
+      runId: `session:${sessionId}`,
+      seq: nextSeq,
+      type: "CheckpointCommitted",
+      schemaVersion: 1,
+      timestampMs: now,
+      relatedOperationId: null,
+      committedState: meta.runState ?? "completed",
+      payload: {
+        ...configPayload,
+        sessionConfigured: true,
+        sessionId,
       },
     };
     const nextMeta: WorkspaceMetadata = {
@@ -377,6 +468,15 @@ export class WorkspaceKernelStore {
     return tree;
   }
 
+  public async readFileBytes(relPath: string): Promise<Uint8Array> {
+    const tree = await this.journalBackend.getFileTree(this.activeWorkspaceId);
+    const hash = tree[relPath];
+    if (!hash) {
+      throw new Error(`ERR_FILE_NOT_FOUND: ${relPath}`);
+    }
+    return this.blobStore.getBytesVerified(hash);
+  }
+
   public async readFileText(relPath: string): Promise<string> {
     const tree = await this.journalBackend.getFileTree(this.activeWorkspaceId);
     const hash = tree[relPath];
@@ -384,6 +484,19 @@ export class WorkspaceKernelStore {
       throw new Error(`ERR_FILE_NOT_FOUND: ${relPath}`);
     }
     return this.blobStore.getTextVerified(hash);
+  }
+
+  public async readFileTextOrDataUrl(relPath: string): Promise<string> {
+    const mime = inferBinaryMimeType(relPath);
+    if (!mime) {
+      return this.readFileText(relPath);
+    }
+    const bytes = await this.readFileBytes(relPath);
+    const prefix = new TextDecoder().decode(bytes.subarray(0, 5));
+    if (prefix === "data:") {
+      return new TextDecoder().decode(bytes);
+    }
+    return `data:${mime};base64,${bytesToBase64(bytes)}`;
   }
 
   public async listFiles(): Promise<string[]> {

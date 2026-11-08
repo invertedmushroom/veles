@@ -517,11 +517,58 @@ describe("SYS-UI & SYS-KERNEL Worker MessagePort Bridge, Release Journey, & All 
       const finished = await client.resolveApproval("run-demo-1", true);
       assert.equal(finished.runState, "completed");
       assert.deepEqual(Object.keys(finished.files), ["index.html"]);
+      assert.ok(
+        finished.sessions?.some(
+          (s) => s.id === "session-main" && s.status === "completed",
+        ),
+        "KernelWorkerHost must expose AgentManager sessions in snapshot",
+      );
+
+      // Verify binary Uint8Array upload preserves raw bytes and exposes data:image/png;base64,... in snapshot
+      const pngMagicBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const withPng = await client.uploadWorkspaceFile("assets/pixel.png", pngMagicBytes);
+      assert.ok(withPng.files["assets/pixel.png"]?.startsWith("data:image/png;base64,"));
+      assert.ok(withPng.fileHashes["assets/pixel.png"]);
     } finally {
       client.dispose();
       host.dispose();
       ch.port1.close();
       ch.port2.close();
     }
+  });
+
+  it("re-acquires per-workspace lock lease on switchWorkspace and transitions to ReadOnly_Observer if target workspace is locked", async () => {
+    const locks = new InMemoryLockProvider();
+    const tab1Lease = await locks.acquireWorkspaceLease("ws-alpha", "tab-1");
+    const tab2LeaseBeta = await locks.acquireWorkspaceLease("ws-beta", "tab-2");
+    assert.equal(tab1Lease.mode, "ReadWrite_Leader");
+    assert.equal(tab2LeaseBeta.mode, "ReadWrite_Leader");
+
+    const journalBackend = new InMemoryJournalBackend();
+    const blobs = new ContentAddressedBlobStore(new InMemoryBlobBackend());
+    const tab1Store = new WorkspaceKernelStore(
+      journalBackend,
+      blobs,
+      tab1Lease,
+      locks,
+    );
+    await tab1Store.initWorkspace("Alpha");
+
+    // Tab 1 switches to ws-gamma (unlocked) -> releases ws-alpha and acquires ReadWrite_Leader on ws-gamma
+    const gammaMeta = await tab1Store.switchWorkspace("ws-gamma", "Gamma");
+    assert.equal(gammaMeta.workspaceId, "ws-gamma");
+    assert.equal(tab1Store.getLeaseMode(), "ReadWrite_Leader");
+
+    // Because Tab 1 released ws-alpha, Tab 3 can now acquire ReadWrite_Leader on ws-alpha
+    const tab3LeaseAlpha = await locks.acquireWorkspaceLease("ws-alpha", "tab-3");
+    assert.equal(tab3LeaseAlpha.mode, "ReadWrite_Leader");
+
+    // Tab 1 switches to ws-beta (held by Tab 2) -> enters ReadOnly_Observer on ws-beta
+    await tab1Store.switchWorkspace("ws-beta", "Beta");
+    assert.equal(tab1Store.getLeaseMode(), "ReadOnly_Observer");
+    await assert.rejects(
+      () => tab1Store.writeWorkspaceFile("notes/blocked.txt", "denied"),
+      /ERR_WORKSPACE_LOCKED_BY_OTHER_TAB/,
+    );
   });
 });

@@ -11,6 +11,7 @@
  * Cyclomatic complexity V(G) <= 10 per function.
  */
 import {
+  type AgentSessionSpec,
   type GatewayInstanceId,
   type InterruptReason,
   type ProviderModelConfigSpec,
@@ -139,10 +140,21 @@ export class VelesAppClient {
     return this.applySnapshotFromResponse(res);
   }
 
+  public async createSession(
+    session: AgentSessionSpec,
+  ): Promise<WorkspaceStateSnapshot> {
+    const res = await this.sendRequest({
+      type: "CREATE_SESSION",
+      session,
+    });
+    return this.applySnapshotFromResponse(res);
+  }
+
   public async startRun(
     runId: RunId,
     prompt: string,
     overrideConfig?: ProviderModelConfigSpec,
+    sessionId?: string,
   ): Promise<WorkspaceStateSnapshot> {
     this.streamingDraftText = "";
     this.lastError = null;
@@ -154,6 +166,7 @@ export class VelesAppClient {
       runId,
       prompt,
       providerConfig,
+      sessionId,
     });
     this.streamingDraftText = "";
     return this.applySnapshotFromResponse(res);
@@ -266,7 +279,7 @@ export class VelesAppClient {
 
   public async uploadWorkspaceFile(
     path: string,
-    content: string,
+    content: string | Uint8Array,
   ): Promise<WorkspaceStateSnapshot> {
     const res = await this.sendRequest({
       type: "WRITE_WORKSPACE_FILE",

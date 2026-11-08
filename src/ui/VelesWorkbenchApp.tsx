@@ -322,7 +322,7 @@ function LeftWorkspaceAndJournalPane({
   readonly isObserver: boolean;
   readonly onSelectFile: (path: string) => void;
   readonly onSelectRecord: (rec: RunJournalRecord) => void;
-  readonly onUploadFile: (path: string, content: string) => void;
+  readonly onUploadFile: (path: string, content: string | Uint8Array) => void;
   readonly onTriggerChaos: (
     scenario: "quota_exceeded" | "drop_stream_mid_inference" | "uncertain_tool_outcome",
   ) => void;
@@ -349,9 +349,16 @@ function LeftWorkspaceAndJournalPane({
                 onChange={(ev) => {
                   const file = ev.target.files?.[0];
                   if (!file) return;
-                  void file.text().then((txt) => {
-                    onUploadFile(`assets/${file.name}`, txt);
-                  });
+                  const targetPath = `assets/${file.name}`;
+                  if (/\.(png|jpe?g|webp|gif|ico|woff2?|wasm|bin)$/i.test(file.name)) {
+                    void file.arrayBuffer().then((buf) => {
+                      onUploadFile(targetPath, new Uint8Array(buf));
+                    });
+                  } else {
+                    void file.text().then((txt) => {
+                      onUploadFile(targetPath, txt);
+                    });
+                  }
                   ev.target.value = "";
                 }}
               />
@@ -863,6 +870,29 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
                 SHA-256: {activeFileHash ?? "n/a"}
               </span>
             </div>
+            {activeFileContent &&
+              (activeFileContent.startsWith("data:image/") ||
+                activeFilePath?.endsWith(".svg")) && (
+                <div
+                  style={{
+                    padding: 12,
+                    background: "#0d171f",
+                    borderBottom: "1px solid #24353d",
+                    display: "flex",
+                    justifyContent: "center",
+                  }}
+                >
+                  <img
+                    src={
+                      activeFileContent.startsWith("data:")
+                        ? activeFileContent
+                        : `data:image/svg+xml;utf8,${encodeURIComponent(activeFileContent)}`
+                    }
+                    alt={activeFilePath ?? "Artifact preview"}
+                    style={{ maxWidth: "100%", maxHeight: 240, objectFit: "contain" }}
+                  />
+                </div>
+              )}
             <pre className="code-pre">
               {activeFileContent ?? "// Run prompt to generate OPFS files"}
             </pre>

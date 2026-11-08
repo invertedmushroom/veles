@@ -35,6 +35,7 @@ import {
   type LockProvider,
 } from "./lock.ts";
 import { OpfsBlobBackend, type OpfsDirectoryHandleLike } from "./opfs-blobs.ts";
+import { AgentManager } from "./agent-session.ts";
 import { AgentKernelRuntime } from "./runtime.ts";
 import { BrowserToolRegistry } from "./tools.ts";
 import { KernelWorkerHost } from "./worker-host.ts";
@@ -248,7 +249,12 @@ export async function bootBrowserKernelWorker(
   );
   const { journalBackend, blobBackend } = await resolveStorageBackends();
   const blobs = new ContentAddressedBlobStore(blobBackend);
-  const store = new WorkspaceKernelStore(journalBackend, blobs, lease);
+  const store = new WorkspaceKernelStore(
+    journalBackend,
+    blobs,
+    lease,
+    lockProvider,
+  );
 
   const gatewayFallback = new GatewayToolExecutionAdapter({
     baseUrl: "/v1",
@@ -269,8 +275,9 @@ export async function bootBrowserKernelWorker(
     tools.getToolDefinitions(),
     { multiTurnWorkspaceContext: true, hotRunWindow: 2 },
   );
+  const agentManager = new AgentManager(store, runtime);
 
-  return new KernelWorkerHost(store, runtime, port);
+  return new KernelWorkerHost(store, runtime, port, agentManager);
 }
 
 // Auto-boot when loaded as a browser DedicatedWorkerGlobalScope

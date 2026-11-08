@@ -691,7 +691,37 @@ describe("SYS-KERNEL & SYS-INFERENCE Worker Runtime (SSE Adapter, COMET Loop & S
       "Alpha turn 2: summarize",
     );
 
-    // 4. Simulate Worker Restart: create a fresh AgentManager on the same store and recover sessions
+    // 4. Create an idle session (never run) and verify default ContextBuilder excludes child sessions
+    await manager.createSession({
+      id: "agent-gamma-idle",
+      parentSessionId: "agent-alpha",
+      workspaceId: "ws-multi-agent",
+      model: {
+        providerId: "openai",
+        baseUrl: "https://api.example.test/v1",
+        model: "model-gamma",
+      },
+      allowedTools: ["workspace.read_file"],
+      status: "idle",
+    });
+
+    // Verify concurrent manager.run() calls are serialized cleanly without state corruption
+    const [concurrentA, concurrentB] = await Promise.all([
+      manager.run("agent-alpha", "Alpha concurrent turn"),
+      manager.run("agent-beta", "Beta secret prompt: concurrent turn"),
+    ]);
+    assert.ok(concurrentA.includes("Response from model-alpha"));
+    assert.ok(concurrentB.includes("Response from model-beta"));
+
+    // Verify default top-level ContextBuilder.buildMessages(journal) excludes child sessions (parentSessionId)
+    const fullJournal = await store.getJournal();
+    const topLevelMsgs = ContextBuilder.buildMessages(fullJournal);
+    assert.ok(
+      topLevelMsgs.every((m) => !m.content.includes("Beta secret prompt")),
+      "Default top-level ContextBuilder must exclude child session runs (parentSessionId)",
+    );
+
+    // 5. Simulate Worker Restart: create a fresh AgentManager on the same store and recover sessions (including idle)
     const restartedRuntime = new AgentKernelRuntime(
       store,
       multiAgentInference,
@@ -703,15 +733,20 @@ describe("SYS-KERNEL & SYS-INFERENCE Worker Runtime (SSE Adapter, COMET Loop & S
 
     const recoveredA = restartedManager.getSession("agent-alpha");
     const recoveredB = restartedManager.getSession("agent-beta");
+    const recoveredIdle = restartedManager.getSession("agent-gamma-idle");
     assert.ok(recoveredA);
     assert.ok(recoveredB);
+    assert.ok(recoveredIdle, "Idle session must survive worker restart");
     assert.equal(recoveredA.status, "completed");
     assert.deepEqual(recoveredA.allowedTools, ["workspace.read_file"]);
     assert.equal(recoveredB.status, "completed");
     assert.equal(recoveredB.parentSessionId, "agent-alpha");
     assert.deepEqual(recoveredB.allowedTools, []);
+    assert.equal(recoveredIdle.status, "idle");
+    assert.equal(recoveredIdle.parentSessionId, "agent-alpha");
+    assert.deepEqual(recoveredIdle.allowedTools, ["workspace.read_file"]);
 
-    // 5. Verify writeWorkspaceFile advances headSeq, records CheckpointCommitted, and rejects unsafe paths
+    // 6. Verify writeWorkspaceFile advances headSeq, records CheckpointCommitted, and rejects unsafe paths
     const beforeMeta = await store.getMetadata();
     assert.ok(beforeMeta);
     await store.writeWorkspaceFile("assets/logo.svg", "<svg></svg>");
