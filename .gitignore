@@ -22,3 +22,5 @@ wheels/
 .autoresearch/runner.local.json
 
 node_modules/
+
+.context/explorations/*
