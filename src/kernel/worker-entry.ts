@@ -123,7 +123,14 @@ class VelesHybridInferenceAdapter implements InferenceAdapter {
   private async *streamBuiltInDemo(
     request: InferenceStreamRequest,
   ): AsyncIterable<NormalizedStreamChunk> {
-    const toolMessages = request.messages.filter((m) => m.role === "tool");
+    const lastUserIdx = request.messages
+      .map((m) => m.role)
+      .lastIndexOf("user");
+    const activeTurnMessages =
+      lastUserIdx >= 0
+        ? request.messages.slice(lastUserIdx + 1)
+        : request.messages;
+    const toolMessages = activeTurnMessages.filter((m) => m.role === "tool");
     const { providerId, model } = request.config;
 
     if (toolMessages.length === 0) {
@@ -260,6 +267,7 @@ export async function bootBrowserKernelWorker(
     inference,
     tools,
     tools.getToolDefinitions(),
+    { multiTurnWorkspaceContext: true, hotRunWindow: 2 },
   );
 
   return new KernelWorkerHost(store, runtime, port);

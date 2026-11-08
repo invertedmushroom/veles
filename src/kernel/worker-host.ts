@@ -378,10 +378,9 @@ export class KernelWorkerHost {
     for (const relPath of filePaths) {
       files[relPath] = await this.store.readFileText(relPath);
     }
-    const messages = ContextBuilder.buildMessages(
-      journal,
-      meta.activeRunId ?? undefined,
-    );
+    const messages = ContextBuilder.buildMessages(journal, {
+      hotRunWindow: 2,
+    });
     const pendingApproval = extractPendingApproval(
       journal,
       meta.activeRunId,

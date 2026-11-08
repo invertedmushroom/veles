@@ -18,6 +18,7 @@ import { BrowserToolRegistry } from "../src/kernel/tools.ts";
 import {
   PreviewSandboxHost,
   assertIsolatedSandboxAttribute,
+  compileMultiFileSrcdoc,
   type MessageEventLike,
   type PreviewRuntimeDiagnostic,
   type SandboxEnvironmentLike,
@@ -307,5 +308,26 @@ describe("SYS-KERNEL & SYS-UI Milestone 3 (Browser Tools, Approval Flow, & Previ
       () => host.mountPreview({ entryHtml: "", files: {} }),
       /ERR_PREVIEW_DISPOSED/,
     );
+
+    // Multi-file preview bundler (compileMultiFileSrcdoc) resolves relative CSS, JS, and SVG assets
+    const bundled = compileMultiFileSrcdoc(
+      {
+        entryPath: "preview/index.html",
+        entryHtml:
+          '<!doctype html><html><head><link rel="stylesheet" href="style.css"></head><body><img src="../assets/mario.svg"><script src="script.js"></script></body></html>',
+        files: {
+          "preview/style.css": "body { background: #101c25; }",
+          "preview/script.js": "window.marioJump = 42;",
+          "assets/mario.svg": '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>',
+        },
+      },
+      2,
+    );
+    assert.ok(bundled.includes('data-veles-path="preview/style.css"'));
+    assert.ok(bundled.includes("body { background: #101c25; }"));
+    assert.ok(bundled.includes('data-veles-path="preview/script.js"'));
+    assert.ok(bundled.includes("window.marioJump = 42;"));
+    assert.ok(bundled.includes("data:image/svg+xml;utf8,"));
+    assert.ok(bundled.includes('data-veles-error-bridge="true"'));
   });
 });

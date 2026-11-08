@@ -37,7 +37,130 @@ export interface MessageEventLike {
 
 export interface PreviewArtifactBundle {
   readonly entryHtml: string;
+  readonly entryPath?: string;
   readonly files: Readonly<Record<string, string>>;
+}
+
+function normalizeAssetPath(rawRef: string, baseDir: string): string {
+  const clean = rawRef.split(/[?#]/)[0]!.trim().replace(/^\.\/+/, "").replace(/^\/+/, "");
+  const combined = baseDir ? `${baseDir}/${clean}` : clean;
+  const parts: string[] = [];
+  for (const seg of combined.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      parts.pop();
+    } else {
+      parts.push(seg);
+    }
+  }
+  return parts.join("/");
+}
+
+function lookupWorkspaceAsset(
+  rawRef: string,
+  files: Readonly<Record<string, string>>,
+  baseDir: string,
+): { readonly path: string; readonly content: string } | null {
+  if (/^(https?:|data:|blob:|\/\/)/i.test(rawRef.trim())) {
+    return null;
+  }
+  const clean = rawRef.split(/[?#]/)[0]!.trim().replace(/^\.\/+/, "").replace(/^\/+/, "");
+  const candidates = [
+    normalizeAssetPath(rawRef, baseDir),
+    clean,
+    `preview/${clean}`,
+  ];
+  for (const cand of candidates) {
+    if (cand && Object.prototype.hasOwnProperty.call(files, cand)) {
+      return { path: cand, content: files[cand]! };
+    }
+  }
+  return null;
+}
+
+function buildErrorBridgeScript(generation: number): string {
+  return `<script data-veles-error-bridge="true">
+window.addEventListener("error", function(ev) {
+  parent.postMessage({ channel: "veles:preview", generation: ${generation}, type: "preview_error", message: String(ev.message || ev.error || "Runtime error") }, "*");
+});
+window.addEventListener("unhandledrejection", function(ev) {
+  parent.postMessage({ channel: "veles:preview", generation: ${generation}, type: "preview_error", message: "Unhandled rejection: " + String(ev.reason) }, "*");
+});
+</script>`;
+}
+
+/**
+ * Resolves relative workspace assets (`style.css`, `script.js`, `.svg`/data-URL images)
+ * from `bundle.files` and inlines them into `srcdoc` so multi-file apps and games
+ * execute inside `<iframe sandbox="allow-scripts">` without a virtual HTTP server.
+ */
+export function compileMultiFileSrcdoc(
+  bundle: PreviewArtifactBundle,
+  generation = 1,
+): string {
+  const rawHtml = bundle.entryHtml;
+  if (rawHtml.trim().startsWith("<svg")) {
+    return `<!doctype html><html><head><meta charset="utf-8"/><style>html,body{margin:0;height:100%;display:flex;align-items:center;justify-content:center;background:#101c25;color:#dbe5e4;}</style></head><body>${rawHtml}</body></html>`;
+  }
+
+  const entryPath = bundle.entryPath ?? "index.html";
+  const slashIdx = entryPath.lastIndexOf("/");
+  const baseDir = slashIdx >= 0 ? entryPath.slice(0, slashIdx) : "";
+  let inlinedAny = false;
+
+  // 1. Inline relative <link rel="stylesheet" href="...">
+  let compiled = rawHtml.replace(/<link\b[^>]*>/gi, (tag) => {
+    const hrefMatch = /\bhref=["']([^"']+)["']/i.exec(tag);
+    if (!hrefMatch) return tag;
+    const isStylesheet =
+      /\brel=["']stylesheet["']/i.test(tag) || hrefMatch[1]!.endsWith(".css");
+    if (!isStylesheet) return tag;
+    const asset = lookupWorkspaceAsset(hrefMatch[1]!, bundle.files, baseDir);
+    if (!asset) return tag;
+    inlinedAny = true;
+    return `<style data-veles-path="${asset.path}">\n${asset.content}\n</style>`;
+  });
+
+  // 2. Inline relative <script src="..."></script>
+  compiled = compiled.replace(
+    /<script\b([^>]*)\bsrc=["']([^"']+)["']([^>]*)>\s*<\/script>/gi,
+    (full, pre, src, post) => {
+      const asset = lookupWorkspaceAsset(String(src), bundle.files, baseDir);
+      if (!asset) return full;
+      inlinedAny = true;
+      const attrs = `${String(pre)} ${String(post)}`.trim();
+      const extraAttrs = attrs ? ` ${attrs}` : "";
+      return `<script data-veles-path="${asset.path}"${extraAttrs}>\n${asset.content}\n</script>`;
+    },
+  );
+
+  // 3. Inline relative <img src="..."> when target is a workspace SVG or data URL
+  compiled = compiled.replace(
+    /<img\b([^>]*)\bsrc=["']([^"']+)["']([^>]*)>/gi,
+    (full, pre, src, post) => {
+      const asset = lookupWorkspaceAsset(String(src), bundle.files, baseDir);
+      if (!asset) return full;
+      const dataUrl = asset.content.trim().startsWith("data:")
+        ? asset.content.trim()
+        : asset.path.endsWith(".svg") || asset.content.trim().startsWith("<svg")
+          ? `data:image/svg+xml;utf8,${encodeURIComponent(asset.content)}`
+          : null;
+      if (!dataUrl) return full;
+      inlinedAny = true;
+      return `<img${String(pre)}src="${dataUrl}" data-veles-path="${asset.path}"${String(post)}>`;
+    },
+  );
+
+  if (inlinedAny) {
+    const bridge = buildErrorBridgeScript(generation);
+    if (/<head\b[^>]*>/i.test(compiled)) {
+      compiled = compiled.replace(/<head\b[^>]*>/i, (m) => `${m}\n${bridge}`);
+    } else {
+      compiled = `${bridge}\n${compiled}`;
+    }
+  }
+
+  return compiled;
 }
 
 export interface PreviewRuntimeDiagnostic {
@@ -154,7 +277,7 @@ export class PreviewSandboxHost {
     };
 
     frame.onLoad = sendHostInit;
-    frame.srcdoc = bundle.entryHtml;
+    frame.srcdoc = compileMultiFileSrcdoc(bundle, activeGen);
     this.iframe = frame;
 
     // Push virtual file map immediately (for sync test doubles) and on iframe load (real browser srcdoc)

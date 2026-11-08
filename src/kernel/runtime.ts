@@ -83,26 +83,129 @@ export interface WorkerRuntimeEvent {
   readonly detail?: Record<string, unknown>;
 }
 
+export interface ContextBuildOptions {
+  /** If set, isolates context strictly to a single runId (e.g. child subagent run). */
+  readonly isolateToRunId?: RunId;
+  /** Number of most-recent runs to keep with full uncompressed tool outputs (default: 2). */
+  readonly hotRunWindow?: number;
+  /** Current workspace file tree (path -> sha256) injected as Layer 1 system context. */
+  readonly fileTree?: Readonly<Record<string, string>>;
+  /** Optional character budget (~4 chars per token; default 48_000 chars ~ 12k tokens). */
+  readonly maxCharBudget?: number;
+}
+
+export interface AgentKernelRuntimeOptions {
+  readonly multiTurnWorkspaceContext?: boolean;
+  readonly hotRunWindow?: number;
+}
+
 /**
- * Reconstructs LLM conversation messages strictly from committed `RunJournalRecord[]`.
- * Uncommitted streaming deltas never enter context (`!INVARIANT [KERN-INV-01]`).
+ * 4-Layer Tiered Context Compiler reconstructing LLM conversation messages strictly from
+ * committed `RunJournalRecord[]` and OPFS file tree (`!INVARIANT [KERN-INV-01]`).
+ * - Layer 1: Live OPFS Workspace Manifest (`preview/`, `assets/`, `scripts/`, `notes/`)
+ * - Layer 3: Folded Prior Runs (Chain-of-Draft compression for runs older than `hotRunWindow`)
+ * - Layer 4: Active Run & Last K=2 Hot Runs (uncompressed tool arguments and outputs)
  */
 export class ContextBuilder {
   public static buildMessages(
     records: readonly RunJournalRecord[],
-    runId?: RunId,
+    runIdOrOptions?: RunId | ContextBuildOptions,
   ): ChatMessage[] {
+    const opts: ContextBuildOptions =
+      typeof runIdOrOptions === "string"
+        ? { isolateToRunId: runIdOrOptions }
+        : (runIdOrOptions ?? {});
+
+    const { runOrder, byRun } = ContextBuilder.groupRecordsByRun(records, opts);
+    const hotWindow = opts.hotRunWindow ?? 2;
+    const hotRunIds = new Set(runOrder.slice(-hotWindow));
     const messages: ChatMessage[] = [];
-    for (const rec of records) {
-      if (runId !== undefined && rec.runId !== runId) continue;
-      ContextBuilder.appendRecordMessage(messages, rec);
+
+    if (opts.fileTree) {
+      messages.push({
+        role: "system",
+        content: ContextBuilder.formatWorkspaceHeader(opts.fileTree),
+      });
+    }
+
+    for (const rId of runOrder) {
+      const recs = byRun.get(rId) ?? [];
+      const isHot = hotRunIds.has(rId);
+      for (const rec of recs) {
+        ContextBuilder.appendRecordMessage(messages, rec, isHot);
+      }
+    }
+
+    if (opts.maxCharBudget !== undefined) {
+      return ContextBuilder.enforceCharBudget(messages, opts.maxCharBudget);
     }
     return messages;
+  }
+
+  private static groupRecordsByRun(
+    records: readonly RunJournalRecord[],
+    opts: ContextBuildOptions,
+  ): { runOrder: RunId[]; byRun: Map<RunId, RunJournalRecord[]> } {
+    const runOrder: RunId[] = [];
+    const byRun = new Map<RunId, RunJournalRecord[]>();
+    for (const rec of records) {
+      if (opts.isolateToRunId !== undefined && rec.runId !== opts.isolateToRunId) {
+        continue;
+      }
+      if (
+        opts.isolateToRunId === undefined &&
+        typeof rec.payload.parentRunId === "string"
+      ) {
+        continue;
+      }
+      let list = byRun.get(rec.runId);
+      if (!list) {
+        list = [];
+        byRun.set(rec.runId, list);
+        runOrder.push(rec.runId);
+      }
+      list.push(rec);
+    }
+    return { runOrder, byRun };
+  }
+
+  private static formatWorkspaceHeader(
+    fileTree: Readonly<Record<string, string>>,
+  ): string {
+    const paths = Object.keys(fileTree).sort();
+    const treeLines =
+      paths.length === 0
+        ? "  (empty workspace)"
+        : paths.map((p) => `  - ${p} [sha256:${fileTree[p]!.slice(0, 8)}]`).join("\n");
+    return [
+      "You are the Veles Browser-Native Agent.",
+      "Workspace folders: `preview/` (live HTML/CSS/JS/SVG rendered in sandbox), `assets/` (images/media), `scripts/` (CLI/gateway scripts), `notes/` (plans/memory).",
+      "Current Committed OPFS Workspace Tree:",
+      treeLines,
+    ].join("\n");
+  }
+
+  private static enforceCharBudget(
+    messages: ChatMessage[],
+    maxChars: number,
+  ): ChatMessage[] {
+    let total = messages.reduce((sum, m) => sum + m.content.length, 0);
+    if (total <= maxChars || messages.length <= 2) return messages;
+    const hasSystem = messages[0]?.role === "system";
+    const startIdx = hasSystem ? 1 : 0;
+    const result = [...messages];
+    let idx = startIdx;
+    while (total > maxChars && idx < result.length - 2) {
+      total -= result[idx]!.content.length;
+      result.splice(idx, 1);
+    }
+    return result;
   }
 
   private static appendRecordMessage(
     messages: ChatMessage[],
     rec: RunJournalRecord,
+    isHotRun = true,
   ): void {
     const p = rec.payload;
     if (rec.type === "RunCreated" && typeof p.prompt === "string") {
@@ -117,13 +220,36 @@ export class ContextBuilder {
       (rec.type === "ToolIntentLogged" || rec.type === "ToolDenied") &&
       typeof p.toolName === "string"
     ) {
-      ContextBuilder.appendToolIntentOrDenied(messages, rec.type, p, p.toolName);
+      const rawArgs =
+        typeof p.args === "object" && p.args !== null
+          ? (p.args as Record<string, unknown>)
+          : {};
+      const compactArgs =
+        !isHotRun &&
+        typeof rawArgs.content === "string" &&
+        rawArgs.content.length > 120
+          ? {
+              ...rawArgs,
+              content: `<folded ${rawArgs.content.length} chars; read from OPFS if needed>`,
+            }
+          : rawArgs;
+      ContextBuilder.appendToolIntentOrDenied(
+        messages,
+        rec.type,
+        p,
+        p.toolName,
+        compactArgs,
+      );
       return;
     }
     if (rec.type === "ToolResultCommitted" && typeof p.outputText === "string") {
+      const text =
+        !isHotRun && p.outputText.length > 200
+          ? `${p.outputText.slice(0, 120)}... [folded ${p.outputText.length} chars]`
+          : p.outputText;
       messages.push({
         role: "tool",
-        content: p.outputText,
+        content: text,
         toolCallId: typeof p.toolCallId === "string" ? p.toolCallId : undefined,
       });
       return;
@@ -138,6 +264,7 @@ export class ContextBuilder {
     recordType: "ToolIntentLogged" | "ToolDenied",
     p: Record<string, unknown>,
     toolName: string,
+    argsObj?: Record<string, unknown>,
   ): void {
     const callId = typeof p.toolCallId === "string" ? p.toolCallId : "call_0";
     messages.push({
@@ -147,7 +274,7 @@ export class ContextBuilder {
         {
           id: callId,
           name: toolName,
-          argumentsJson: JSON.stringify(p.args ?? {}),
+          argumentsJson: JSON.stringify(argsObj ?? p.args ?? {}),
         },
       ],
     });
@@ -225,6 +352,7 @@ export class AgentKernelRuntime {
   private readonly tools = new Map<string, ToolDefinitionSpec>();
   private readonly runConfigs = new Map<RunId, ProviderModelConfig>();
   private readonly listeners = new Set<(ev: WorkerRuntimeEvent) => void>();
+  private readonly options: AgentKernelRuntimeOptions;
   private activeAbort: AbortController | null = null;
   private activeRunId: RunId | null = null;
   private eventCounter = 0;
@@ -234,10 +362,12 @@ export class AgentKernelRuntime {
     inference: InferenceAdapter,
     toolAdapter: ToolExecutionAdapter,
     toolDefinitions: readonly ToolDefinitionSpec[] = [],
+    options: AgentKernelRuntimeOptions = {},
   ) {
     this.store = store;
     this.inference = inference;
     this.toolAdapter = toolAdapter;
+    this.options = options;
     for (const t of toolDefinitions) {
       this.tools.set(t.name, t);
     }
@@ -641,7 +771,13 @@ export class AgentKernelRuntime {
     const maxToolRounds = 5;
     for (let round = 0; round < maxToolRounds; round++) {
       const journal = await this.store.getJournal();
-      const messages = ContextBuilder.buildMessages(journal, runId);
+      const messages = this.options.multiTurnWorkspaceContext
+        ? ContextBuilder.buildMessages(journal, {
+            fileTree: await this.store.getFileTree(),
+            hotRunWindow: this.options.hotRunWindow ?? 2,
+            maxCharBudget: 48_000,
+          })
+        : ContextBuilder.buildMessages(journal, runId);
       const { assistantText, toolCalls } = await this.consumeInferenceStream(
         runId,
         config,

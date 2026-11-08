@@ -473,6 +473,58 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
       () => validateWorkerCommand({ type: "UNKNOWN_CMD" }),
       /ERR_INVALID_WORKER_COMMAND/,
     );
+
+    // 4-Layer Tiered ContextBuilder: pins OPFS file tree and folds runs older than hotRunWindow
+    const longCode = "console.log('mario');\n".repeat(20);
+    const tieredMsgs = ContextBuilder.buildMessages(
+      [
+        {
+          seq: 1,
+          eventId: "e1",
+          workspaceId: "ws",
+          runId: "run-old",
+          type: "RunCreated",
+          committedState: "created",
+          timestampMs: 1,
+          payload: { prompt: "Build Mario" },
+        },
+        {
+          seq: 2,
+          eventId: "e2",
+          workspaceId: "ws",
+          runId: "run-old",
+          type: "ToolIntentLogged",
+          committedState: "awaiting_tool",
+          timestampMs: 2,
+          payload: {
+            toolCallId: "c1",
+            toolName: "workspace.write_file",
+            args: { path: "preview/script.js", content: longCode },
+          },
+        },
+        {
+          seq: 3,
+          eventId: "e3",
+          workspaceId: "ws",
+          runId: "run-hot",
+          type: "RunCreated",
+          committedState: "created",
+          timestampMs: 3,
+          payload: { prompt: "Make Mario jump higher" },
+        },
+      ],
+      {
+        hotRunWindow: 1,
+        fileTree: { "preview/script.js": "abcdef0123456789" },
+      },
+    );
+    assert.equal(tieredMsgs[0]?.role, "system");
+    assert.ok(tieredMsgs[0]?.content.includes("preview/script.js [sha256:abcdef01]"));
+    assert.ok(
+      tieredMsgs[2]?.toolCalls?.[0]?.argumentsJson.includes(
+        "read from OPFS if needed",
+      ),
+    );
   });
 });
 

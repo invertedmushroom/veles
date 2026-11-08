@@ -559,16 +559,31 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
         (diag) => setDiagnostics((prev) => [...prev, diag]),
       );
     }
-    const gen = client.mountWorkspacePreview(sandboxHostRef.current, "index.html");
+    const candidateEntry =
+      selectedFile &&
+      (selectedFile.endsWith(".html") || selectedFile.endsWith(".svg")) &&
+      view.snapshot.files[selectedFile] !== undefined
+        ? selectedFile
+        : "index.html";
+    const gen = client.mountWorkspacePreview(
+      sandboxHostRef.current,
+      candidateEntry,
+    );
     setPreviewGen(gen);
   };
 
-  const indexHtmlHash = view.snapshot?.fileHashes["index.html"] ?? null;
+  const hasRenderableEntry = Object.keys(view.snapshot?.files ?? {}).some(
+    (p) => p.endsWith(".html") || p.endsWith(".svg"),
+  );
+  const workspaceAssetsSignature = Object.entries(view.snapshot?.fileHashes ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}:${v}`)
+    .join("|");
   useEffect(() => {
-    if (rightTab === "preview" && indexHtmlHash) {
+    if (rightTab === "preview" && hasRenderableEntry && workspaceAssetsSignature) {
       mountPreviewNow();
     }
-  }, [rightTab, indexHtmlHash]);
+  }, [rightTab, hasRenderableEntry, workspaceAssetsSignature, selectedFile]);
 
   const snap = view.snapshot;
   const isObserver = snap?.leaseMode === "ReadOnly_Observer";
