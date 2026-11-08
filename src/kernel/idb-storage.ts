@@ -242,6 +242,46 @@ export class IndexedDbJournalBackend implements JournalStorageBackend {
     return { ...raw };
   }
 
+  public async listWorkspaces(): Promise<WorkspaceMetadata[]> {
+    const db = await this.openDatabase();
+    const tx = db.transaction([STORE_WORKSPACES], "readonly");
+    const store = tx.objectStore(STORE_WORKSPACES);
+    const all = await awaitRequest(store.getAll(), "listWorkspaces");
+    await awaitTransactionComplete(tx, "listWorkspaces");
+    const result: WorkspaceMetadata[] = [];
+    for (const item of all) {
+      if (isValidMetadataShape(item)) {
+        result.push({ ...item });
+      }
+    }
+    result.sort((a, b) => a.workspaceId.localeCompare(b.workspaceId));
+    return result;
+  }
+
+  public async deleteWorkspace(workspaceId: WorkspaceId): Promise<void> {
+    const db = await this.openDatabase();
+    const tx = db.transaction(
+      [STORE_WORKSPACES, STORE_JOURNAL, STORE_TREE_MANIFESTS],
+      "readwrite",
+    );
+    const txDone = awaitTransactionComplete(tx, "deleteWorkspace");
+    try {
+      const journalStore = tx.objectStore(STORE_JOURNAL);
+      const all = await awaitRequest(journalStore.getAll(), "readJournalForDelete");
+      const existing = filterWorkspaceJournal(all, workspaceId);
+      for (const oldRec of existing) {
+        journalStore.delete([workspaceId, oldRec.seq]);
+      }
+      tx.objectStore(STORE_WORKSPACES).delete(workspaceId);
+      tx.objectStore(STORE_TREE_MANIFESTS).delete(workspaceId);
+    } catch (err) {
+      tx.abort();
+      await txDone.catch(() => {});
+      throw normalizeIdbError(err, "ERR_IDB_DELETE_WORKSPACE_FAILED");
+    }
+    await txDone;
+  }
+
   public async getJournalRecords(
     workspaceId: WorkspaceId,
   ): Promise<RunJournalRecord[]> {

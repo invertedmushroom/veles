@@ -165,6 +165,13 @@ export interface PendingApprovalSummary {
   readonly assistantText: string;
 }
 
+export interface WorkspaceSummary {
+  readonly workspaceId: WorkspaceId;
+  readonly title: string;
+  readonly headSeq: number;
+  readonly updatedAtMs: number;
+}
+
 export interface WorkspaceStateSnapshot {
   readonly workspaceId: WorkspaceId;
   readonly title: string;
@@ -180,6 +187,7 @@ export interface WorkspaceStateSnapshot {
   readonly messages: readonly ChatTurnMessage[];
   readonly pendingApproval: PendingApprovalSummary | null;
   readonly journal: readonly RunJournalRecord[];
+  readonly workspaces?: readonly WorkspaceSummary[];
 }
 
 export interface WorkerPortLike {
@@ -228,7 +236,21 @@ export type UiToWorkerRequestPayload =
         | "uncertain_tool_outcome";
     }
   | { readonly type: "EXPORT_BUNDLE" }
-  | { readonly type: "IMPORT_BUNDLE"; readonly bundle: unknown };
+  | { readonly type: "IMPORT_BUNDLE"; readonly bundle: unknown }
+  | {
+      readonly type: "SWITCH_WORKSPACE";
+      readonly workspaceId: WorkspaceId;
+      readonly title?: string;
+    }
+  | {
+      readonly type: "DELETE_WORKSPACE";
+      readonly workspaceId: WorkspaceId;
+    }
+  | {
+      readonly type: "WRITE_WORKSPACE_FILE";
+      readonly path: string;
+      readonly content: string;
+    };
 
 export interface UiToWorkerMessage {
   readonly channel: "veles:worker-port";

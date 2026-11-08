@@ -53,6 +53,8 @@ export interface AppendJournalInput<TPayload = Record<string, unknown>> {
 
 export interface JournalStorageBackend {
   getMetadata(workspaceId: WorkspaceId): Promise<WorkspaceMetadata | null>;
+  listWorkspaces?(): Promise<WorkspaceMetadata[]>;
+  deleteWorkspace?(workspaceId: WorkspaceId): Promise<void>;
   getJournalRecords(workspaceId: WorkspaceId): Promise<RunJournalRecord[]>;
   getFileTree(workspaceId: WorkspaceId): Promise<Record<string, Sha256Hex>>;
   commitAtomic(
@@ -85,6 +87,18 @@ export class InMemoryJournalBackend implements JournalStorageBackend {
   public async getMetadata(workspaceId: WorkspaceId): Promise<WorkspaceMetadata | null> {
     const m = this.metaMap.get(workspaceId);
     return m ? { ...m } : null;
+  }
+
+  public async listWorkspaces(): Promise<WorkspaceMetadata[]> {
+    return Array.from(this.metaMap.values())
+      .map((m) => ({ ...m }))
+      .sort((a, b) => a.workspaceId.localeCompare(b.workspaceId));
+  }
+
+  public async deleteWorkspace(workspaceId: WorkspaceId): Promise<void> {
+    this.metaMap.delete(workspaceId);
+    this.journalMap.delete(workspaceId);
+    this.treeMap.delete(workspaceId);
   }
 
   public async getJournalRecords(workspaceId: WorkspaceId): Promise<RunJournalRecord[]> {
@@ -140,6 +154,7 @@ export class WorkspaceKernelStore {
   private readonly journalBackend: JournalStorageBackend;
   private readonly blobStore: ContentAddressedBlobStore;
   private readonly lease: WorkspaceLease;
+  private activeWorkspaceId: WorkspaceId;
 
   constructor(
     journalBackend: JournalStorageBackend,
@@ -149,6 +164,11 @@ export class WorkspaceKernelStore {
     this.journalBackend = journalBackend;
     this.blobStore = blobStore;
     this.lease = lease;
+    this.activeWorkspaceId = lease.workspaceId;
+  }
+
+  public getActiveWorkspaceId(): WorkspaceId {
+    return this.activeWorkspaceId;
   }
 
   private assertLeaderWriteAuthority(): void {
@@ -161,19 +181,72 @@ export class WorkspaceKernelStore {
 
   public async initWorkspace(title: string): Promise<WorkspaceMetadata> {
     this.assertLeaderWriteAuthority();
-    const existing = await this.journalBackend.getMetadata(this.lease.workspaceId);
+    const existing = await this.journalBackend.getMetadata(this.activeWorkspaceId);
     if (existing !== null) return existing;
 
     const initialMeta: WorkspaceMetadata = {
-      workspaceId: this.lease.workspaceId,
+      workspaceId: this.activeWorkspaceId,
       title,
       headSeq: 0,
       activeRunId: null,
       runState: null,
       updatedAtMs: Date.now(),
     };
-    await this.journalBackend.commitAtomic(this.lease.workspaceId, initialMeta, null, {});
+    await this.journalBackend.commitAtomic(this.activeWorkspaceId, initialMeta, null, {});
     return initialMeta;
+  }
+
+  public async listWorkspaces(): Promise<WorkspaceMetadata[]> {
+    if (this.journalBackend.listWorkspaces) {
+      const list = await this.journalBackend.listWorkspaces();
+      if (list.length > 0) return list;
+    }
+    const current = await this.getMetadata();
+    return current ? [current] : [];
+  }
+
+  public async switchWorkspace(
+    workspaceId: WorkspaceId,
+    title?: string,
+  ): Promise<WorkspaceMetadata> {
+    this.assertLeaderWriteAuthority();
+    const cleanId = workspaceId.trim();
+    if (!cleanId) {
+      throw new Error("ERR_INVALID_WORKSPACE_ID: Workspace ID cannot be empty");
+    }
+    this.activeWorkspaceId = cleanId;
+    return this.initWorkspace(title?.trim() || cleanId);
+  }
+
+  public async deleteWorkspace(workspaceId: WorkspaceId): Promise<WorkspaceMetadata> {
+    this.assertLeaderWriteAuthority();
+    if (this.journalBackend.deleteWorkspace) {
+      await this.journalBackend.deleteWorkspace(workspaceId);
+    }
+    const remaining = await this.listWorkspaces();
+    const nextWs = remaining.find((w) => w.workspaceId !== workspaceId);
+    if (nextWs) {
+      this.activeWorkspaceId = nextWs.workspaceId;
+      return nextWs;
+    }
+    const fallbackId = workspaceId === "ws-alpha" ? "ws-default" : "ws-alpha";
+    this.activeWorkspaceId = fallbackId;
+    return this.initWorkspace("Alpha");
+  }
+
+  public async writeWorkspaceFile(relPath: string, content: string): Promise<void> {
+    this.assertLeaderWriteAuthority();
+    const wsId = this.activeWorkspaceId;
+    const meta = await this.journalBackend.getMetadata(wsId);
+    if (!meta) {
+      throw new Error(`ERR_WORKSPACE_NOT_FOUND: ${wsId}`);
+    }
+    const tree = await this.stageFileUpdates(wsId, { [relPath]: content });
+    const nextMeta: WorkspaceMetadata = {
+      ...meta,
+      updatedAtMs: Date.now(),
+    };
+    await this.journalBackend.commitAtomic(wsId, nextMeta, null, tree);
   }
 
   /**
@@ -182,7 +255,7 @@ export class WorkspaceKernelStore {
    */
   public async appendEvent(input: AppendJournalInput): Promise<RunJournalRecord> {
     this.assertLeaderWriteAuthority();
-    const wsId = this.lease.workspaceId;
+    const wsId = this.activeWorkspaceId;
     const meta = await this.journalBackend.getMetadata(wsId);
     if (meta === null) {
       throw new Error(`ERR_WORKSPACE_NOT_FOUND: ${wsId}`);
@@ -256,7 +329,7 @@ export class WorkspaceKernelStore {
   }
 
   public async readFileText(relPath: string): Promise<string> {
-    const tree = await this.journalBackend.getFileTree(this.lease.workspaceId);
+    const tree = await this.journalBackend.getFileTree(this.activeWorkspaceId);
     const hash = tree[relPath];
     if (!hash) {
       throw new Error(`ERR_FILE_NOT_FOUND: ${relPath}`);
@@ -265,12 +338,12 @@ export class WorkspaceKernelStore {
   }
 
   public async listFiles(): Promise<string[]> {
-    const tree = await this.journalBackend.getFileTree(this.lease.workspaceId);
+    const tree = await this.journalBackend.getFileTree(this.activeWorkspaceId);
     return Object.keys(tree).sort();
   }
 
   public async getFileTree(): Promise<Record<string, Sha256Hex>> {
-    return this.journalBackend.getFileTree(this.lease.workspaceId);
+    return this.journalBackend.getFileTree(this.activeWorkspaceId);
   }
 
   public getLeaseMode(): "ReadWrite_Leader" | "ReadOnly_Observer" {
@@ -278,15 +351,15 @@ export class WorkspaceKernelStore {
   }
 
   public async getMetadata(): Promise<WorkspaceMetadata | null> {
-    return this.journalBackend.getMetadata(this.lease.workspaceId);
+    return this.journalBackend.getMetadata(this.activeWorkspaceId);
   }
 
   public async getJournal(): Promise<RunJournalRecord[]> {
-    return this.journalBackend.getJournalRecords(this.lease.workspaceId);
+    return this.journalBackend.getJournalRecords(this.activeWorkspaceId);
   }
 
   public async exportWorkspaceBundle(): Promise<WorkspaceArchiveBundle> {
-    const wsId = this.lease.workspaceId;
+    const wsId = this.activeWorkspaceId;
     const meta = await this.journalBackend.getMetadata(wsId);
     if (!meta) throw new Error(`ERR_WORKSPACE_NOT_FOUND: ${wsId}`);
     const journal = await this.journalBackend.getJournalRecords(wsId);
@@ -364,10 +437,10 @@ export class WorkspaceKernelStore {
 
     const importedMeta: WorkspaceMetadata = {
       ...bundle.metadata,
-      workspaceId: this.lease.workspaceId,
+      workspaceId: this.activeWorkspaceId,
     };
     await this.journalBackend.replaceWorkspaceAtomic(
-      this.lease.workspaceId,
+      this.activeWorkspaceId,
       importedMeta,
       bundle.journal,
       { ...fileTree },

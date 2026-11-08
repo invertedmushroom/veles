@@ -233,6 +233,25 @@ export class KernelWorkerHost {
       await this.store.importWorkspaceBundle(req.bundle);
       return this.okSnapshotResponse(requestId);
     }
+    return this.dispatchWorkspaceRequest(requestId, req);
+  }
+
+  private async dispatchWorkspaceRequest(
+    requestId: string,
+    req: UiToWorkerRequestPayload,
+  ): Promise<WorkerToUiMessage> {
+    if (req.type === "SWITCH_WORKSPACE") {
+      await this.store.switchWorkspace(req.workspaceId, req.title);
+      return this.okSnapshotResponse(requestId);
+    }
+    if (req.type === "DELETE_WORKSPACE") {
+      await this.store.deleteWorkspace(req.workspaceId);
+      return this.okSnapshotResponse(requestId);
+    }
+    if (req.type === "WRITE_WORKSPACE_FILE") {
+      await this.store.writeWorkspaceFile(req.path, req.content);
+      return this.okSnapshotResponse(requestId);
+    }
     throw new Error("ERR_UNKNOWN_UI_REQUEST");
   }
 
@@ -391,6 +410,13 @@ export class KernelWorkerHost {
       meta.activeRunId,
       meta.runState,
     );
+    const allWorkspaces = await this.store.listWorkspaces();
+    const workspaces = allWorkspaces.map((w) => ({
+      workspaceId: w.workspaceId,
+      title: w.title,
+      headSeq: w.headSeq,
+      updatedAtMs: w.updatedAtMs,
+    }));
     return {
       workspaceId: meta.workspaceId,
       title: meta.title,
@@ -406,6 +432,7 @@ export class KernelWorkerHost {
       messages,
       pendingApproval,
       journal,
+      workspaces,
     };
   }
 

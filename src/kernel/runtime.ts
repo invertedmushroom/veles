@@ -86,12 +86,20 @@ export interface WorkerRuntimeEvent {
 export interface ContextBuildOptions {
   /** If set, isolates context strictly to a single runId (e.g. child subagent run). */
   readonly isolateToRunId?: RunId;
+  /** If set, reconstructs context strictly from runs belonging to this AgentSession ID. */
+  readonly sessionId?: string;
   /** Number of most-recent runs to keep with full uncompressed tool outputs (default: 2). */
   readonly hotRunWindow?: number;
   /** Current workspace file tree (path -> sha256) injected as Layer 1 system context. */
   readonly fileTree?: Readonly<Record<string, string>>;
   /** Optional character budget (~4 chars per token; default 48_000 chars ~ 12k tokens). */
   readonly maxCharBudget?: number;
+}
+
+export interface StartRunOptions {
+  readonly sessionId?: string;
+  readonly parentSessionId?: string;
+  readonly allowedTools?: readonly string[];
 }
 
 export interface AgentKernelRuntimeOptions {
@@ -146,18 +154,11 @@ export class ContextBuilder {
     records: readonly RunJournalRecord[],
     opts: ContextBuildOptions,
   ): { runOrder: RunId[]; byRun: Map<RunId, RunJournalRecord[]> } {
+    const allowedRuns = ContextBuilder.resolveAllowedSessionRuns(records, opts);
     const runOrder: RunId[] = [];
     const byRun = new Map<RunId, RunJournalRecord[]>();
     for (const rec of records) {
-      if (opts.isolateToRunId !== undefined && rec.runId !== opts.isolateToRunId) {
-        continue;
-      }
-      if (
-        opts.isolateToRunId === undefined &&
-        typeof rec.payload.parentRunId === "string"
-      ) {
-        continue;
-      }
+      if (!allowedRuns.has(rec.runId)) continue;
       let list = byRun.get(rec.runId);
       if (!list) {
         list = [];
@@ -167,6 +168,26 @@ export class ContextBuilder {
       list.push(rec);
     }
     return { runOrder, byRun };
+  }
+
+  private static resolveAllowedSessionRuns(
+    records: readonly RunJournalRecord[],
+    opts: ContextBuildOptions,
+  ): Set<RunId> {
+    if (opts.isolateToRunId !== undefined) {
+      return new Set<RunId>([opts.isolateToRunId]);
+    }
+    const allowed = new Set<RunId>();
+    for (const rec of records) {
+      if (opts.sessionId !== undefined) {
+        if (rec.type === "RunCreated" && rec.payload.sessionId === opts.sessionId) {
+          allowed.add(rec.runId);
+        }
+      } else if (typeof rec.payload.parentRunId !== "string") {
+        allowed.add(rec.runId);
+      }
+    }
+    return allowed;
   }
 
   private static formatWorkspaceHeader(
@@ -191,15 +212,31 @@ export class ContextBuilder {
   ): ChatMessage[] {
     let total = messages.reduce((sum, m) => sum + m.content.length, 0);
     if (total <= maxChars || messages.length <= 2) return messages;
-    const hasSystem = messages[0]?.role === "system";
-    const startIdx = hasSystem ? 1 : 0;
+    const startIdx = messages[0]?.role === "system" ? 1 : 0;
+    const activeTurnStart = ContextBuilder.findLastUserTurnIndex(messages, startIdx);
     const result = [...messages];
-    let idx = startIdx;
-    while (total > maxChars && idx < result.length - 2) {
-      total -= result[idx]!.content.length;
-      result.splice(idx, 1);
+    let limitIdx = activeTurnStart > startIdx ? activeTurnStart : result.length - 1;
+    while (total > maxChars && startIdx < limitIdx) {
+      const removed = result.splice(startIdx, 1)[0]!;
+      total -= removed.content.length;
+      limitIdx -= 1;
+      while (startIdx < limitIdx && result[startIdx]?.role === "tool") {
+        const orphanTool = result.splice(startIdx, 1)[0]!;
+        total -= orphanTool.content.length;
+        limitIdx -= 1;
+      }
     }
     return result;
+  }
+
+  private static findLastUserTurnIndex(
+    messages: readonly ChatMessage[],
+    minIndex: number,
+  ): number {
+    for (let i = messages.length - 1; i >= minIndex; i--) {
+      if (messages[i]?.role === "user") return i;
+    }
+    return messages.length - 1;
   }
 
   private static appendRecordMessage(
@@ -351,6 +388,7 @@ export class AgentKernelRuntime {
   private readonly toolAdapter: ToolExecutionAdapter;
   private readonly tools = new Map<string, ToolDefinitionSpec>();
   private readonly runConfigs = new Map<RunId, ProviderModelConfig>();
+  private readonly runOptions = new Map<RunId, StartRunOptions>();
   private readonly listeners = new Set<(ev: WorkerRuntimeEvent) => void>();
   private readonly options: AgentKernelRuntimeOptions;
   private activeAbort: AbortController | null = null;
@@ -523,19 +561,22 @@ export class AgentKernelRuntime {
     runId: RunId,
     prompt: string,
     providerConfig: ProviderModelConfig,
+    runOpts: StartRunOptions = {},
   ): Promise<RunState> {
     const isolatedConfig: ProviderModelConfig = { ...providerConfig };
     this.runConfigs.set(runId, isolatedConfig);
+    this.runOptions.set(runId, { ...runOpts });
     const abortController = new AbortController();
     this.activeRunId = runId;
     this.activeAbort = abortController;
 
     try {
-      await this.transitionToInferring(runId, prompt, isolatedConfig);
+      await this.transitionToInferring(runId, prompt, isolatedConfig, runOpts);
       return await this.executeInferenceCycle(
         runId,
         isolatedConfig,
         abortController.signal,
+        runOpts,
       );
     } catch (err) {
       return await this.handleRunCycleFailure(runId, abortController.signal, err);
@@ -733,6 +774,7 @@ export class AgentKernelRuntime {
     runId: RunId,
     prompt: string,
     config: ProviderModelConfig,
+    runOpts: StartRunOptions = {},
   ): Promise<void> {
     await this.store.appendEvent({
       eventId: this.nextEventId(runId, "created"),
@@ -744,6 +786,9 @@ export class AgentKernelRuntime {
         providerId: config.providerId,
         baseUrl: config.baseUrl,
         model: config.model,
+        ...(runOpts.sessionId ? { sessionId: runOpts.sessionId } : {}),
+        ...(runOpts.parentSessionId ? { parentSessionId: runOpts.parentSessionId } : {}),
+        ...(runOpts.allowedTools ? { allowedTools: [...runOpts.allowedTools] } : {}),
       },
     });
     await this.store.appendEvent({
@@ -767,22 +812,27 @@ export class AgentKernelRuntime {
     runId: RunId,
     config: ProviderModelConfig,
     signal: AbortSignal,
+    runOpts?: StartRunOptions,
   ): Promise<RunState> {
+    const resolvedOpts = runOpts ?? this.runOptions.get(runId) ?? {};
     const maxToolRounds = 5;
     for (let round = 0; round < maxToolRounds; round++) {
       const journal = await this.store.getJournal();
-      const messages = this.options.multiTurnWorkspaceContext
-        ? ContextBuilder.buildMessages(journal, {
-            fileTree: await this.store.getFileTree(),
-            hotRunWindow: this.options.hotRunWindow ?? 2,
-            maxCharBudget: 48_000,
-          })
-        : ContextBuilder.buildMessages(journal, runId);
+      const messages =
+        resolvedOpts.sessionId !== undefined || this.options.multiTurnWorkspaceContext
+          ? ContextBuilder.buildMessages(journal, {
+              sessionId: resolvedOpts.sessionId,
+              fileTree: await this.store.getFileTree(),
+              hotRunWindow: this.options.hotRunWindow ?? 2,
+              maxCharBudget: 48_000,
+            })
+          : ContextBuilder.buildMessages(journal, runId);
       const { assistantText, toolCalls } = await this.consumeInferenceStream(
         runId,
         config,
         messages,
         signal,
+        resolvedOpts.allowedTools,
       );
 
       if (toolCalls.length === 0) {
@@ -795,6 +845,7 @@ export class AgentKernelRuntime {
             assistantText,
             providerId: config.providerId,
             model: config.model,
+            ...(resolvedOpts.sessionId ? { sessionId: resolvedOpts.sessionId } : {}),
           },
         });
         this.emit({ type: "STATE_CHANGED", runId, state: "completed" });
@@ -806,6 +857,7 @@ export class AgentKernelRuntime {
         toolCalls[0]!,
         assistantText,
         signal,
+        resolvedOpts.allowedTools,
       );
       if (nextState !== "inferring") {
         return nextState;
@@ -819,13 +871,17 @@ export class AgentKernelRuntime {
     config: ProviderModelConfig,
     messages: readonly ChatMessage[],
     signal: AbortSignal,
+    allowedTools?: readonly string[],
   ): Promise<{ assistantText: string; toolCalls: ToolCallSpec[] }> {
     let assistantText = "";
     let latestToolCalls: ToolCallSpec[] = [];
+    const availableTools = allowedTools
+      ? Array.from(this.tools.values()).filter((t) => allowedTools.includes(t.name))
+      : Array.from(this.tools.values());
     const stream = this.inference.streamChat({
       config,
       messages,
-      tools: Array.from(this.tools.values()),
+      tools: availableTools,
       signal,
     });
 
@@ -851,7 +907,13 @@ export class AgentKernelRuntime {
     call: ToolCallSpec,
     assistantText: string,
     signal: AbortSignal,
+    allowedTools?: readonly string[],
   ): Promise<RunState> {
+    if (allowedTools && !allowedTools.includes(call.name)) {
+      throw new Error(
+        `ERR_TOOL_PERMISSION_DENIED: Tool '${call.name}' is not in session allowedTools`,
+      );
+    }
     const spec = this.tools.get(call.name);
     const effectClass: ToolEffectClass = spec?.effectClass ?? "non_idempotent";
     const args = parseToolArgs(call.argumentsJson);

@@ -238,6 +238,44 @@ export class VelesAppClient {
     return this.applySnapshotFromResponse(res);
   }
 
+  public async switchWorkspace(
+    workspaceId: string,
+    title?: string,
+  ): Promise<WorkspaceStateSnapshot> {
+    this.streamingDraftText = "";
+    this.lastError = null;
+    const res = await this.sendRequest({
+      type: "SWITCH_WORKSPACE",
+      workspaceId,
+      title,
+    });
+    return this.applySnapshotFromResponse(res);
+  }
+
+  public async deleteWorkspace(
+    workspaceId: string,
+  ): Promise<WorkspaceStateSnapshot> {
+    this.streamingDraftText = "";
+    this.lastError = null;
+    const res = await this.sendRequest({
+      type: "DELETE_WORKSPACE",
+      workspaceId,
+    });
+    return this.applySnapshotFromResponse(res);
+  }
+
+  public async uploadWorkspaceFile(
+    path: string,
+    content: string,
+  ): Promise<WorkspaceStateSnapshot> {
+    const res = await this.sendRequest({
+      type: "WRITE_WORKSPACE_FILE",
+      path,
+      content,
+    });
+    return this.applySnapshotFromResponse(res);
+  }
+
   /**
    * Mounts the committed workspace files into the isolated `<iframe sandbox="allow-scripts">`
    * preview host (`!INVARIANT [SEC-INV-01]`).

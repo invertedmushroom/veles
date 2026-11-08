@@ -64,13 +64,16 @@ const PROVIDER_PRESETS: readonly ProviderModelConfigSpec[] = [
 ];
 
 function createDomSandboxEnvironment(
-  container: HTMLElement,
+  getContainer: () => HTMLElement | null,
 ): SandboxEnvironmentLike {
   return {
     createIframe(): SandboxIframeLike {
       const iframe = document.createElement("iframe");
-      container.innerHTML = "";
-      container.appendChild(iframe);
+      const container = getContainer();
+      if (container) {
+        container.innerHTML = "";
+        container.appendChild(iframe);
+      }
       return {
         get sandbox() {
           return iframe.getAttribute("sandbox") ?? "";
@@ -108,11 +111,33 @@ function createDomSandboxEnvironment(
   };
 }
 
+function classifyFolderGroup(relPath: string): string {
+  if (relPath.startsWith("preview/") || relPath.endsWith(".html")) {
+    return "🎨 preview/";
+  }
+  if (
+    relPath.startsWith("assets/") ||
+    /\.(svg|png|jpg|jpeg|webp|gif|css)$/i.test(relPath)
+  ) {
+    return "🖼️ assets/";
+  }
+  if (relPath.startsWith("scripts/") || /\.(js|ts|mjs)$/i.test(relPath)) {
+    return "⚙️ scripts/";
+  }
+  if (relPath.startsWith("notes/") || /\.(md|txt|json)$/i.test(relPath)) {
+    return "📋 notes/";
+  }
+  return "📁 workspace/";
+}
+
 function TopAuthorityBar({
   snap,
   provider,
   persisted,
   onSelectPreset,
+  onSwitchWorkspace,
+  onCreateWorkspace,
+  onDeleteWorkspace,
   onExport,
   onImportJson,
 }: {
@@ -120,11 +145,15 @@ function TopAuthorityBar({
   readonly provider: ProviderModelConfigSpec;
   readonly persisted: boolean;
   readonly onSelectPreset: (preset: ProviderModelConfigSpec) => void;
+  readonly onSwitchWorkspace: (workspaceId: string, title?: string) => void;
+  readonly onCreateWorkspace: () => void;
+  readonly onDeleteWorkspace: () => void;
   readonly onExport: () => void;
   readonly onImportJson: () => void;
 }) {
   const isLeader = snap?.leaseMode !== "ReadOnly_Observer";
   const gwId = snap?.gatewayInstanceId ?? "browser-local-v1";
+  const workspaces = snap?.workspaces ?? [];
 
   return (
     <header className="workspace-toolbar" aria-label="System Authority and Telemetry Bar">
@@ -132,6 +161,52 @@ function TopAuthorityBar({
       <span className="telemetry-pill" title="Active Workspace">
         Workspace: <strong>{snap?.title ?? "Initializing..."}</strong>
       </span>
+      <select
+        aria-label="Switch Workspace"
+        value={snap?.workspaceId ?? "ws-alpha"}
+        disabled={!isLeader}
+        onChange={(ev) => {
+          const found = workspaces.find((w) => w.workspaceId === ev.target.value);
+          onSwitchWorkspace(ev.target.value, found?.title);
+        }}
+        style={{
+          background: "#101c25",
+          color: "#dbe5e4",
+          border: "1px solid #30434b",
+          borderRadius: "4px",
+          padding: "3px 6px",
+          fontSize: "12px",
+        }}
+      >
+        {workspaces.length === 0 && (
+          <option value={snap?.workspaceId ?? "ws-alpha"}>
+            {snap?.title ?? "Alpha"}
+          </option>
+        )}
+        {workspaces.map((w) => (
+          <option key={w.workspaceId} value={w.workspaceId}>
+            {w.title} (#{w.headSeq})
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        className="wb-btn"
+        disabled={!isLeader}
+        onClick={onCreateWorkspace}
+        title="Create a new isolated workspace"
+      >
+        + New Workspace
+      </button>
+      <button
+        type="button"
+        className="wb-btn"
+        disabled={!isLeader}
+        onClick={onDeleteWorkspace}
+        title="Delete current workspace"
+      >
+        🗑 Delete
+      </button>
       <span
         className={`telemetry-pill ${isLeader ? "leader" : "observer"}`}
         title="Web Locks Multi-Tab Authority (Scenario 5)"
@@ -211,6 +286,7 @@ function LeftWorkspaceAndJournalPane({
   isObserver,
   onSelectFile,
   onSelectRecord,
+  onUploadFile,
   onTriggerChaos,
 }: {
   readonly snap: WorkspaceStateSnapshot | null;
@@ -219,12 +295,14 @@ function LeftWorkspaceAndJournalPane({
   readonly isObserver: boolean;
   readonly onSelectFile: (path: string) => void;
   readonly onSelectRecord: (rec: RunJournalRecord) => void;
+  readonly onUploadFile: (path: string, content: string) => void;
   readonly onTriggerChaos: (
     scenario: "quota_exceeded" | "drop_stream_mid_inference" | "uncertain_tool_outcome",
   ) => void;
 }) {
   const filePaths = Object.keys(snap?.files ?? {}).sort();
   const journal = [...(snap?.journal ?? [])].reverse();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   return (
     <>
@@ -236,7 +314,31 @@ function LeftWorkspaceAndJournalPane({
         <div className="section-box">
           <div className="section-title">
             <span>📁 Content-Addressed Files (OPFS)</span>
-            <span>SHA-256</span>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <input
+                ref={fileInputRef}
+                type="file"
+                style={{ display: "none" }}
+                onChange={(ev) => {
+                  const file = ev.target.files?.[0];
+                  if (!file) return;
+                  void file.text().then((txt) => {
+                    onUploadFile(`assets/${file.name}`, txt);
+                  });
+                  ev.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                className="wb-btn"
+                disabled={isObserver}
+                onClick={() => fileInputRef.current?.click()}
+                style={{ padding: "2px 6px", fontSize: "11px" }}
+              >
+                + Upload File
+              </button>
+              <span>SHA-256</span>
+            </div>
           </div>
           <ul className="item-list">
             {filePaths.length === 0 && (
@@ -246,13 +348,19 @@ function LeftWorkspaceAndJournalPane({
             )}
             {filePaths.map((path) => {
               const hash = snap?.fileHashes[path] ?? "";
+              const groupBadge = classifyFolderGroup(path);
               return (
                 <li
                   key={path}
                   className={`item-row${selectedFile === path ? " active" : ""}`}
                   onClick={() => onSelectFile(path)}
                 >
-                  <span>{path}</span>
+                  <span>
+                    <small style={{ color: "#7f9992", marginRight: 6 }}>
+                      {groupBadge}
+                    </small>
+                    {path}
+                  </span>
                   <span className="hash-badge">{hash.slice(0, 8)}…</span>
                 </li>
               );
@@ -555,7 +663,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     if (!container || !view.snapshot) return;
     if (!sandboxHostRef.current) {
       sandboxHostRef.current = new PreviewSandboxHost(
-        createDomSandboxEnvironment(container),
+        createDomSandboxEnvironment(() => iframeHostContainerRef.current),
         (diag) => setDiagnostics((prev) => [...prev, diag]),
       );
     }
@@ -565,6 +673,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
       view.snapshot.files[selectedFile] !== undefined
         ? selectedFile
         : "index.html";
+    setDiagnostics([]);
     const gen = client.mountWorkspacePreview(
       sandboxHostRef.current,
       candidateEntry,
@@ -575,25 +684,52 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   const hasRenderableEntry = Object.keys(view.snapshot?.files ?? {}).some(
     (p) => p.endsWith(".html") || p.endsWith(".svg"),
   );
-  const workspaceAssetsSignature = Object.entries(view.snapshot?.fileHashes ?? {})
+  const workspaceAssetsSignature = `${view.snapshot?.workspaceId ?? ""}|${Object.entries(
+    view.snapshot?.fileHashes ?? {},
+  )
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, v]) => `${k}:${v}`)
-    .join("|");
+    .join("|")}`;
   useEffect(() => {
-    if (rightTab === "preview" && hasRenderableEntry && workspaceAssetsSignature) {
+    if (hasRenderableEntry && workspaceAssetsSignature) {
       mountPreviewNow();
+    } else if (iframeHostContainerRef.current) {
+      iframeHostContainerRef.current.innerHTML = "";
     }
-  }, [rightTab, hasRenderableEntry, workspaceAssetsSignature, selectedFile]);
+  }, [hasRenderableEntry, workspaceAssetsSignature, selectedFile]);
 
   const snap = view.snapshot;
   const isObserver = snap?.leaseMode === "ReadOnly_Observer";
   const activeFilePath = selectedFile ?? Object.keys(snap?.files ?? {})[0] ?? null;
   const activeFileContent = activeFilePath ? snap?.files[activeFilePath] : null;
   const activeFileHash = activeFilePath ? snap?.fileHashes[activeFilePath] : null;
+  const latestPreviewError = [...diagnostics]
+    .reverse()
+    .find((d) => d.type === "preview_error");
 
   const handleRunPrompt = () => {
-    if (!promptInput.trim() || isObserver) return;
-    void client.startRun(`run-${Date.now()}`, promptInput.trim());
+    if (isObserver) return;
+    const trimmed = promptInput.trim();
+    const fallbackPrompt =
+      [...(snap?.messages ?? [])].reverse().find((m) => m.role === "user")
+        ?.content ?? "";
+    const effectivePrompt = trimmed || fallbackPrompt;
+    if (!effectivePrompt) return;
+    setPromptInput("");
+    void client.startRun(`run-${Date.now()}`, effectivePrompt);
+  };
+
+  const handleCreateWorkspace = () => {
+    const title = window.prompt("New workspace name:", `Workspace ${(snap?.workspaces?.length ?? 1) + 1}`);
+    if (!title || !title.trim()) return;
+    const cleanTitle = title.trim();
+    const id = `ws-${cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${Date.now().toString(36).slice(-4)}`;
+    void client.switchWorkspace(id, cleanTitle);
+  };
+
+  const handleDeleteWorkspace = () => {
+    if (!snap) return;
+    void client.deleteWorkspace(snap.workspaceId);
   };
 
   const handleExport = () => {
@@ -642,62 +778,91 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
         </div>
       </div>
       <div className="pane-body">
-        {rightTab === "code" ? (
-          <>
+        <div
+          style={{
+            display: rightTab === "code" ? "flex" : "none",
+            flexDirection: "column",
+            gap: 10,
+            flex: 1,
+          }}
+        >
+          <div className="section-box">
+            <div className="section-title">
+              <span>File: {activeFilePath ?? "(none)"}</span>
+              <span className="hash-badge">
+                SHA-256: {activeFileHash ?? "n/a"}
+              </span>
+            </div>
+            <pre className="code-pre">
+              {activeFileContent ?? "// Run prompt to generate OPFS files"}
+            </pre>
+          </div>
+          {selectedRecord && (
             <div className="section-box">
               <div className="section-title">
-                <span>File: {activeFilePath ?? "(none)"}</span>
-                <span className="hash-badge">
-                  SHA-256: {activeFileHash ?? "n/a"}
+                <span>
+                  Journal Record #{selectedRecord.seq} ({selectedRecord.type})
                 </span>
+                <span className="hash-badge">{selectedRecord.committedState}</span>
               </div>
               <pre className="code-pre">
-                {activeFileContent ?? "// Run prompt to generate OPFS files"}
+                {JSON.stringify(selectedRecord, null, 2)}
               </pre>
             </div>
-            {selectedRecord && (
-              <div className="section-box">
-                <div className="section-title">
-                  <span>
-                    Journal Record #{selectedRecord.seq} ({selectedRecord.type})
-                  </span>
-                  <span className="hash-badge">{selectedRecord.committedState}</span>
-                </div>
-                <pre className="code-pre">
-                  {JSON.stringify(selectedRecord, null, 2)}
-                </pre>
-              </div>
-            )}
-          </>
-        ) : (
-          <>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span className="telemetry-pill leader">
-                🔒 Origin: null (&lt;iframe sandbox=&quot;allow-scripts&quot;&gt; · IndexedDB/OPFS Blocked)
-              </span>
-              <button type="button" className="wb-btn" onClick={mountPreviewNow}>
-                Remount Preview
-              </button>
-            </div>
-            <div ref={iframeHostContainerRef} className="preview-frame-container" />
-            <div className="section-box">
-              <div className="section-title">
-                <span>Preview postMessage Console (veles:preview)</span>
+          )}
+        </div>
+        <div
+          style={{
+            display: rightTab === "preview" ? "flex" : "none",
+            flexDirection: "column",
+            gap: 10,
+            flex: 1,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span className="telemetry-pill leader">
+              🔒 Origin: null (&lt;iframe sandbox=&quot;allow-scripts&quot;&gt; · IndexedDB/OPFS Blocked)
+            </span>
+            <button type="button" className="wb-btn" onClick={mountPreviewNow}>
+              Remount Preview
+            </button>
+          </div>
+          <div ref={iframeHostContainerRef} className="preview-frame-container" />
+          <div className="section-box">
+            <div className="section-title">
+              <span>Preview postMessage Console (veles:preview)</span>
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                {latestPreviewError && (
+                  <button
+                    type="button"
+                    className="wb-btn"
+                    disabled={isObserver}
+                    onClick={() => {
+                      void client.startRun(
+                        `run-fix-${Date.now()}`,
+                        `Fix this runtime error in the preview: ${latestPreviewError.message}`,
+                      );
+                    }}
+                    style={{ padding: "2px 6px", fontSize: "11px" }}
+                  >
+                    🔧 Fix Error with Agent
+                  </button>
+                )}
                 <span>Generation #{previewGen}</span>
               </div>
-              <div className="console-box">
-                {diagnostics.length === 0 && (
-                  <div>Waiting for opaque-origin postMessage diagnostics...</div>
-                )}
-                {diagnostics.map((d, i) => (
-                  <div key={i}>
-                    [{d.type} · gen #{d.generation}] {d.message}
-                  </div>
-                ))}
-              </div>
             </div>
-          </>
-        )}
+            <div className="console-box">
+              {diagnostics.length === 0 && (
+                <div>Waiting for opaque-origin postMessage diagnostics...</div>
+              )}
+              {diagnostics.map((d, i) => (
+                <div key={i}>
+                  [{d.type} · gen #{d.generation}] {d.message}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       </div>
     </>
   );
@@ -710,6 +875,11 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           provider={view.selectedProvider}
           persisted={persisted}
           onSelectPreset={(p) => client.selectProviderModel(p)}
+          onSwitchWorkspace={(id, title) => {
+            void client.switchWorkspace(id, title);
+          }}
+          onCreateWorkspace={handleCreateWorkspace}
+          onDeleteWorkspace={handleDeleteWorkspace}
           onExport={handleExport}
           onImportJson={handleImportPrompt}
         />
@@ -734,6 +904,9 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           onSelectRecord={(rec) => {
             setSelectedRecord(rec);
             setRightTab("code");
+          }}
+          onUploadFile={(path, content) => {
+            void client.uploadWorkspaceFile(path, content);
           }}
           onTriggerChaos={(scenario) => {
             void client.simulateChaos(scenario).catch(() => {});

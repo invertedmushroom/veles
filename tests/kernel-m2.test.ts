@@ -21,6 +21,10 @@ import {
   type ToolExecutionAdapter,
   validateWorkerCommand,
 } from "../src/kernel/runtime.ts";
+import {
+  AgentManager,
+  type AgentSession,
+} from "../src/kernel/agent-session.ts";
 
 function makeSseReadableStream(chunks: readonly string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -525,6 +529,181 @@ describe("SYS-KERNEL & SYS-INFERENCE Milestone 2 (Worker Runtime, SSE Adapter & 
         "read from OPFS if needed",
       ),
     );
+  });
+
+  it("Milestone 4 AgentSession & AgentManager: isolates interleaved sessions, enforces allowedTools, keeps tool pairs intact on compaction, and recovers across restart", async () => {
+    const { store } = await createTestStore("ws-multi-agent");
+
+    const observedBySession = new Map<
+      string,
+      { messages: unknown[]; tools: string[] }
+    >();
+
+    const multiAgentInference: InferenceAdapter = {
+      async *streamChat(req) {
+        const sessionKey = req.config.model;
+        const toolNames = (req.tools ?? []).map((t) => t.name);
+        observedBySession.set(sessionKey, {
+          messages: [...req.messages],
+          tools: toolNames,
+        });
+
+        const lastMsg = req.messages[req.messages.length - 1];
+        if (lastMsg?.role === "user" && lastMsg.content.includes("use-tool")) {
+          yield {
+            providerId: req.config.providerId,
+            model: req.config.model,
+            deltaText: `Calling tool from ${sessionKey}`,
+            toolCalls: [
+              {
+                id: `call-${sessionKey}`,
+                name: "workspace.read_file",
+                argumentsJson: JSON.stringify({ path: "shared.txt" }),
+              },
+            ],
+            usage: null,
+            finishReason: "tool_calls",
+          };
+          return;
+        }
+
+        yield {
+          providerId: req.config.providerId,
+          model: req.config.model,
+          deltaText: `Response from ${sessionKey} (${req.messages.length} msgs in context)`,
+          toolCalls: [],
+          usage: null,
+          finishReason: "stop",
+        };
+      },
+    };
+
+    const toolAdapter: ToolExecutionAdapter = {
+      currentGatewayInstanceId: "gw-multi",
+      async executeTool(req) {
+        return {
+          gatewayInstanceId: "gw-multi",
+          outputText: `Content of ${String(req.args.path)}`,
+        };
+      },
+    };
+
+    const toolSpecs = [
+      {
+        name: "workspace.read_file",
+        description: "Read file",
+        effectClass: "pure_read" as const,
+      },
+      {
+        name: "workspace.delete_file",
+        description: "Delete file",
+        effectClass: "non_idempotent" as const,
+      },
+    ];
+
+    const runtime = new AgentKernelRuntime(
+      store,
+      multiAgentInference,
+      toolAdapter,
+      toolSpecs,
+    );
+    const manager = new AgentManager(store, runtime);
+
+    const sessionA: AgentSession = {
+      id: "agent-alpha",
+      workspaceId: "ws-multi-agent",
+      model: {
+        providerId: "openai",
+        baseUrl: "https://api.example.test/v1",
+        model: "model-alpha",
+      },
+      allowedTools: ["workspace.read_file"],
+      status: "idle",
+    };
+
+    const sessionB: AgentSession = {
+      id: "agent-beta",
+      parentSessionId: "agent-alpha",
+      workspaceId: "ws-multi-agent",
+      model: {
+        providerId: "anthropic",
+        baseUrl: "https://api.example.test/v1",
+        model: "model-beta",
+      },
+      allowedTools: [],
+      status: "idle",
+    };
+
+    await manager.createSession(sessionA);
+    await manager.createSession(sessionB);
+
+    // 1. Interleave runs between Agent A and Agent B on the same WorkspaceKernelStore
+    const outA1 = await manager.run("agent-alpha", "Alpha turn 1: use-tool");
+    assert.ok(outA1.includes("Response from model-alpha"));
+
+    const outB1 = await manager.run("agent-beta", "Beta secret prompt: build shader");
+    assert.ok(outB1.includes("Response from model-beta"));
+
+    const outA2 = await manager.run("agent-alpha", "Alpha turn 2: summarize");
+    assert.ok(outA2.includes("Response from model-alpha"));
+
+    // 2. Verify neither agent sees the other's private conversation history or disallowed tools
+    const alphaObserved = observedBySession.get("model-alpha");
+    const betaObserved = observedBySession.get("model-beta");
+    assert.ok(alphaObserved);
+    assert.ok(betaObserved);
+
+    assert.deepEqual(alphaObserved.tools, ["workspace.read_file"]);
+    assert.deepEqual(betaObserved.tools, []);
+
+    const alphaMsgs = await manager.getSessionMessages("agent-alpha");
+    const betaMsgs = await manager.getSessionMessages("agent-beta");
+    assert.ok(
+      alphaMsgs.every((m) => !m.content.includes("Beta secret prompt")),
+      "Agent Alpha must never see Agent Beta's messages",
+    );
+    assert.ok(
+      betaMsgs.every((m) => !m.content.includes("Alpha turn")),
+      "Agent Beta must never see Agent Alpha's messages",
+    );
+
+    // 3. Verify ContextBuilder.enforceCharBudget keeps tool-call/result pairs intact and protects active turn
+    const compactedAlpha = await manager.getSessionMessages("agent-alpha", {
+      maxCharBudget: 60,
+    });
+    for (let i = 0; i < compactedAlpha.length; i++) {
+      if (compactedAlpha[i]?.role === "tool") {
+        assert.equal(
+          compactedAlpha[i - 1]?.role,
+          "assistant",
+          "Orphan tool message without preceding assistant tool_call is forbidden",
+        );
+      }
+    }
+    assert.equal(
+      compactedAlpha[compactedAlpha.length - 2]?.content,
+      "Alpha turn 2: summarize",
+    );
+
+    // 4. Simulate Worker Restart: create a fresh AgentManager on the same store and recover sessions
+    const restartedRuntime = new AgentKernelRuntime(
+      store,
+      multiAgentInference,
+      toolAdapter,
+      toolSpecs,
+    );
+    const restartedManager = new AgentManager(store, restartedRuntime);
+    await restartedManager.recoverSessionsFromJournal();
+
+    const recoveredA = restartedManager.getSession("agent-alpha");
+    const recoveredB = restartedManager.getSession("agent-beta");
+    assert.ok(recoveredA);
+    assert.ok(recoveredB);
+    assert.equal(recoveredA.status, "completed");
+    assert.deepEqual(recoveredA.allowedTools, ["workspace.read_file"]);
+    assert.equal(recoveredB.status, "completed");
+    assert.equal(recoveredB.parentSessionId, "agent-alpha");
+    assert.deepEqual(recoveredB.allowedTools, []);
   });
 });
 

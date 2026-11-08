@@ -15,7 +15,9 @@ test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB,
     await expect(toolbar).toContainText("Head Seq: #0");
 
     // 2. Run built-in veles-demo Counter App flow; pauses at awaiting_approval for workspace.delete_file
+    const promptBox = page.locator(".prompt-bar input[type='text']");
     await page.getByRole("button", { name: "Run Prompt" }).click();
+    await expect(promptBox).toHaveValue("");
 
     const approvalGate = page.getByRole("region", { name: "Tool Approval Gate" });
     await expect(approvalGate).toBeVisible();
@@ -46,6 +48,21 @@ test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB,
     await expect(page.locator(".console-box")).toContainText(
       "Counter incremented to 43",
     );
+
+    // 4b. Switch between Code / Journal and Live Preview -> verify live iframe stays visible & Remount Preview works
+    await page.getByRole("button", { name: "Code / Journal" }).click();
+    await page.getByRole("button", { name: /Live Preview/i }).click();
+    await expect(frame.locator("#count-val")).toHaveText("43");
+    await page.getByRole("button", { name: "Remount Preview" }).click();
+    await expect(frame.locator("#count-val")).toHaveText("42");
+
+    // 4c. Create a second workspace, verify isolation, and delete it to return to Alpha
+    page.once("dialog", (dialog) => dialog.accept("Sandbox Beta"));
+    await page.getByRole("button", { name: "+ New Workspace" }).click();
+    await expect(toolbar).toContainText("Workspace: Sandbox Beta");
+    await expect(toolbar).toContainText("Head Seq: #0");
+    await page.getByRole("button", { name: /Delete/i }).click();
+    await expect(toolbar).toContainText("Workspace: Alpha");
 
     // 5. Scenario 3: Reload page and verify IndexedDB journal + OPFS index.html persist
     await page.reload();
