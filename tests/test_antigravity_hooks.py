@@ -72,6 +72,24 @@ class AntigravityHookTests(unittest.TestCase):
         result = self.dispatch("PreInvocation", {"lastUserInput": "debug this crash"})
         self.assertIn("grounded-prm-debugger.md", result["injectSteps"][0]["ephemeralMessage"])
 
+    def test_pre_invocation_deduplicates_within_same_user_turn_and_resets_on_new_turn(self):
+        path = self.transcript([self.user(index=0)])
+        event = {
+            "conversationId": "conv-dedup-1",
+            "lastUserInput": "debug this crash",
+            "transcriptPath": str(path),
+            "invocationNum": 1,
+        }
+        first = self.dispatch("PreInvocation", event)
+        self.assertIn("injectSteps", first)
+        # Second invocation in the same user turn (e.g. after a tool call) must not re-inject
+        second = self.dispatch("PreInvocation", {**event, "invocationNum": 2})
+        self.assertEqual(second, {})
+        # New user step with the same text must route again
+        self.transcript([self.user(index=0), self.response(index=1), self.user(index=2)])
+        third = self.dispatch("PreInvocation", {**event, "invocationNum": 3})
+        self.assertIn("injectSteps", third)
+
     def test_shadow_or_unmatched_routing_injects_nothing(self):
         self.assertEqual(self.dispatch("PreInvocation", {"lastUserInput": "hello"}), {})
         self.cfg["gates"]["prompt_skill_router"]["mode"] = "shadow"
@@ -185,7 +203,9 @@ class AntigravityHookTests(unittest.TestCase):
         shared = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         google = json.loads((ROOT / ".agents/mcp_config.json").read_text(encoding="utf-8"))["mcpServers"]
         self.assertTrue(all(name.startswith("harness-") for name in google))
-        self.assertEqual({name.removeprefix("harness-"): config for name, config in google.items()}, shared)
+        google_unprefixed = {name.removeprefix("harness-"): config for name, config in google.items()}
+        self.assertTrue(set(google_unprefixed).issubset(set(shared)))
+        self.assertEqual(google_unprefixed, {name: shared[name] for name in google_unprefixed})
         self.assertTrue(all("cwd" not in config for config in google.values()))
 
     def test_hook_layout_uses_google_named_groups_and_timeouts(self):

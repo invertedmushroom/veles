@@ -141,9 +141,16 @@ def classify_choice(context_text: str, question: str, choices: list[str]) -> dic
         }
 
     if oai_key:
-        return _openai_choice(clean_ctx, question, choices)
+        res = _openai_choice(clean_ctx, question, choices)
+        return {**res, "status": "decided" if res.get("confidence", 0.0) > 0.0 else "undecided"}
 
-    return {"provider": "none", "top_choice": choices[0], "probabilities": {}, "confidence": 0.0}
+    return {
+        "provider": "none",
+        "status": "undecided",
+        "top_choice": choices[0],
+        "probabilities": {},
+        "confidence": 0.0,
+    }
 
 
 def _offline_predicate_score(prompt: str, condition: dict[str, Any]) -> float:
@@ -356,6 +363,63 @@ def _parse_payload(raw_stdin: str) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
+def _offline_fold_score(content: str, active_tokens: set[str]) -> float:
+    if not content.strip():
+        return 1.0
+    words = {w.lower() for w in re.findall(r"[A-Za-z0-9_./-]{3,}", content)}
+    if active_tokens and (words & active_tokens):
+        return 0.15
+    if len(content) > 600:
+        return 0.9
+    return 0.5
+
+
+def handle_pre_compact(payload: dict[str, Any], cfg: dict[str, Any], trace_path: Path) -> int:
+    t0 = time.time()
+    gate = cfg.get("gates", {}).get("context_fold_relevance", {})
+    mode = gate.get("mode", cfg.get("default_mode", "shadow"))
+    threshold = float(gate.get("fold_if_done_score_above", 0.8))
+    raw_items = payload.get("tool_outputs") or payload.get("items") or []
+    if not isinstance(raw_items, list) or not raw_items:
+        return 0
+
+    active_task = str(payload.get("prompt") or payload.get("active_task") or "")
+    active_tokens = {w.lower() for w in re.findall(r"[A-Za-z0-9_./-]{3,}", active_task)}
+    scores: dict[str, float] = {}
+    for idx, item in enumerate(raw_items):
+        if isinstance(item, dict):
+            item_id = str(item.get("id") or f"item_{idx}")
+            text = str(item.get("content") or item.get("output") or "")
+        else:
+            item_id = f"item_{idx}"
+            text = str(item)
+        scores[item_id] = _offline_fold_score(text, active_tokens)
+
+    fold_ids = [item_id for item_id, score in scores.items() if score >= threshold]
+    log_gate_event(
+        trace_path,
+        {
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "hook": "PreCompact",
+            "mode": mode,
+            "latency_ms": round((time.time() - t0) * 1000, 1),
+            "scores": scores,
+            "fold_ids": fold_ids,
+        },
+    )
+    if mode == "active" and fold_ids:
+        print(
+            json.dumps({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreCompact",
+                    "foldIds": fold_ids,
+                    "scores": scores,
+                }
+            })
+        )
+    return 0
+
+
 def _dispatch_gate(hook: str, payload: dict[str, Any], cfg: dict[str, Any], trace_path: Path) -> int:
     if hook == "UserPromptSubmit":
         return handle_user_prompt_submit(payload, cfg, trace_path)
@@ -363,6 +427,8 @@ def _dispatch_gate(hook: str, payload: dict[str, Any], cfg: dict[str, Any], trac
         return handle_pre_tool_use(payload, cfg, trace_path)
     if hook == "Stop":
         return handle_stop_gate(payload, cfg, trace_path)
+    if hook == "PreCompact":
+        return handle_pre_compact(payload, cfg, trace_path)
     return 0
 
 

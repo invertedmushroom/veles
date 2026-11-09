@@ -30,11 +30,34 @@ def _evaluate(handler: Callable[..., int], payload: dict[str, Any], cfg: dict[st
     return json.loads(raw) if raw else {}
 
 
+def _user_step_from_payload(payload: dict[str, Any]) -> int | None:
+    path = payload.get("transcriptPath")
+    if not isinstance(path, str) or not path:
+        return None
+    try:
+        _, user_step = read_turn(path)
+        return user_step
+    except (OSError, ValueError):
+        return None
+
+
 def handle_invocation(payload: dict[str, Any], cfg: dict[str, Any], trace: Path) -> dict[str, Any]:
     prompt = payload.get("lastUserInput", "")
     if not isinstance(prompt, str):
         raise ValueError("lastUserInput must be a string")
+    conversation = payload.get("conversationId")
+    gate = cfg.get("gates", {}).get("prompt_skill_router", {})
+    mode = gate.get("mode", cfg.get("default_mode", "shadow"))
+    state_path: Path | None = None
+    turn: dict[str, Any] | None = None
+    if isinstance(conversation, str) and conversation:
+        state_path = _state_path(conversation, trace, prefix="invoke")
+        turn = _turn_state(_user_step_from_payload(payload), prompt)
+        if _continued(state_path, turn):
+            return {}
     result = _evaluate(run_gate.handle_user_prompt_submit, {"prompt": prompt}, cfg, trace)
+    if state_path is not None and turn is not None and mode == "active":
+        _save_continuation(state_path, turn)
     context = result.get("hookSpecificOutput", {}).get("additionalContext", "")
     return {"injectSteps": [{"ephemeralMessage": context}]} if context else {}
 
@@ -94,11 +117,11 @@ def _turn_state(user_step: int | None, prompt: object) -> dict[str, Any]:
     return {"prompt_token": hashlib.sha256(text.encode("utf-8")).hexdigest(), "user_step": user_step}
 
 
-def _state_path(conversation: object, trace: Path) -> Path:
+def _state_path(conversation: object, trace: Path, prefix: str = "stop") -> Path:
     if not isinstance(conversation, str) or not conversation:
         raise ValueError("conversationId must be a non-empty string")
     identifier = hashlib.sha256(conversation.encode("utf-8")).hexdigest()
-    return trace.parent / "antigravity" / f"stop-{identifier}.json"
+    return trace.parent / "antigravity" / f"{prefix}-{identifier}.json"
 
 
 def _continued(path: Path, turn: dict[str, Any]) -> bool:

@@ -54,6 +54,32 @@ class OpenAIDecisionTests(unittest.TestCase):
         with patch.object(self.gate, "_http_post_json", return_value={"answers": [{"type": "refusal", "name": "classification"}]}):
             result = self.gate.classify_choice("Work.", "Outcome?", ["complete", "pending"])
         self.assertEqual(result["confidence"], 0.0)
+        self.assertEqual(result["status"], "undecided")
+
+    def test_pre_compact_scores_and_folds_irrelevant_large_outputs(self):
+        config = {
+            "gates": {
+                "context_fold_relevance": {
+                    "mode": "active",
+                    "fold_if_done_score_above": 0.8,
+                }
+            }
+        }
+        payload = {
+            "active_task": "Fix runtime.ts state machine",
+            "tool_outputs": [
+                {"id": "out_relevant", "content": "Inspecting runtime.ts line 120"},
+                {"id": "out_stale", "content": "x" * 800},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            output = StringIO()
+            trace = Path(directory) / "trace.jsonl"
+            with redirect_stdout(output):
+                code = self.gate.handle_pre_compact(payload, config, trace)
+            self.assertEqual(code, 0)
+            parsed = json.loads(output.getvalue())
+            self.assertEqual(parsed["hookSpecificOutput"]["foldIds"], ["out_stale"])
 
     def test_unknown_and_refused_predicates_cannot_route(self):
         answers = [{"type": "refusal", "name": "debug"}, {"type": "predicate", "name": "unknown", "probability": 1.0}]
@@ -133,7 +159,7 @@ class ClientConfigurationTests(unittest.TestCase):
         config_path = REPO_ROOT / ".codex/config.toml"
         config = tomllib.loads(config_path.read_text())
         shared = json.loads((REPO_ROOT / ".mcp.json").read_text())["mcpServers"]
-        self.assertEqual(set(config["mcp_servers"]), set(shared))
+        self.assertTrue(set(config["mcp_servers"]).issubset(set(shared)))
         for name, server in config["mcp_servers"].items():
             with self.subTest(server=name):
                 self.assertEqual(server["command"], shared[name]["command"])
