@@ -217,11 +217,20 @@ export class ContextBuilder {
     ].join("\n");
   }
 
+  private static messageCharWeight(m: ChatMessage): number {
+    const imgWeight =
+      m.imageDataUrls?.reduce((s, u) => s + Math.min(u.length, 4000), 0) ?? 0;
+    return m.content.length + imgWeight;
+  }
+
   private static enforceCharBudget(
     messages: ChatMessage[],
     maxChars: number,
   ): ChatMessage[] {
-    let total = messages.reduce((sum, m) => sum + m.content.length, 0);
+    let total = messages.reduce(
+      (sum, m) => sum + ContextBuilder.messageCharWeight(m),
+      0,
+    );
     if (total <= maxChars || messages.length <= 2) return messages;
     const startIdx = messages[0]?.role === "system" ? 1 : 0;
     const activeTurnStart = ContextBuilder.findLastUserTurnIndex(messages, startIdx);
@@ -229,11 +238,11 @@ export class ContextBuilder {
     let limitIdx = activeTurnStart > startIdx ? activeTurnStart : result.length - 1;
     while (total > maxChars && startIdx < limitIdx) {
       const removed = result.splice(startIdx, 1)[0]!;
-      total -= removed.content.length;
+      total -= ContextBuilder.messageCharWeight(removed);
       limitIdx -= 1;
       while (startIdx < limitIdx && result[startIdx]?.role === "tool") {
         const orphanTool = result.splice(startIdx, 1)[0]!;
-        total -= orphanTool.content.length;
+        total -= ContextBuilder.messageCharWeight(orphanTool);
         limitIdx -= 1;
       }
     }
@@ -245,7 +254,9 @@ export class ContextBuilder {
     minIndex: number,
   ): number {
     for (let i = messages.length - 1; i >= minIndex; i--) {
-      if (messages[i]?.role === "user") return i;
+      if (messages[i]?.role === "user" && !messages[i]?.imageDataUrls?.length) {
+        return i;
+      }
     }
     return messages.length - 1;
   }
@@ -586,8 +597,11 @@ export class AgentKernelRuntime {
       abortCtrl.abort();
       this.activeAborts.delete(runId);
     }
-    const meta = await this.store.getMetadata();
-    if (meta && meta.activeRunId === runId && isNonTerminalState(meta.runState)) {
+    const journal = await this.store.getJournal();
+    const lastForRun = [...journal]
+      .reverse()
+      .find((r) => r.runId === runId && !r.eventId.startsWith("upload-"));
+    if (lastForRun && isNonTerminalState(lastForRun.committedState)) {
       await this.store.appendEvent({
         eventId: this.nextEventId(runId, "cancel"),
         runId,
@@ -1089,12 +1103,15 @@ export class AgentKernelRuntime {
     signal: AbortSignal,
     err: unknown,
   ): Promise<RunState> {
-    const meta = await this.store.getMetadata();
-    if (!meta || meta.activeRunId !== runId) {
+    const journal = await this.store.getJournal();
+    const lastForRun = [...journal]
+      .reverse()
+      .find((r) => r.runId === runId && !r.eventId.startsWith("upload-"));
+    if (!lastForRun) {
       throw err;
     }
-    if (!isNonTerminalState(meta.runState)) {
-      return meta.runState ?? "failed";
+    if (!isNonTerminalState(lastForRun.committedState)) {
+      return lastForRun.committedState;
     }
     if (signal.aborted) {
       await this.store.appendEvent({
@@ -1107,7 +1124,7 @@ export class AgentKernelRuntime {
       return "cancelled";
     }
     const reason =
-      meta.runState === "executing_tool"
+      lastForRun.committedState === "executing_tool"
         ? "uncertain_tool_outcome"
         : "gateway_disconnected_safe_to_retry";
     await this.store.appendEvent({

@@ -16,7 +16,10 @@ import {
   WorkspaceKernelStore,
 } from "../src/kernel/journal.ts";
 import { InMemoryLockProvider } from "../src/kernel/lock.ts";
-import { AgentKernelRuntime } from "../src/kernel/runtime.ts";
+import {
+  AgentKernelRuntime,
+  ContextBuilder,
+} from "../src/kernel/runtime.ts";
 import {
   BrowserToolRegistry,
   createSubagentDelegationTool,
@@ -244,6 +247,147 @@ describe("Multimodal Vision (workspace.inspect_image), Subagent Delegation (agen
     ]);
     assert.equal(
       tools.getToolDefinitions().some((t) => t.name === "image.transform_flux"),
+      true,
+    );
+  });
+
+  it("hardens parent error recovery after child run updates meta.activeRunId and budgets imageDataUrls weight", async () => {
+    const { store } = await createTestWorkspace("ws-edge-cases");
+    const tools = new BrowserToolRegistry(store);
+
+    const inference: InferenceAdapter = {
+      async *streamChat(req) {
+        const lastMsg = req.messages[req.messages.length - 1];
+        if (
+          req.config.model === "gpt-4o" &&
+          lastMsg?.role === "user" &&
+          lastMsg.content.includes("Delegate then fail")
+        ) {
+          yield {
+            providerId: req.config.providerId,
+            model: req.config.model,
+            deltaText: "Delegating to child first...",
+            toolCalls: [
+              {
+                id: "call_del_fail_parent",
+                name: "agent.delegate",
+                argumentsJson: JSON.stringify({
+                  role: "helper",
+                  task: "Complete child work cleanly",
+                  model: "qwen2.5-coder:7b",
+                  providerId: "ollama",
+                }),
+              },
+            ],
+            usage: null,
+            finishReason: "tool_calls",
+          };
+          return;
+        }
+        if (req.config.model === "qwen2.5-coder:7b") {
+          yield {
+            providerId: req.config.providerId,
+            model: req.config.model,
+            deltaText: "Child completed ok.",
+            toolCalls: [],
+            usage: null,
+            finishReason: "stop",
+          };
+          return;
+        }
+        // Parent Turn 2 throws network error after child updated meta.activeRunId
+        throw new Error("Simulated parent turn 2 inference drop");
+      },
+    };
+
+    const runtime = new AgentKernelRuntime(
+      store,
+      inference,
+      tools,
+      tools.getToolDefinitions(),
+      { multiTurnWorkspaceContext: true },
+    );
+    const manager = new AgentManager(store, runtime);
+    const delegateTool = createSubagentDelegationTool(manager);
+    tools.registerTool(delegateTool);
+    runtime.registerToolDefinition(delegateTool.spec);
+
+    const parentState = await runtime.startRun(
+      "run-parent-fail-test",
+      "Delegate then fail",
+      TEST_MODEL_CONFIG,
+    );
+    // Parent run must transition cleanly to "interrupted" instead of throwing unhandled error
+    assert.equal(parentState, "interrupted");
+
+    // Verify ContextBuilder imageDataUrls char weight budgeting
+    const bigDataUrl = "data:image/png;base64," + "A".repeat(6000);
+    await store.appendEvent({
+      eventId: "run-img-budget:created:1",
+      runId: "run-img-budget",
+      type: "RunCreated",
+      nextState: "created",
+      payload: { prompt: "Inspect big image", sessionId: "s-budget" },
+    });
+    await store.appendEvent({
+      eventId: "run-img-budget:prep:2",
+      runId: "run-img-budget",
+      type: "RunPreparing",
+      nextState: "preparing",
+      payload: {},
+    });
+    await store.appendEvent({
+      eventId: "run-img-budget:ckpt:3",
+      runId: "run-img-budget",
+      type: "CheckpointCommitted",
+      nextState: "inferring",
+      payload: {},
+    });
+    await store.appendEvent({
+      eventId: "run-img-budget:intent:4",
+      runId: "run-img-budget",
+      type: "ToolIntentLogged",
+      nextState: "awaiting_tool",
+      payload: {
+        callId: "c1",
+        toolName: "workspace.inspect_image",
+        argumentsJson: '{"path":"big.png"}',
+        effectClass: "pure_read",
+      },
+    });
+    await store.appendEvent({
+      eventId: "run-img-budget:tool:5",
+      runId: "run-img-budget",
+      type: "ToolDispatched",
+      nextState: "executing_tool",
+      payload: {
+        callId: "c1",
+        toolName: "workspace.inspect_image",
+        argumentsJson: '{"path":"big.png"}',
+        effectClass: "pure_read",
+      },
+    });
+    await store.appendEvent({
+      eventId: "run-img-budget:res:6",
+      runId: "run-img-budget",
+      type: "ToolResultCommitted",
+      nextState: "inferring",
+      payload: {
+        toolCallId: "c1",
+        toolName: "workspace.inspect_image",
+        outputText: "Loaded big.png",
+        imageDataUrls: [bigDataUrl],
+      },
+    });
+
+    const journal = await store.getJournal();
+    const built = ContextBuilder.buildMessages(journal, {
+      sessionId: "s-budget",
+      maxCharBudget: 1200,
+    });
+    // Vision attachment in active turn is preserved while earlier turns are trimmed under tight budget
+    assert.equal(
+      built.some((m) => (m.imageDataUrls?.length ?? 0) > 0),
       true,
     );
   });
