@@ -453,6 +453,10 @@ export class KernelWorkerHost {
       files[relPath] = await this.store.readFileTextOrDataUrl(relPath);
     }
     const messages = ContextBuilder.buildMessages(journal, {
+      sessionId:
+        this.activeSessionId !== "session-main"
+          ? this.activeSessionId
+          : undefined,
       hotRunWindow: 2,
     });
     const pendingApproval = extractPendingApproval(

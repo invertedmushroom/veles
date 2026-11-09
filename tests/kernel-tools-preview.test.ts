@@ -13,8 +13,12 @@ import {
   WorkspaceKernelStore,
 } from "../src/kernel/journal.ts";
 import { InMemoryLockProvider } from "../src/kernel/lock.ts";
+import { AgentManager } from "../src/kernel/agent-session.ts";
 import { AgentKernelRuntime } from "../src/kernel/runtime.ts";
-import { BrowserToolRegistry } from "../src/kernel/tools.ts";
+import {
+  BrowserToolRegistry,
+  createAgentDelegateTool,
+} from "../src/kernel/tools.ts";
 import {
   PreviewSandboxHost,
   assertIsolatedSandboxAttribute,
@@ -309,14 +313,15 @@ describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Is
       /ERR_PREVIEW_DISPOSED/,
     );
 
-    // Multi-file preview bundler (compileMultiFileSrcdoc) resolves relative CSS, JS, and SVG assets
+    // Multi-file preview bundler (compileMultiFileSrcdoc) resolves relative CSS, CSS url(...), JS, and SVG assets
     const bundled = compileMultiFileSrcdoc(
       {
         entryPath: "preview/index.html",
         entryHtml:
           '<!doctype html><html><head><link rel="stylesheet" href="style.css"></head><body><img src="../assets/mario.svg"><script src="script.js"></script></body></html>',
         files: {
-          "preview/style.css": "body { background: #101c25; }",
+          "preview/style.css":
+            "body { background: #101c25; background-image: url('../assets/mario.svg'); }",
           "preview/script.js": "window.marioJump = 42;",
           "assets/mario.svg": '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>',
         },
@@ -324,10 +329,148 @@ describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Is
       2,
     );
     assert.ok(bundled.includes('data-veles-path="preview/style.css"'));
-    assert.ok(bundled.includes("body { background: #101c25; }"));
+    assert.ok(bundled.includes('url("data:image/svg+xml;utf8,'));
     assert.ok(bundled.includes('data-veles-path="preview/script.js"'));
     assert.ok(bundled.includes("window.marioJump = 42;"));
     assert.ok(bundled.includes("data:image/svg+xml;utf8,"));
     assert.ok(bundled.includes('data-veles-error-bridge="true"'));
+  });
+
+  it("delegates synchronous parent-to-child subtask via agent.delegate without deadlock and inspects binary images via workspace.inspect_image", async () => {
+    const { store } = await setupToolsStore("ws-delegate");
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await store.writeWorkspaceFile("assets/hero.png", pngBytes);
+
+    const registry = new BrowserToolRegistry(store);
+    let parentRound = 0;
+    let childRound = 0;
+
+    const inference: InferenceAdapter = {
+      async *streamChat(req) {
+        if (req.config.model === "child-repair-specialist") {
+          childRound += 1;
+          if (childRound === 1) {
+            yield {
+              providerId: req.config.providerId,
+              model: req.config.model,
+              deltaText: "Repairing preview/script.js...",
+              toolCalls: [
+                {
+                  id: "call_child_write",
+                  name: "workspace.write_file",
+                  argumentsJson: JSON.stringify({
+                    path: "preview/script.js",
+                    content: "window.repaired = true;",
+                  }),
+                },
+              ],
+              usage: null,
+              finishReason: "tool_calls",
+            };
+            return;
+          }
+          yield {
+            providerId: req.config.providerId,
+            model: req.config.model,
+            deltaText: "Child repair completed: fixed preview/script.js.",
+            toolCalls: [],
+            usage: null,
+            finishReason: "stop",
+          };
+          return;
+        }
+
+        parentRound += 1;
+        if (parentRound === 1) {
+          yield {
+            providerId: req.config.providerId,
+            model: req.config.model,
+            deltaText: "Inspecting hero.png before delegating repair...",
+            toolCalls: [
+              {
+                id: "call_inspect_img",
+                name: "workspace.inspect_image",
+                argumentsJson: JSON.stringify({ path: "assets/hero.png" }),
+              },
+            ],
+            usage: null,
+            finishReason: "tool_calls",
+          };
+          return;
+        }
+        if (parentRound === 2) {
+          yield {
+            providerId: req.config.providerId,
+            model: req.config.model,
+            deltaText: "Delegating script repair to child session...",
+            toolCalls: [
+              {
+                id: "call_delegate_repair",
+                name: "agent.delegate",
+                argumentsJson: JSON.stringify({
+                  task: "Fix ReferenceError in preview/script.js",
+                  sessionId: "session-main:repair-1",
+                  parentSessionId: "session-main",
+                  model: "child-repair-specialist",
+                  allowedTools: ["workspace.write_file"],
+                }),
+              },
+            ],
+            usage: null,
+            finishReason: "tool_calls",
+          };
+          return;
+        }
+        yield {
+          providerId: req.config.providerId,
+          model: req.config.model,
+          deltaText: "Parent verified child repair and image inspection.",
+          toolCalls: [],
+          usage: null,
+          finishReason: "stop",
+        };
+      },
+    };
+
+    const runtime = new AgentKernelRuntime(
+      store,
+      inference,
+      registry,
+      registry.getToolDefinitions(),
+    );
+    const manager = new AgentManager(store, runtime);
+    const delegateTool = createAgentDelegateTool(manager);
+    registry.registerTool(delegateTool);
+    runtime.registerToolDefinition(delegateTool.spec);
+
+    await manager.createSession({
+      id: "session-main",
+      workspaceId: "ws-delegate",
+      model: DEFAULT_CONFIG,
+      allowedTools: [
+        "workspace.inspect_image",
+        "agent.delegate",
+        "workspace.read_file",
+      ],
+      status: "idle",
+    });
+
+    const parentOutput = await manager.run(
+      "session-main",
+      "Inspect assets/hero.png and delegate preview/script.js repair",
+    );
+    assert.equal(
+      parentOutput,
+      "Parent verified child repair and image inspection.",
+    );
+    assert.equal(
+      await store.readFileText("preview/script.js"),
+      "window.repaired = true;",
+    );
+    assert.equal(manager.getSession("session-main:repair-1")?.status, "completed");
+    assert.equal(
+      manager.getSession("session-main:repair-1")?.parentSessionId,
+      "session-main",
+    );
   });
 });

@@ -189,6 +189,7 @@ export class WorkspaceKernelStore {
   private readonly lockProvider?: LockProvider;
   private lease: WorkspaceLease;
   private activeWorkspaceId: WorkspaceId;
+  private commitQueue: Promise<void> = Promise.resolve();
 
   constructor(
     journalBackend: JournalStorageBackend,
@@ -201,6 +202,15 @@ export class WorkspaceKernelStore {
     this.lease = lease;
     this.lockProvider = lockProvider;
     this.activeWorkspaceId = lease.workspaceId;
+  }
+
+  private enqueueCommit<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.commitQueue.then(task, task);
+    this.commitQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   }
 
   public getActiveWorkspaceId(): WorkspaceId {
@@ -305,39 +315,41 @@ export class WorkspaceKernelStore {
   ): Promise<void> {
     this.assertLeaderWriteAuthority();
     const normalizedPath = normalizeSafeWorkspacePath(relPath);
-    const wsId = this.activeWorkspaceId;
-    const meta = await this.journalBackend.getMetadata(wsId);
-    if (!meta) {
-      throw new Error(`ERR_WORKSPACE_NOT_FOUND: ${wsId}`);
-    }
-    const tree = await this.stageFileUpdates(wsId, { [normalizedPath]: content });
-    const nextSeq = meta.headSeq + 1;
-    const now = Date.now();
-    const record: RunJournalRecord = {
-      eventId: `upload-${wsId}-${nextSeq}`,
-      workspaceId: wsId,
-      runId: meta.activeRunId ?? "workspace-upload",
-      seq: nextSeq,
-      type: "CheckpointCommitted",
-      schemaVersion: 1,
-      timestampMs: now,
-      relatedOperationId: null,
-      committedState: meta.runState ?? "completed",
-      payload: {
-        uploadedPath: normalizedPath,
-        sha256: tree[normalizedPath],
-        byteLength:
-          typeof content === "string"
-            ? new TextEncoder().encode(content).byteLength
-            : content.byteLength,
-      },
-    };
-    const nextMeta: WorkspaceMetadata = {
-      ...meta,
-      headSeq: nextSeq,
-      updatedAtMs: now,
-    };
-    await this.journalBackend.commitAtomic(wsId, nextMeta, record, tree);
+    return this.enqueueCommit(async () => {
+      const wsId = this.activeWorkspaceId;
+      const meta = await this.journalBackend.getMetadata(wsId);
+      if (!meta) {
+        throw new Error(`ERR_WORKSPACE_NOT_FOUND: ${wsId}`);
+      }
+      const tree = await this.stageFileUpdates(wsId, { [normalizedPath]: content });
+      const nextSeq = meta.headSeq + 1;
+      const now = Date.now();
+      const record: RunJournalRecord = {
+        eventId: `upload-${wsId}-${nextSeq}`,
+        workspaceId: wsId,
+        runId: meta.activeRunId ?? "workspace-upload",
+        seq: nextSeq,
+        type: "CheckpointCommitted",
+        schemaVersion: 1,
+        timestampMs: now,
+        relatedOperationId: null,
+        committedState: meta.runState ?? "completed",
+        payload: {
+          uploadedPath: normalizedPath,
+          sha256: tree[normalizedPath],
+          byteLength:
+            typeof content === "string"
+              ? new TextEncoder().encode(content).byteLength
+              : content.byteLength,
+        },
+      };
+      const nextMeta: WorkspaceMetadata = {
+        ...meta,
+        headSeq: nextSeq,
+        updatedAtMs: now,
+      };
+      await this.journalBackend.commitAtomic(wsId, nextMeta, record, tree);
+    });
   }
 
   public async recordSessionConfiguration(
@@ -345,34 +357,36 @@ export class WorkspaceKernelStore {
     configPayload: Record<string, unknown>,
   ): Promise<void> {
     if (this.lease.mode !== "ReadWrite_Leader") return;
-    const wsId = this.activeWorkspaceId;
-    const meta = await this.journalBackend.getMetadata(wsId);
-    if (!meta) return;
-    const tree = await this.journalBackend.getFileTree(wsId);
-    const nextSeq = meta.headSeq + 1;
-    const now = Date.now();
-    const record: RunJournalRecord = {
-      eventId: `session-cfg-${wsId}-${nextSeq}`,
-      workspaceId: wsId,
-      runId: `session:${sessionId}`,
-      seq: nextSeq,
-      type: "CheckpointCommitted",
-      schemaVersion: 1,
-      timestampMs: now,
-      relatedOperationId: null,
-      committedState: meta.runState ?? "completed",
-      payload: {
-        ...configPayload,
-        sessionConfigured: true,
-        sessionId,
-      },
-    };
-    const nextMeta: WorkspaceMetadata = {
-      ...meta,
-      headSeq: nextSeq,
-      updatedAtMs: now,
-    };
-    await this.journalBackend.commitAtomic(wsId, nextMeta, record, tree);
+    return this.enqueueCommit(async () => {
+      const wsId = this.activeWorkspaceId;
+      const meta = await this.journalBackend.getMetadata(wsId);
+      if (!meta) return;
+      const tree = await this.journalBackend.getFileTree(wsId);
+      const nextSeq = meta.headSeq + 1;
+      const now = Date.now();
+      const record: RunJournalRecord = {
+        eventId: `session-cfg-${wsId}-${nextSeq}`,
+        workspaceId: wsId,
+        runId: `session:${sessionId}`,
+        seq: nextSeq,
+        type: "CheckpointCommitted",
+        schemaVersion: 1,
+        timestampMs: now,
+        relatedOperationId: null,
+        committedState: meta.runState ?? "completed",
+        payload: {
+          ...configPayload,
+          sessionConfigured: true,
+          sessionId,
+        },
+      };
+      const nextMeta: WorkspaceMetadata = {
+        ...meta,
+        headSeq: nextSeq,
+        updatedAtMs: now,
+      };
+      await this.journalBackend.commitAtomic(wsId, nextMeta, record, tree);
+    });
   }
 
   private async assertNoActiveInFlightRun(): Promise<void> {
@@ -391,28 +405,51 @@ export class WorkspaceKernelStore {
     }
   }
 
+  private async resolvePriorRunState(
+    wsId: WorkspaceId,
+    meta: WorkspaceMetadata,
+    runId: RunId,
+  ): Promise<RunState | null> {
+    if (meta.activeRunId === runId && meta.runState !== null) {
+      return meta.runState;
+    }
+    const records = await this.journalBackend.getJournalRecords(wsId);
+    for (let i = records.length - 1; i >= 0; i--) {
+      const rec = records[i]!;
+      if (rec.runId === runId && !rec.eventId.startsWith("upload-")) {
+        return rec.committedState;
+      }
+    }
+    return null;
+  }
+
   /**
    * Atomically writes any updated files to content-addressed OPFS blobs first,
    * validates state transition legality, and commits the monotonic journal event.
    */
   public async appendEvent(input: AppendJournalInput): Promise<RunJournalRecord> {
     this.assertLeaderWriteAuthority();
+    return this.enqueueCommit(() => this.appendEventInternal(input));
+  }
+
+  private async appendEventInternal(input: AppendJournalInput): Promise<RunJournalRecord> {
     const wsId = this.activeWorkspaceId;
     const meta = await this.journalBackend.getMetadata(wsId);
     if (meta === null) {
       throw new Error(`ERR_WORKSPACE_NOT_FOUND: ${wsId}`);
     }
 
-    if (meta.runState === null || meta.activeRunId !== input.runId) {
+    const priorState = await this.resolvePriorRunState(wsId, meta, input.runId);
+    if (priorState === null) {
       if (input.nextState !== "created" && input.nextState !== "preparing") {
         throw new Error(`ERR_INVALID_INITIAL_RUN_STATE: ${input.nextState}`);
       }
     } else if (
-      meta.runState !== input.nextState &&
-      !isValidStateTransition(meta.runState, input.nextState)
+      priorState !== input.nextState &&
+      !isValidStateTransition(priorState, input.nextState)
     ) {
       throw new Error(
-        `ERR_ILLEGAL_STATE_TRANSITION: Cannot transition from ${meta.runState} to ${input.nextState}`,
+        `ERR_ILLEGAL_STATE_TRANSITION: Cannot transition from ${priorState} to ${input.nextState}`,
       );
     }
 

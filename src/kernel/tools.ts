@@ -11,6 +11,7 @@ import type {
   OperationId,
   ToolEffectClass,
 } from "../protocol/types.ts";
+import type { AgentManager } from "./agent-session.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
 import type {
   ToolExecutionAdapter,
@@ -138,12 +139,116 @@ const deleteWorkspaceFileTool: RegisteredBrowserTool = {
   },
 };
 
+const inspectWorkspaceImageTool: RegisteredBrowserTool = {
+  spec: {
+    name: "workspace.inspect_image",
+    description:
+      "Inspect a binary or SVG image asset in the workspace and return its MIME/data-URL metadata.",
+    effectClass: "pure_read",
+    requiresApproval: false,
+    parametersSchema: {
+      type: "object",
+      properties: { path: { type: "string" } },
+      required: ["path"],
+    },
+  },
+  async handler(args, store) {
+    const safePath = assertSafeWorkspacePath(args.path);
+    const bytes = await store.readFileBytes(safePath);
+    const dataUrl = await store.readFileTextOrDataUrl(safePath);
+    return {
+      outputText: JSON.stringify({
+        path: safePath,
+        byteLength: bytes.byteLength,
+        isDataUrl: dataUrl.startsWith("data:"),
+        dataUrlPrefix: dataUrl.slice(0, 96),
+      }),
+    };
+  },
+};
+
+export function createAgentDelegateTool(
+  agentManager: AgentManager,
+): RegisteredBrowserTool {
+  return {
+    spec: {
+      name: "agent.delegate",
+      description:
+        "Spawn an isolated child AgentSession to execute a bounded subtask and return its compact summary.",
+      effectClass: "idempotent_write",
+      requiresApproval: false,
+      parametersSchema: {
+        type: "object",
+        properties: {
+          task: { type: "string" },
+          sessionId: { type: "string" },
+          parentSessionId: { type: "string" },
+          allowedTools: { type: "array", items: { type: "string" } },
+          model: { type: "string" },
+        },
+        required: ["task"],
+      },
+    },
+    async handler(args, store) {
+      if (typeof args.task !== "string" || !args.task.trim()) {
+        throw new Error("ERR_TOOL_INVALID_ARGS: 'task' must be a non-empty string");
+      }
+      const parentId =
+        typeof args.parentSessionId === "string" && args.parentSessionId.trim()
+          ? args.parentSessionId.trim()
+          : "session-main";
+      const parentSession =
+        agentManager.getSession(parentId) ?? agentManager.listSessions()[0];
+      const childId =
+        typeof args.sessionId === "string" && args.sessionId.trim()
+          ? args.sessionId.trim()
+          : `${parentId}:sub-${Date.now()}`;
+      const allowedTools = Array.isArray(args.allowedTools)
+        ? args.allowedTools.filter((t): t is string => typeof t === "string")
+        : [
+            "workspace.read_file",
+            "workspace.list_files",
+            "workspace.write_file",
+            "workspace.inspect_image",
+          ];
+      const baseModel = parentSession?.model ?? {
+        providerId: "veles-demo",
+        baseUrl: "local://demo-comet",
+        model: "comet-counter-v1",
+      };
+      const childModel =
+        typeof args.model === "string" && args.model.trim()
+          ? { ...baseModel, model: args.model.trim() }
+          : { ...baseModel };
+
+      await agentManager.createSession({
+        id: childId,
+        parentSessionId: parentId,
+        workspaceId: store.getActiveWorkspaceId(),
+        model: childModel,
+        allowedTools,
+        status: "idle",
+      });
+      const summary = await agentManager.run(childId, args.task.trim());
+      return {
+        outputText: JSON.stringify({
+          childSessionId: childId,
+          parentSessionId: parentId,
+          status: agentManager.getSession(childId)?.status ?? "completed",
+          summary,
+        }),
+      };
+    },
+  };
+}
+
 export function createDefaultWorkspaceTools(): RegisteredBrowserTool[] {
   return [
     readWorkspaceFileTool,
     listWorkspaceFilesTool,
     writeWorkspaceFileTool,
     deleteWorkspaceFileTool,
+    inspectWorkspaceImageTool,
   ];
 }
 

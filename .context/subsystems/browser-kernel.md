@@ -11,8 +11,8 @@
 | `src/kernel/idb-storage.ts` | `IndexedDbJournalBackend` (`workspaces`, `journal`, `tree_manifests` stores, `tx.oncomplete` durability, version guard) |
 | `src/kernel/opfs-blobs.ts` | `OpfsBlobBackend` (`opfs://blobs/<sha256>`, `.tmp` staging and quota cleanup) |
 | `src/kernel/runtime.ts` | `AgentKernelRuntime` (COMET run loop, `resolveApproval`, `resolveUncertainTool`, boot recovery with gateway status reconciliation, Worker command validation) and 4-Layer Tiered `ContextBuilder` (live OPFS Workspace Tree header + Chain-of-Draft folding for runs older than `hotRunWindow` + pair-safe budget compaction) |
-| `src/kernel/agent-session.ts` | `AgentSession` & `AgentManager` (interleaved multi-agent session isolation, per-session `allowedTools` scoping, `SessionConfigured` journal persistence, and `recoverSessionsFromJournal`) |
-| `src/kernel/tools.ts` | `BrowserToolRegistry` (`workspace.read_file`, `workspace.list_files`, `workspace.write_file`, `workspace.delete_file`, path confinement, fallback gateway `queryOperationStatus` delegation) |
+| `src/kernel/agent-session.ts` | `AgentSession` & `AgentManager` (interleaved multi-agent session isolation, per-session `enqueueSessionExclusive` concurrency guard, `allowedTools` scoping, `SessionConfigured` journal persistence, and `recoverSessionsFromJournal`) |
+| `src/kernel/tools.ts` | `BrowserToolRegistry` (`workspace.read_file`, `workspace.list_files`, `workspace.write_file`, `workspace.delete_file`, `workspace.inspect_image`, `createAgentDelegateTool` (`agent.delegate`), path confinement, fallback gateway `queryOperationStatus` delegation) |
 | `src/kernel/gateway-client.ts` | `GatewayToolExecutionAdapter` (SSE `/v1/tools/execute` streaming, `validateStreamEvent` verification, `/v1/operations/:id` status queries) |
 | `src/kernel/worker-host.ts` | `KernelWorkerHost` (bridges `WorkspaceKernelStore` & `AgentKernelRuntime` to `WorkerPortLike` `MessagePort`, forwards streaming/state events, builds multi-turn `WorkspaceStateSnapshot`, handles `RESOLVE_UNCERTAIN_TOOL` and `SIMULATE_CHAOS`) |
 | `src/kernel/worker-entry.ts` | `bootBrowserKernelWorker` (browser Web Worker entrypoint wiring `IndexedDbJournalBackend` / `OpfsBlobBackend` with fallback to in-memory backends, `multiTurnWorkspaceContext: true`, and `VelesHybridInferenceAdapter`) |
@@ -29,10 +29,10 @@
 | `tests/worker-bridge-e2e.test.ts` | Full `MessagePort` release journey (`VelesAppClient` <-> `KernelWorkerHost`), all 10 acceptance scenarios, and `bootBrowserKernelWorker` + Chaos Simulator verification |
 | `tests/browser/workbench.spec.ts` | Playwright Chromium E2E suite verifying multi-tab `navigator.locks`, IndexedDB/OPFS persistence across `page.reload()`, `<iframe sandbox="allow-scripts">` isolation, Chaos Simulator UI, and live OpenAI `gpt-4o` SSE tool execution |
 
-All nineteen kernel, inference, session, tool, preview, gateway, and E2E `MessagePort` tests across
+All twenty-one kernel, inference, session, tool, preview, gateway, and E2E `MessagePort` tests across
 `tests/kernel-storage.test.ts` (5/5), `tests/kernel-runtime.test.ts` (5/5),
-`tests/kernel-tools-preview.test.ts` (3/3), `tests/gateway.test.ts` (3/3), and
-`tests/worker-bridge-e2e.test.ts` (3/3) pass, alongside all three Chromium Playwright E2E tests in `tests/browser/workbench.spec.ts` (3/3).
+`tests/kernel-tools-preview.test.ts` (4/4), `tests/gateway.test.ts` (3/3), and
+`tests/worker-bridge-e2e.test.ts` (4/4) pass, alongside all three Chromium Playwright E2E tests in `tests/browser/workbench.spec.ts` (3/3).
 
 ## Public seams
 

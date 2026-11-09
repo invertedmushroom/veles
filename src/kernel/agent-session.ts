@@ -50,7 +50,7 @@ export class AgentManager implements AgentManagerContract {
   private readonly runtime: AgentKernelRuntime;
   private readonly sessions = new Map<string, AgentSession>();
   private readonly activeRunBySession = new Map<string, RunId>();
-  private runMutex: Promise<void> = Promise.resolve();
+  private readonly sessionMutexes = new Map<string, Promise<void>>();
   private runSeq = 0;
 
   constructor(store: WorkspaceKernelStore, runtime: AgentKernelRuntime) {
@@ -58,11 +58,18 @@ export class AgentManager implements AgentManagerContract {
     this.runtime = runtime;
   }
 
-  private enqueueExclusive<T>(task: () => Promise<T>): Promise<T> {
-    const next = this.runMutex.then(task, task);
-    this.runMutex = next.then(
-      () => undefined,
-      () => undefined,
+  private enqueueSessionExclusive<T>(
+    sessionId: string,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const prev = this.sessionMutexes.get(sessionId) ?? Promise.resolve();
+    const next = prev.then(task, task);
+    this.sessionMutexes.set(
+      sessionId,
+      next.then(
+        () => undefined,
+        () => undefined,
+      ),
     );
     return next;
   }
@@ -128,7 +135,7 @@ export class AgentManager implements AgentManagerContract {
     if (!this.sessions.has(sessionId)) {
       throw new Error(`ERR_SESSION_NOT_FOUND: ${sessionId}`);
     }
-    return this.enqueueExclusive(() =>
+    return this.enqueueSessionExclusive(sessionId, () =>
       this.executeSessionRun(sessionId, prompt, explicitRunId),
     );
   }

@@ -436,6 +436,10 @@ export class AgentKernelRuntime {
     return Array.from(this.tools.keys());
   }
 
+  public registerToolDefinition(spec: ToolDefinitionSpec): void {
+    this.tools.set(spec.name, spec);
+  }
+
   private emit(ev: WorkerRuntimeEvent): void {
     for (const listener of this.listeners) {
       listener(ev);
@@ -581,6 +585,8 @@ export class AgentKernelRuntime {
     this.runConfigs.set(runId, isolatedConfig);
     this.runOptions.set(runId, { ...runOpts });
     const abortController = new AbortController();
+    const prevRunId = this.activeRunId;
+    const prevAbort = this.activeAbort;
     this.activeRunId = runId;
     this.activeAbort = abortController;
 
@@ -596,8 +602,8 @@ export class AgentKernelRuntime {
       return await this.handleRunCycleFailure(runId, abortController.signal, err);
     } finally {
       if (this.activeRunId === runId) {
-        this.activeRunId = null;
-        this.activeAbort = null;
+        this.activeRunId = prevRunId;
+        this.activeAbort = prevAbort;
       }
     }
   }

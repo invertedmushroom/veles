@@ -118,7 +118,21 @@ export function compileMultiFileSrcdoc(
     const asset = lookupWorkspaceAsset(hrefMatch[1]!, bundle.files, baseDir);
     if (!asset) return tag;
     inlinedAny = true;
-    return `<style data-veles-path="${asset.path}">\n${asset.content}\n</style>`;
+    const cssDirIdx = asset.path.lastIndexOf("/");
+    const cssBaseDir = cssDirIdx >= 0 ? asset.path.slice(0, cssDirIdx) : baseDir;
+    const resolvedCss = asset.content.replace(
+      /url\(\s*['"]?([^'")]+)['"]?\s*\)/gi,
+      (fullUrl, refPath) => {
+        const imgAsset = lookupWorkspaceAsset(String(refPath), bundle.files, cssBaseDir);
+        if (!imgAsset) return fullUrl;
+        if (imgAsset.content.startsWith("data:")) return `url("${imgAsset.content}")`;
+        if (imgAsset.path.endsWith(".svg")) {
+          return `url("data:image/svg+xml;utf8,${encodeURIComponent(imgAsset.content)}")`;
+        }
+        return fullUrl;
+      },
+    );
+    return `<style data-veles-path="${asset.path}">\n${resolvedCss}\n</style>`;
   });
 
   // 2. Inline relative <script src="..."></script>
