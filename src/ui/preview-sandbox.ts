@@ -86,6 +86,20 @@ function normalizeAssetPath(rawRef: string, baseDir: string): string {
   return parts.join("/");
 }
 
+function findAssetByBasename(
+  cleanRef: string,
+  files: Readonly<Record<string, string>>,
+): { readonly path: string; readonly content: string } | null {
+  const baseName = cleanRef.split("/").pop();
+  if (!baseName) return null;
+  for (const [filePath, content] of Object.entries(files)) {
+    if (filePath.split("/").pop() === baseName) {
+      return { path: filePath, content };
+    }
+  }
+  return null;
+}
+
 function lookupWorkspaceAsset(
   rawRef: string,
   files: Readonly<Record<string, string>>,
@@ -99,6 +113,7 @@ function lookupWorkspaceAsset(
     normalizeAssetPath(rawRef, baseDir),
     clean,
     `preview/${clean}`,
+    `scripts/${clean}`,
     `assets/${clean}`,
   ];
   for (const cand of candidates) {
@@ -106,7 +121,7 @@ function lookupWorkspaceAsset(
       return { path: cand, content: files[cand]! };
     }
   }
-  return null;
+  return findAssetByBasename(clean, files);
 }
 
 function toImageDataUrl(path: string, content: string): string | null {

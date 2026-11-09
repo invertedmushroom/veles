@@ -30,6 +30,7 @@ import {
 } from "../src/kernel/tools.ts";
 import type { ServiceCapabilitiesConfigSpec } from "../src/protocol/types.ts";
 import {
+    compileMultiFileSrcdoc,
     PreviewSandboxHost,
     type MessageEventLike,
     type PreviewRuntimeDiagnostic,
@@ -775,6 +776,19 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
 
         peerA.host.dispose();
         peerB.host.dispose();
+
+        // Verify <script src="script.js"> inside preview/index.html resolves scripts/script.js
+        const pongSrcdoc = compileMultiFileSrcdoc({
+            entryHtml: '<!doctype html><html><head><link rel="stylesheet" href="style.css"></head><body><script src="script.js"></script></body></html>',
+            entryPath: "preview/index.html",
+            workspaceSeq: 15,
+            files: {
+                "preview/style.css": "canvas { border: 1px solid #fff; }",
+                "scripts/script.js": "window.veles.peer.onMessage(() => {});",
+            },
+        });
+        assert.ok(pongSrcdoc.includes('data-veles-path="scripts/script.js"'));
+        assert.ok(!pongSrcdoc.includes('<script src="script.js">'));
 
         // 2. SearXNG web.search and SSRF-guarded web.fetch_url
         const { store } = await createSliceWorkspace("ws-searx-fetch");

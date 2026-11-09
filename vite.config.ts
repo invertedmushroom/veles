@@ -45,6 +45,16 @@ export default defineConfig(({ mode }) => {
         "/v1": {
           target: allEnv.VELES_GATEWAY_URL || "http://127.0.0.1:4319",
         },
+        "/api/proxy/typesafe": {
+          target: "https://api.typesafe.ai",
+          changeOrigin: true,
+          rewrite: () => "/v1/jev/decide",
+        },
+        "/api/proxy/laya": {
+          target: "http://127.0.0.1:11434",
+          changeOrigin: true,
+          rewrite: () => "/v1/decisions",
+        },
       },
     },
   };

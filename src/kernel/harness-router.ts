@@ -52,7 +52,7 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
         pathPatterns: [/^preview\/.*\.(html|js|css)$/i],
         capsulePrompt: [
             "[Specialist: HTML5 Canvas & Game Builder]",
-            "- Organize multi-file apps/games under `preview/index.html`, `preview/style.css`, and `scripts/app.js` (or `preview/script.js`).",
+            "- Organize multi-file apps/games under `preview/index.html`, `preview/style.css`, and `preview/script.js` (ensure `<link href=\"style.css\">` and `<script src=\"script.js\">` match your saved file paths).",
             "- Always reference workspace images by their exact workspace path (e.g. `<img src=\"assets/horse.png\">`) in both HTML and JS.",
             "- Never write empty `gameLoop()` or placeholder render stubs: always deliver a complete, playable game on the first turn (visible background/ground, player physics/jumping, keyboard controls Arrow/WASD, obstacles/coins, and HUD score).",
             "- Use `requestAnimationFrame` with delta-time clamping for games, and attach DOM listeners safely.",
@@ -247,6 +247,19 @@ function resolveDecisionRequestCredentials(
     return { ok: true, apiKey };
 }
 
+function resolveDecisionEndpointUrl(rawUrl: string): string {
+    const trimmed = rawUrl.trim();
+    const origin = (globalThis as { location?: { origin?: string } }).location?.origin;
+    if (
+        typeof origin === "string" &&
+        origin.startsWith("http") &&
+        trimmed === "https://api.typesafe.ai/v1/jev/decide"
+    ) {
+        return `${origin}/api/proxy/typesafe`;
+    }
+    return trimmed;
+}
+
 /**
  * Creates a live Tier-1 System-1 Decision API adapter supporting TypeSafe (`jev-1.14.0`),
  * OpenAI Decisions API (`gpt-6-luna`), and Local Laya (`laya-latest`), with automatic
@@ -261,6 +274,7 @@ export function createDecisionClassifierAdapter(
           }
         | undefined,
 ): OptionalClassifierAdapter {
+    const unreachableEndpoints = new Set<string>();
     return async (prompt, filePaths, profiles, signal) => {
         const cfg = getConfig();
         const creds = resolveDecisionRequestCredentials(cfg?.decision, cfg?.chatApiKey);
@@ -268,8 +282,13 @@ export function createDecisionClassifierAdapter(
             return { status: "undecided", reason: creds.ok ? "tier0_only" : creds.reason };
         }
         const decision = cfg.decision;
-        if (typeof globalThis.fetch !== "function" || !decision.endpointUrl.trim()) {
-            return { status: "undecided", reason: "fetch_unavailable" };
+        const targetUrl = resolveDecisionEndpointUrl(decision.endpointUrl);
+        if (
+            typeof globalThis.fetch !== "function" ||
+            !targetUrl ||
+            unreachableEndpoints.has(targetUrl)
+        ) {
+            return { status: "undecided", reason: "endpoint_unavailable" };
         }
 
         const contextText = redactClassifierSecrets(
@@ -279,25 +298,31 @@ export function createDecisionClassifierAdapter(
             "Content-Type": "application/json",
             ...(creds.apiKey ? { Authorization: `Bearer ${creds.apiKey}` } : {}),
         };
-        const resp = await globalThis.fetch(decision.endpointUrl.trim(), {
-            method: "POST",
-            headers,
-            body: JSON.stringify(
-                buildDecisionRequestPayload(decision, contextText, profiles),
-            ),
-            signal,
-        });
-        if (!resp.ok) {
-            return { status: "undecided", reason: `http_${resp.status}` };
+        try {
+            const resp = await globalThis.fetch(targetUrl, {
+                method: "POST",
+                headers,
+                body: JSON.stringify(
+                    buildDecisionRequestPayload(decision, contextText, profiles),
+                ),
+                signal,
+            });
+            if (!resp.ok) {
+                unreachableEndpoints.add(targetUrl);
+                return { status: "undecided", reason: `http_${resp.status}` };
+            }
+            const matchedIds = extractMatchedSpecialistIds(
+                await resp.json(),
+                profiles,
+                decision.threshold ?? 0.75,
+            );
+            return matchedIds.length > 0
+                ? { status: "matched", specialistIds: matchedIds }
+                : { status: "undecided", reason: "below_threshold" };
+        } catch {
+            unreachableEndpoints.add(targetUrl);
+            return { status: "undecided", reason: "network_error" };
         }
-        const matchedIds = extractMatchedSpecialistIds(
-            await resp.json(),
-            profiles,
-            decision.threshold ?? 0.75,
-        );
-        return matchedIds.length > 0
-            ? { status: "matched", specialistIds: matchedIds }
-            : { status: "undecided", reason: "below_threshold" };
     };
 }
 
