@@ -106,6 +106,9 @@ export function compileMultiFileSrcdoc(
   if (rawHtml.trim().startsWith("<svg")) {
     return `<!doctype html><html><head><meta charset="utf-8"/><style>html,body{margin:0;height:100%;display:flex;align-items:center;justify-content:center;background:#101c25;color:#dbe5e4;}</style></head><body>${rawHtml}</body></html>`;
   }
+  if (rawHtml.trim().startsWith("data:image/")) {
+    return `<!doctype html><html><head><meta charset="utf-8"/><style>html,body{margin:0;height:100%;display:flex;align-items:center;justify-content:center;background:#101c25;color:#dbe5e4;}img{max-width:94%;max-height:94%;object-fit:contain;border-radius:8px;}</style></head><body><img src="${rawHtml.trim()}" alt="Preview"/></body></html>`;
+  }
 
   const entryPath = bundle.entryPath ?? "index.html";
   const slashIdx = entryPath.lastIndexOf("/");

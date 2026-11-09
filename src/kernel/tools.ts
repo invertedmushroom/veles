@@ -253,6 +253,7 @@ export interface ImageGenerationProvider {
   }): Promise<{
     readonly content: Uint8Array | string;
     readonly dataUrl: string;
+    readonly diagnostics?: string;
   }>;
 }
 
@@ -289,6 +290,264 @@ export const defaultLocalImageProvider: ImageGenerationProvider = {
   },
 };
 
+async function extractOpenAIErrorDetail(
+  resp: { readonly status: number; readonly text?: () => Promise<string> },
+): Promise<string> {
+  try {
+    const raw = resp.text ? await resp.text() : "";
+    const parsed = JSON.parse(raw) as {
+      error?: { message?: string; code?: string };
+    };
+    const msg = parsed.error?.message ?? raw.slice(0, 140);
+    return `HTTP ${resp.status} (${parsed.error?.code ?? "err"}): ${msg}`;
+  } catch {
+    return `HTTP ${resp.status}`;
+  }
+}
+
+async function requestOpenAIImageB64(
+  endpoint: string,
+  apiKey: string,
+  body: Record<string, unknown>,
+  diagnostics: string[],
+  label: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const resp = await globalThis.fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!resp.ok) {
+    diagnostics.push(`${label}=${await extractOpenAIErrorDetail(resp)}`);
+    return null;
+  }
+  const data = (await resp.json()) as {
+    data?: Array<{ b64_json?: string }>;
+  };
+  const b64 = data.data?.[0]?.b64_json;
+  return typeof b64 === "string" && b64.length > 0 ? b64 : null;
+}
+
+async function requestResponsesImageGenerationB64(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  prompt: string,
+  sourceDataUrl: string | undefined,
+  diagnostics: string[],
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const isRasterSource =
+    typeof sourceDataUrl === "string" &&
+    /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(sourceDataUrl);
+  const input = isRasterSource
+    ? [
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: prompt },
+            { type: "input_image", image_url: sourceDataUrl },
+          ],
+        },
+      ]
+    : prompt;
+  const resp = await globalThis.fetch(`${baseUrl}/responses`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: model || "gpt-4o",
+      tools: [{ type: "image_generation" }],
+      input,
+    }),
+    signal,
+  });
+  if (!resp.ok) {
+    diagnostics.push(`responses.image_generation=${await extractOpenAIErrorDetail(resp)}`);
+    return null;
+  }
+  const data = (await resp.json()) as {
+    output?: Array<{ type?: string; result?: string }>;
+  };
+  const call = (data.output ?? []).find(
+    (item) => item.type === "image_generation_call" && typeof item.result === "string",
+  );
+  return call?.result ?? null;
+}
+
+function buildSourceVisionContent(
+  instruction: string,
+  sourceDataUrl?: string,
+): unknown {
+  if (!sourceDataUrl) return instruction;
+  if (sourceDataUrl.startsWith("data:image/svg+xml;utf8,")) {
+    const svg = decodeURIComponent(
+      sourceDataUrl.slice("data:image/svg+xml;utf8,".length),
+    );
+    return `${instruction}\n\n[Source SVG]\n${svg}`;
+  }
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(sourceDataUrl)) {
+    return [
+      { type: "text", text: instruction },
+      { type: "image_url", image_url: { url: sourceDataUrl } },
+    ];
+  }
+  return `${instruction}\n\n[Source]\n${sourceDataUrl.slice(0, 2000)}`;
+}
+
+async function synthesizeTransformPromptViaVision(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  editPrompt: string,
+  sourceDataUrl: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  try {
+    const instruction =
+      `Inspect the source image carefully. Write a vivid, detailed DALL-E 3 image generation prompt ` +
+      `that preserves the exact subject, pose, composition, and background of the source image ` +
+      `while applying this transformation: "${editPrompt}". Output ONLY the final prompt text.`;
+    const resp = await globalThis.fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: model || "gpt-4o",
+        messages: [
+          {
+            role: "user",
+            content: buildSourceVisionContent(instruction, sourceDataUrl),
+          },
+        ],
+      }),
+      signal,
+    });
+    if (!resp.ok) return editPrompt;
+    const data = (await resp.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const text = data.choices?.[0]?.message?.content?.trim();
+    return text && text.length > 10 ? text : editPrompt;
+  } catch {
+    return editPrompt;
+  }
+}
+
+async function requestChatSvgIllustration(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  prompt: string,
+  sourceDataUrl?: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  try {
+    const instruction =
+      `Create a detailed, rich, visually appealing standalone <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"> ` +
+      `illustration for: "${prompt}". If a source image or SVG is attached, preserve its subject/scene and apply the requested transformation ` +
+      `(such as changing colors, lighting, or details). Output ONLY raw <svg>...</svg> XML without markdown fences.`;
+    const resp = await globalThis.fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: model || "gpt-4o",
+        messages: [
+          {
+            role: "user",
+            content: buildSourceVisionContent(instruction, sourceDataUrl),
+          },
+        ],
+      }),
+      signal,
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const raw = data.choices?.[0]?.message?.content ?? "";
+    const match = /<svg[\s\S]*<\/svg>/i.exec(raw);
+    return match ? match[0] : null;
+  } catch {
+    return null;
+  }
+}
+
+async function tryOpenAIRasterEndpoints(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  effectivePrompt: string,
+  sourceDataUrl: string | undefined,
+  diagnostics: string[],
+  signal?: AbortSignal,
+): Promise<{ readonly b64: string; readonly via: string } | null> {
+  const genUrl = `${baseUrl}/images/generations`;
+  if (sourceDataUrl) {
+    const edited = await requestResponsesImageGenerationB64(
+      baseUrl,
+      apiKey,
+      model,
+      effectivePrompt,
+      sourceDataUrl,
+      diagnostics,
+      signal,
+    );
+    if (edited) return { b64: edited, via: "openai:responses.image_generation(edit)" };
+  }
+  const dalle3 = await requestOpenAIImageB64(
+    genUrl,
+    apiKey,
+    {
+      model: "dall-e-3",
+      prompt: effectivePrompt,
+      n: 1,
+      size: "1024x1024",
+      response_format: "b64_json",
+    },
+    diagnostics,
+    "dall-e-3",
+    signal,
+  );
+  if (dalle3) return { b64: dalle3, via: "openai:dall-e-3" };
+
+  const gptImg = await requestOpenAIImageB64(
+    genUrl,
+    apiKey,
+    { model: "gpt-image-1", prompt: effectivePrompt, size: "1024x1024" },
+    diagnostics,
+    "gpt-image-1",
+    signal,
+  );
+  if (gptImg) return { b64: gptImg, via: "openai:gpt-image-1" };
+
+  if (!sourceDataUrl) {
+    const respImg = await requestResponsesImageGenerationB64(
+      baseUrl,
+      apiKey,
+      model,
+      effectivePrompt,
+      undefined,
+      diagnostics,
+      signal,
+    );
+    if (respImg) return { b64: respImg, via: "openai:responses.image_generation" };
+  }
+  return null;
+}
+
 export function createOpenAIImageProvider(
   modelConfigProvider?: () => ProviderModelConfig | undefined,
   fallback: ImageGenerationProvider = defaultLocalImageProvider,
@@ -303,36 +562,64 @@ export function createOpenAIImageProvider(
       ) {
         return fallback.generateOrTransform(params);
       }
+      const baseUrl = cfg.baseUrl.replace(/\/+$/, "");
+      const diagnostics: string[] = [];
       try {
-        const endpoint = `${cfg.baseUrl.replace(/\/+$/, "")}/images/generations`;
-        const resp = await globalThis.fetch(endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${cfg.apiKey}`,
-          },
-          body: JSON.stringify({
-            model: "gpt-image-1",
-            prompt: `${params.prompt} (${params.style ?? "game-asset"})`,
-            size: "1024x1024",
-          }),
-          signal: params.signal,
-        });
-        if (!resp.ok) return fallback.generateOrTransform(params);
-        const data = (await resp.json()) as {
-          data?: Array<{ b64_json?: string }>;
-        };
-        const b64 = data.data?.[0]?.b64_json;
-        if (typeof b64 === "string" && b64.length > 0) {
+        const basePrompt = `${params.prompt} (${params.style ?? "game-asset"})`;
+        const effectivePrompt = params.sourceDataUrl
+          ? await synthesizeTransformPromptViaVision(
+              baseUrl,
+              cfg.apiKey,
+              cfg.model,
+              basePrompt,
+              params.sourceDataUrl,
+              params.signal,
+            )
+          : basePrompt;
+
+        const raster = await tryOpenAIRasterEndpoints(
+          baseUrl,
+          cfg.apiKey,
+          cfg.model,
+          effectivePrompt,
+          params.sourceDataUrl,
+          diagnostics,
+          params.signal,
+        );
+        if (raster) {
           return {
-            content: base64ToBytes(b64),
-            dataUrl: `data:image/png;base64,${b64}`,
+            content: base64ToBytes(raster.b64),
+            dataUrl: `data:image/png;base64,${raster.b64}`,
+            diagnostics: `Generated raster PNG via ${raster.via}`,
           };
         }
-      } catch {
-        // Fall through to deterministic local SVG artwork when offline
+
+        const llmSvg = await requestChatSvgIllustration(
+          baseUrl,
+          cfg.apiKey,
+          cfg.model,
+          effectivePrompt,
+          params.sourceDataUrl,
+          params.signal,
+        );
+        if (llmSvg) {
+          return {
+            content: llmSvg,
+            dataUrl: `data:image/svg+xml;utf8,${encodeURIComponent(llmSvg)}`,
+            diagnostics: `Fallback to GPT SVG illustration (${diagnostics.join(" | ")})`,
+          };
+        }
+      } catch (err) {
+        diagnostics.push(err instanceof Error ? err.message : String(err));
       }
-      return fallback.generateOrTransform(params);
+      const local = await fallback.generateOrTransform(params);
+      return {
+        ...local,
+        diagnostics:
+          diagnostics.length > 0
+            ? `Local SVG fallback (${diagnostics.join(" | ")})`
+            : undefined,
+      };
     },
   };
 }
@@ -446,8 +733,11 @@ export function createImageGenerationTools(
         style,
         signal,
       });
+      const diagNote = generated.diagnostics
+        ? ` [${generated.diagnostics}]`
+        : "";
       return {
-        outputText: `Generated image '${outputPath}' from prompt "${prompt}" (${style}).`,
+        outputText: `Generated image '${outputPath}' from prompt "${prompt}" (${style}).${diagNote}`,
         fileUpdates: { [outputPath]: generated.content },
         imageDataUrls: [generated.dataUrl],
       };
@@ -458,7 +748,7 @@ export function createImageGenerationTools(
     spec: {
       name: "image.transform",
       description:
-        "Transform an existing workspace image (e.g. 'assets/horse.png') using a prompt/style (img2img / LoRA) and commit the new image to `outputPath` in OPFS.",
+        "Transform an existing workspace image (e.g. 'assets/horse.png') using a prompt/style (such as changing colors, lighting, or details) and commit the new image to `outputPath` in OPFS.",
       effectClass: "idempotent_write",
       requiresApproval: false,
       parametersSchema: {
@@ -487,8 +777,11 @@ export function createImageGenerationTools(
         style,
         signal,
       });
+      const diagNote = transformed.diagnostics
+        ? ` [${transformed.diagnostics}]`
+        : "";
       return {
-        outputText: `Transformed '${sourcePath}' -> '${outputPath}' with style '${style}'.`,
+        outputText: `Transformed '${sourcePath}' -> '${outputPath}' with style '${style}'.${diagNote}`,
         fileUpdates: { [outputPath]: transformed.content },
         imageDataUrls: [transformed.dataUrl],
       };

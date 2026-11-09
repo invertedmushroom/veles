@@ -215,13 +215,45 @@ function parseSseDataPayload(
   };
 }
 
+function decodeSvgDataUrl(url: string): string | null {
+  if (url.startsWith("data:image/svg+xml;utf8,")) {
+    try {
+      return decodeURIComponent(url.slice("data:image/svg+xml;utf8,".length));
+    } catch {
+      return url.slice("data:image/svg+xml;utf8,".length);
+    }
+  }
+  if (url.startsWith("data:image/svg+xml;base64,")) {
+    try {
+      return globalThis.atob(url.slice("data:image/svg+xml;base64,".length));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function isRasterVisionImageUrl(url: string): boolean {
+  if (url.startsWith("https://") || url.startsWith("http://")) return true;
+  if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(url)) return false;
+  const b64Payload = url.slice(url.indexOf(",") + 1);
+  return b64Payload.length > 0 && !b64Payload.startsWith("PHN2Zy");
+}
+
 function serializeMessageContent(m: ChatMessage): string | readonly ChatContentPart[] {
   if (!m.imageDataUrls || m.imageDataUrls.length === 0) {
     return m.content;
   }
   const parts: ChatContentPart[] = [{ type: "text", text: m.content }];
   for (const url of m.imageDataUrls) {
-    if (typeof url === "string" && url.startsWith("data:image/")) {
+    if (typeof url !== "string") continue;
+    const svgSource = decodeSvgDataUrl(url);
+    if (svgSource) {
+      parts.push({
+        type: "text",
+        text: `[Attached SVG Image Markup]\n${svgSource}`,
+      });
+    } else if (isRasterVisionImageUrl(url)) {
       parts.push({ type: "image_url", image_url: { url } });
     }
   }

@@ -573,9 +573,13 @@ export class WorkspaceKernelStore {
       return this.readFileText(relPath);
     }
     const bytes = await this.readFileBytes(relPath);
-    const prefix = new TextDecoder().decode(bytes.subarray(0, 5));
-    if (prefix === "data:") {
+    const prefix = new TextDecoder().decode(bytes.subarray(0, 16)).trimStart();
+    if (prefix.startsWith("data:")) {
       return new TextDecoder().decode(bytes);
+    }
+    if (prefix.startsWith("<svg")) {
+      const svgText = new TextDecoder().decode(bytes);
+      return `data:image/svg+xml;utf8,${encodeURIComponent(svgText)}`;
     }
     return `data:${mime};base64,${bytesToBase64(bytes)}`;
   }

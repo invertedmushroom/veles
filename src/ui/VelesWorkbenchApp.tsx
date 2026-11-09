@@ -609,6 +609,25 @@ function CenterRunStreamPane({
               </div>
             </div>
             <div>{m.content}</div>
+            {m.imageDataUrls && m.imageDataUrls.length > 0 && (
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+                {m.imageDataUrls.map((url, imgIdx) => (
+                  <img
+                    key={imgIdx}
+                    src={url}
+                    alt={`Attached image ${imgIdx + 1}`}
+                    style={{
+                      maxWidth: 260,
+                      maxHeight: 200,
+                      objectFit: "contain",
+                      borderRadius: 6,
+                      border: "1px solid #2b414c",
+                      background: "#0d171f",
+                    }}
+                  />
+                ))}
+              </div>
+            )}
             {m.toolCalls && m.toolCalls.length > 0 && <ToolCallFourStageCard msg={m} />}
           </div>
         ))}
@@ -801,9 +820,11 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
         (diag) => setDiagnostics((prev) => [...prev, diag]),
       );
     }
+    const isPreviewable = (p: string) =>
+      /\.(html|svg|png|jpe?g|webp|gif)$/i.test(p);
     const candidateEntry =
       selectedFile &&
-      (selectedFile.endsWith(".html") || selectedFile.endsWith(".svg")) &&
+      isPreviewable(selectedFile) &&
       view.snapshot.files[selectedFile] !== undefined
         ? selectedFile
         : "index.html";
@@ -817,7 +838,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   };
 
   const hasRenderableEntry = Object.keys(view.snapshot?.files ?? {}).some(
-    (p) => p.endsWith(".html") || p.endsWith(".svg"),
+    (p) => /\.(html|svg|png|jpe?g|webp|gif)$/i.test(p),
   );
   const workspaceAssetsSignature = `${view.snapshot?.workspaceId ?? ""}|${Object.entries(
     view.snapshot?.fileHashes ?? {},

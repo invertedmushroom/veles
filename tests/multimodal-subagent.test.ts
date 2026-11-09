@@ -430,6 +430,38 @@ describe("Multimodal Vision (workspace.inspect_image), Subagent Delegation (agen
     });
     assert.ok(txRes.fileUpdates?.["assets/horse-cyberpunk.svg"]);
     assert.ok(txRes.imageDataUrls?.[0]?.startsWith("data:image/svg+xml;utf8,"));
+
+    // 3. Verify OpenAICompatibleAdapter serializes SVG dataUrls as text markup (not image_url)
+    const wireBodies: Array<Record<string, unknown>> = [];
+    const svgAdapter = new OpenAICompatibleAdapter(async (_url, init) => {
+      wireBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+      const enc = new TextEncoder();
+      return {
+        ok: true,
+        status: 200,
+        body: new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+            c.close();
+          },
+        }),
+      };
+    });
+    for await (const _ of svgAdapter.streamChat({
+      config: TEST_MODEL_CONFIG,
+      messages: [
+        {
+          role: "user",
+          content: "[Attached workspace image from image.generate]",
+          imageDataUrls: genRes.imageDataUrls,
+        },
+      ],
+    })) {
+      // consume stream
+    }
+    const sentMsg = (wireBodies[0]?.messages as Array<{ content: Array<{ type: string; text?: string }> }>)[0]!;
+    assert.equal(sentMsg.content.some((p) => p.type === "image_url"), false);
+    assert.match(sentMsg.content[1]?.text ?? "", /\[Attached SVG Image Markup\]/);
   });
 
   it("Repeated-Error Loop Guard intercepts duplicate tool calls so the agent recovers instead of exhausting maxToolRounds", async () => {

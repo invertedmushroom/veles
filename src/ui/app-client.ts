@@ -328,6 +328,8 @@ export class VelesAppClient {
       throw new Error("ERR_NO_WORKSPACE_SNAPSHOT: Initialize or refresh workspace first");
     }
     const files = this.snapshot.files;
+    const isPreviewablePath = (p: string) =>
+      /\.(html|svg|png|jpe?g|webp|gif)$/i.test(p);
     const resolvedPath =
       files[entryHtmlPath] !== undefined
         ? entryHtmlPath
@@ -335,9 +337,7 @@ export class VelesAppClient {
           ? "preview/index.html"
           : files["index.html"] !== undefined
             ? "index.html"
-            : Object.keys(files).find(
-                (p) => p.endsWith(".html") || p.endsWith(".svg"),
-              ) ?? entryHtmlPath;
+            : Object.keys(files).find(isPreviewablePath) ?? entryHtmlPath;
     const entryHtml =
       files[resolvedPath] ??
       "<!doctype html><html><body><div id=\"app\">Veles Preview</div></body></html>";
