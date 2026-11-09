@@ -224,12 +224,18 @@ function resolveChildModelConfig(
   };
 }
 
+function normalizeRequestedToolName(rawName: string): string {
+  return rawName.trim().replace(/^functions\./, "").replaceAll("__", ".");
+}
+
 function resolveSafeChildTools(
   args: Record<string, unknown>,
   parentSession?: AgentSession,
 ): string[] {
   const requested = Array.isArray(args.allowedTools)
-    ? args.allowedTools.filter((t): t is string => typeof t === "string")
+    ? args.allowedTools
+        .filter((t): t is string => typeof t === "string")
+        .map(normalizeRequestedToolName)
     : DEFAULT_CHILD_TOOLS;
   const withoutDelegation = requested.filter(
     (t) => t !== "agent.delegate" && t !== "agent.spawn",

@@ -70,6 +70,7 @@ function lookupWorkspaceAsset(
     normalizeAssetPath(rawRef, baseDir),
     clean,
     `preview/${clean}`,
+    `assets/${clean}`,
   ];
   for (const cand of candidates) {
     if (cand && Object.prototype.hasOwnProperty.call(files, cand)) {
@@ -77,6 +78,31 @@ function lookupWorkspaceAsset(
     }
   }
   return null;
+}
+
+function toImageDataUrl(path: string, content: string): string | null {
+  const trimmed = content.trim();
+  if (trimmed.startsWith("data:")) return trimmed;
+  if (path.endsWith(".svg") || trimmed.startsWith("<svg")) {
+    return `data:image/svg+xml;utf8,${encodeURIComponent(content)}`;
+  }
+  return null;
+}
+
+function inlineScriptImagePaths(
+  scriptContent: string,
+  files: Readonly<Record<string, string>>,
+  baseDir: string,
+): string {
+  return scriptContent.replace(
+    /(['"])([^'"\r\n]+\.(?:png|jpe?g|webp|gif|svg))\1/gi,
+    (fullMatch, quote, rawPath) => {
+      const asset = lookupWorkspaceAsset(String(rawPath), files, baseDir);
+      if (!asset) return fullMatch;
+      const dataUrl = toImageDataUrl(asset.path, asset.content);
+      return dataUrl ? `${String(quote)}${dataUrl}${String(quote)}` : fullMatch;
+    },
+  );
 }
 
 function buildErrorBridgeScript(
@@ -149,9 +175,14 @@ export function compileMultiFileSrcdoc(
       const asset = lookupWorkspaceAsset(String(src), bundle.files, baseDir);
       if (!asset) return full;
       inlinedAny = true;
-      const attrs = `${String(pre)} ${String(post)}`.trim();
-      const extraAttrs = attrs ? ` ${attrs}` : "";
-      return `<script data-veles-path="${asset.path}"${extraAttrs}>\n${asset.content}\n</script>`;
+      const rawAttrs = `${String(pre)} ${String(post)}`.trim();
+      const hasDefer = /\bdefer\b/i.test(rawAttrs);
+      const resolvedJs = inlineScriptImagePaths(asset.content, bundle.files, baseDir);
+      const body = hasDefer
+        ? `if (document.readyState === "loading") { document.addEventListener("DOMContentLoaded", function() {\n${resolvedJs}\n}); } else {\n${resolvedJs}\n}`
+        : resolvedJs;
+      const extraAttrs = rawAttrs ? ` ${rawAttrs}` : "";
+      return `<script data-veles-path="${asset.path}"${extraAttrs}>\n${body}\n</script>`;
     },
   );
 
@@ -161,11 +192,7 @@ export function compileMultiFileSrcdoc(
     (full, pre, src, post) => {
       const asset = lookupWorkspaceAsset(String(src), bundle.files, baseDir);
       if (!asset) return full;
-      const dataUrl = asset.content.trim().startsWith("data:")
-        ? asset.content.trim()
-        : asset.path.endsWith(".svg") || asset.content.trim().startsWith("<svg")
-          ? `data:image/svg+xml;utf8,${encodeURIComponent(asset.content)}`
-          : null;
+      const dataUrl = toImageDataUrl(asset.path, asset.content);
       if (!dataUrl) return full;
       inlinedAny = true;
       return `<img${String(pre)}src="${dataUrl}" data-veles-path="${asset.path}"${String(post)}>`;
