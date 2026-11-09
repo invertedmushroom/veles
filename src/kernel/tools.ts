@@ -13,8 +13,11 @@ import type {
 } from "../inference/openai-compatible.ts";
 import type {
   GatewayInstanceId,
+  ImageServiceMode,
   OperationId,
+  ServiceCapabilitiesConfigSpec,
   ToolEffectClass,
+  WebSearchServiceMode,
 } from "../protocol/types.ts";
 import type { AgentManager, AgentSession } from "./agent-session.ts";
 import { base64ToBytes } from "./blobs.ts";
@@ -498,10 +501,14 @@ async function tryOpenAIRasterEndpoints(
   effectivePrompt: string,
   sourceDataUrl: string | undefined,
   diagnostics: string[],
+  imageMode: ImageServiceMode,
   signal?: AbortSignal,
 ): Promise<{ readonly b64: string; readonly via: string } | null> {
+  if (imageMode === "openai-gpt-svg" || imageMode === "local-deterministic-svg") {
+    return null;
+  }
   const genUrl = `${baseUrl}/images/generations`;
-  if (sourceDataUrl) {
+  if (imageMode === "openai-auto" && sourceDataUrl) {
     const edited = await requestResponsesImageGenerationB64(
       baseUrl,
       apiKey,
@@ -527,8 +534,32 @@ async function tryOpenAIRasterEndpoints(
     "dall-e-3",
     signal,
   );
-  if (dalle3) return { b64: dalle3, via: "openai:dall-e-3" };
+  if (dalle3 || imageMode === "openai-dalle3") {
+    return dalle3 ? { b64: dalle3, via: "openai:dall-e-3" } : null;
+  }
 
+  return tryOpenAIGptAndResponsesImage(
+    baseUrl,
+    genUrl,
+    apiKey,
+    model,
+    effectivePrompt,
+    sourceDataUrl,
+    diagnostics,
+    signal,
+  );
+}
+
+async function tryOpenAIGptAndResponsesImage(
+  baseUrl: string,
+  genUrl: string,
+  apiKey: string,
+  model: string,
+  effectivePrompt: string,
+  sourceDataUrl: string | undefined,
+  diagnostics: string[],
+  signal?: AbortSignal,
+): Promise<{ readonly b64: string; readonly via: string } | null> {
   const gptImg = await requestOpenAIImageB64(
     genUrl,
     apiKey,
@@ -554,18 +585,28 @@ async function tryOpenAIRasterEndpoints(
   return null;
 }
 
+function canUseRemoteImageProvider(
+  cfg: ProviderModelConfig | undefined,
+  imageMode: ImageServiceMode,
+): cfg is ProviderModelConfig & { readonly apiKey: string } {
+  return (
+    imageMode !== "local-deterministic-svg" &&
+    Boolean(cfg?.apiKey) &&
+    cfg?.providerId !== "veles-demo" &&
+    typeof globalThis.fetch === "function"
+  );
+}
+
 export function createOpenAIImageProvider(
   modelConfigProvider?: () => ProviderModelConfig | undefined,
   fallback: ImageGenerationProvider = defaultLocalImageProvider,
+  imageModeProvider?: () => ImageServiceMode,
 ): ImageGenerationProvider {
   return {
     async generateOrTransform(params) {
       const cfg = modelConfigProvider?.();
-      if (
-        !cfg?.apiKey ||
-        cfg.providerId === "veles-demo" ||
-        typeof globalThis.fetch !== "function"
-      ) {
+      const imageMode = imageModeProvider?.() ?? "openai-auto";
+      if (!canUseRemoteImageProvider(cfg, imageMode)) {
         return fallback.generateOrTransform(params);
       }
       const baseUrl = cfg.baseUrl.replace(/\/+$/, "");
@@ -590,6 +631,7 @@ export function createOpenAIImageProvider(
           effectivePrompt,
           params.sourceDataUrl,
           diagnostics,
+          imageMode,
           params.signal,
         );
         if (raster) {
@@ -648,8 +690,21 @@ function extractResponsesOutputText(raw: unknown): string | null {
   return chunks.length > 0 ? chunks.join("\n").trim() : null;
 }
 
+function canUseRemoteWebSearch(
+  cfg: ProviderModelConfig | undefined,
+  mode: WebSearchServiceMode,
+): cfg is ProviderModelConfig & { readonly apiKey: string } {
+  return (
+    mode !== "offline-disabled" &&
+    Boolean(cfg?.apiKey) &&
+    cfg?.providerId !== "veles-demo" &&
+    typeof globalThis.fetch === "function"
+  );
+}
+
 export function createWebSearchTool(
   modelConfigProvider?: () => ProviderModelConfig | undefined,
+  webSearchModeProvider?: () => WebSearchServiceMode,
 ): RegisteredBrowserTool {
   return {
     spec: {
@@ -672,11 +727,8 @@ export function createWebSearchTool(
         throw new Error("ERR_WEB_SEARCH_EMPTY_QUERY: 'query' must be non-empty");
       }
       const cfg = modelConfigProvider?.();
-      if (
-        cfg?.apiKey &&
-        cfg.providerId !== "veles-demo" &&
-        typeof globalThis.fetch === "function"
-      ) {
+      const mode = webSearchModeProvider?.() ?? "openai-responses";
+      if (canUseRemoteWebSearch(cfg, mode)) {
         try {
           const endpoint = `${cfg.baseUrl.replace(/\/+$/, "")}/responses`;
           const resp = await globalThis.fetch(endpoint, {
@@ -897,9 +949,14 @@ export function createSubagentTools(
 
 export function createDefaultWorkspaceTools(
   modelConfigProvider?: () => ProviderModelConfig | undefined,
+  serviceConfigProvider?: () => ServiceCapabilitiesConfigSpec | undefined,
 ): RegisteredBrowserTool[] {
   const imgProvider = modelConfigProvider
-    ? createOpenAIImageProvider(modelConfigProvider)
+    ? createOpenAIImageProvider(
+        modelConfigProvider,
+        defaultLocalImageProvider,
+        () => serviceConfigProvider?.()?.imageMode ?? "openai-auto",
+      )
     : defaultLocalImageProvider;
   return [
     readWorkspaceFileTool,
@@ -907,7 +964,10 @@ export function createDefaultWorkspaceTools(
     listWorkspaceFilesTool,
     writeWorkspaceFileTool,
     deleteWorkspaceFileTool,
-    createWebSearchTool(modelConfigProvider),
+    createWebSearchTool(
+      modelConfigProvider,
+      () => serviceConfigProvider?.()?.webSearchMode ?? "openai-responses",
+    ),
     ...createImageGenerationTools(imgProvider),
   ];
 }

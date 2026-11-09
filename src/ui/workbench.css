@@ -331,3 +331,60 @@ html, body, #root {
   gap: 5px;
   padding: 6px;
 }
+.service-config-drawer {
+  background: #0f1b23;
+  border-bottom: 1px solid #30434b;
+  padding: 10px 12px;
+  font-size: 11px;
+  color: #dbe5e4;
+}
+.service-config-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.service-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 10px;
+}
+.service-card {
+  background: #13222c;
+  border: 1px solid #2b3e47;
+  border-radius: 5px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.service-card-title {
+  font-weight: 600;
+  color: #c1d5bd;
+  font-size: 11px;
+  border-bottom: 1px solid #22333b;
+  padding-bottom: 4px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.service-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.service-label {
+  color: #90a8a0;
+  font-size: 11px;
+  min-width: 90px;
+}
+.service-input {
+  flex: 1;
+  background: #0d171e;
+  color: #dbe5e4;
+  border: 1px solid #30434b;
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-size: 11px;
+}

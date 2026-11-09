@@ -11,12 +11,14 @@
  * Cyclomatic complexity V(G) <= 10 per function.
  */
 import {
+  DEFAULT_SERVICE_CAPABILITIES_CONFIG,
   type AgentSessionSpec,
   type GatewayInstanceId,
   type InterruptReason,
   type ProviderModelConfigSpec,
   type RunId,
   type RunState,
+  type ServiceCapabilitiesConfigSpec,
   type UiToWorkerMessage,
   type UiToWorkerRequestPayload,
   type WorkerPortLike,
@@ -28,6 +30,7 @@ import type { PreviewSandboxHost } from "./preview-sandbox.ts";
 export interface AppClientStateView {
   readonly snapshot: WorkspaceStateSnapshot | null;
   readonly selectedProvider: ProviderModelConfigSpec;
+  readonly serviceConfig: ServiceCapabilitiesConfigSpec;
   readonly streamingDraftText: string;
   readonly lastError: string | null;
 }
@@ -76,6 +79,7 @@ export class VelesAppClient {
   private readonly listeners = new Set<(view: AppClientStateView) => void>();
   private snapshot: WorkspaceStateSnapshot | null = null;
   private selectedProvider: ProviderModelConfigSpec;
+  private serviceConfig: ServiceCapabilitiesConfigSpec;
   private streamingDraftText = "";
   private lastError: string | null = null;
   private rpcCounter = 0;
@@ -88,9 +92,14 @@ export class VelesAppClient {
       baseUrl: "https://api.openai.com/v1",
       model: "gpt-4o-mini",
     },
+    initialServiceConfig: ServiceCapabilitiesConfigSpec = DEFAULT_SERVICE_CAPABILITIES_CONFIG,
   ) {
     this.port = port;
     this.selectedProvider = { ...initialProvider };
+    this.serviceConfig = {
+      ...initialServiceConfig,
+      decision: { ...initialServiceConfig.decision },
+    };
     this.detachPort = bindClientPortListener(this.port, (ev) => {
       this.handleWorkerMessage(ev.data);
     });
@@ -104,6 +113,10 @@ export class VelesAppClient {
     return {
       snapshot: this.snapshot,
       selectedProvider: { ...this.selectedProvider },
+      serviceConfig: {
+        ...this.serviceConfig,
+        decision: { ...this.serviceConfig.decision },
+      },
       streamingDraftText: this.streamingDraftText,
       lastError: this.lastError,
     };
@@ -128,6 +141,34 @@ export class VelesAppClient {
     this.assertNotDisposed();
     this.selectedProvider = { ...config };
     this.notifyListeners();
+  }
+
+  public selectServiceConfig(config: ServiceCapabilitiesConfigSpec): void {
+    this.assertNotDisposed();
+    this.serviceConfig = {
+      ...config,
+      decision: { ...config.decision },
+    };
+    this.notifyListeners();
+    void this.sendRequest({
+      type: "UPDATE_SERVICE_CONFIG",
+      serviceConfig: this.serviceConfig,
+    }).catch(() => {});
+  }
+
+  public async updateServiceConfig(
+    config: ServiceCapabilitiesConfigSpec,
+  ): Promise<WorkspaceStateSnapshot> {
+    this.assertNotDisposed();
+    this.serviceConfig = {
+      ...config,
+      decision: { ...config.decision },
+    };
+    const res = await this.sendRequest({
+      type: "UPDATE_SERVICE_CONFIG",
+      serviceConfig: this.serviceConfig,
+    });
+    return this.applySnapshotFromResponse(res);
   }
 
   public async initWorkspace(title: string): Promise<WorkspaceStateSnapshot> {
@@ -169,6 +210,10 @@ export class VelesAppClient {
       prompt,
       providerConfig,
       sessionId: effectiveSessionId,
+      serviceConfig: {
+        ...this.serviceConfig,
+        decision: { ...this.serviceConfig.decision },
+      },
     });
     this.streamingDraftText = "";
     return this.applySnapshotFromResponse(res);

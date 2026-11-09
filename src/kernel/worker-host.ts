@@ -198,20 +198,7 @@ export class KernelWorkerHost {
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "START_RUN") {
-      const sessionId = req.sessionId?.trim() || "session-main";
-      this.activeSessionId = sessionId;
-      const existing = this.agentManager.getSession(sessionId);
-      this.agentManager.upsertSessionInMemory({
-        id: sessionId,
-        title: existing?.title,
-        parentSessionId: existing?.parentSessionId,
-        workspaceId: this.store.getActiveWorkspaceId(),
-        model: req.providerConfig,
-        allowedTools:
-          existing?.allowedTools ?? this.runtime.getRegisteredToolNames(),
-        status: "idle",
-      });
-      await this.agentManager.runWithId(sessionId, req.prompt, req.runId);
+      await this.handleStartRunRequest(req);
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "CANCEL_RUN") {
@@ -305,7 +292,33 @@ export class KernelWorkerHost {
       await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }
+    if (req.type === "UPDATE_SERVICE_CONFIG") {
+      this.runtime.setServiceConfig(req.serviceConfig);
+      return this.okSnapshotResponse(requestId);
+    }
     throw new Error("ERR_UNKNOWN_UI_REQUEST");
+  }
+
+  private async handleStartRunRequest(
+    req: Extract<UiToWorkerRequestPayload, { readonly type: "START_RUN" }>,
+  ): Promise<void> {
+    if (req.serviceConfig) {
+      this.runtime.setServiceConfig(req.serviceConfig);
+    }
+    const sessionId = req.sessionId?.trim() || "session-main";
+    this.activeSessionId = sessionId;
+    const existing = this.agentManager.getSession(sessionId);
+    this.agentManager.upsertSessionInMemory({
+      id: sessionId,
+      title: existing?.title,
+      parentSessionId: existing?.parentSessionId,
+      workspaceId: this.store.getActiveWorkspaceId(),
+      model: req.providerConfig,
+      allowedTools:
+        existing?.allowedTools ?? this.runtime.getRegisteredToolNames(),
+      status: "idle",
+    });
+    await this.agentManager.runWithId(sessionId, req.prompt, req.runId);
   }
 
   private async handleSwitchSessionRequest(
@@ -527,6 +540,7 @@ export class KernelWorkerHost {
       workspaces,
       sessions: this.agentManager.listSessions(),
       activeSessionId: this.activeSessionId,
+      serviceConfig: this.runtime.getServiceConfig(),
     };
   }
 

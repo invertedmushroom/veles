@@ -15,11 +15,13 @@ import {
   type ToolDefinitionSpec,
 } from "../inference/openai-compatible.ts";
 import {
+  DEFAULT_SERVICE_CAPABILITIES_CONFIG,
   type GatewayInstanceId,
   type OperationId,
   type RunId,
   type RunJournalRecord,
   type RunState,
+  type ServiceCapabilitiesConfigSpec,
   type ToolEffectClass,
 } from "../protocol/types.ts";
 import {
@@ -27,6 +29,7 @@ import {
   resolveUnfinishedRunTail,
 } from "../protocol/validation.ts";
 import {
+  createDecisionClassifierAdapter,
   VelesHarnessRouter,
   type InBrowserSpecialistProfile,
   type OptionalClassifierAdapter,
@@ -585,6 +588,8 @@ export class AgentKernelRuntime {
   private readonly options: AgentKernelRuntimeOptions;
   private readonly router: VelesHarnessRouter;
   private readonly activeAborts = new Map<RunId, AbortController>();
+  private serviceConfig: ServiceCapabilitiesConfigSpec =
+    DEFAULT_SERVICE_CAPABILITIES_CONFIG;
   private eventCounter = 0;
 
   constructor(
@@ -598,11 +603,36 @@ export class AgentKernelRuntime {
     this.inference = inference;
     this.toolAdapter = toolAdapter;
     this.options = options;
+    const classifier =
+      options.classifier ??
+      createDecisionClassifierAdapter(() => ({
+        decision: this.serviceConfig.decision,
+        chatApiKey: this.getLatestModelConfig()?.apiKey,
+      }));
     this.router =
-      options.router ?? new VelesHarnessRouter(undefined, options.classifier);
+      options.router ??
+      new VelesHarnessRouter(
+        undefined,
+        classifier,
+        () => this.serviceConfig.decision.timeoutMs ?? 800,
+      );
     for (const t of toolDefinitions) {
       this.tools.set(t.name, t);
     }
+  }
+
+  public getServiceConfig(): ServiceCapabilitiesConfigSpec {
+    return {
+      ...this.serviceConfig,
+      decision: { ...this.serviceConfig.decision },
+    };
+  }
+
+  public setServiceConfig(config: ServiceCapabilitiesConfigSpec): void {
+    this.serviceConfig = {
+      ...config,
+      decision: { ...config.decision },
+    };
   }
 
   public onEvent(listener: (ev: WorkerRuntimeEvent) => void): () => void {

@@ -272,8 +272,9 @@ export async function bootBrowserKernelWorker(
   });
 
   let runtimeRef: AgentKernelRuntime | undefined;
-  const workspaceTools = createDefaultWorkspaceTools(() =>
-    runtimeRef?.getLatestModelConfig(),
+  const workspaceTools = createDefaultWorkspaceTools(
+    () => runtimeRef?.getLatestModelConfig(),
+    () => runtimeRef?.getServiceConfig(),
   );
   const tools = new BrowserToolRegistry(store, workspaceTools, gatewayFallback);
   const inference = new VelesHybridInferenceAdapter();

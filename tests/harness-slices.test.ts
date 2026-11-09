@@ -11,7 +11,12 @@ import {
     InMemoryBlobBackend,
 } from "../src/kernel/blobs.ts";
 import { GatewayToolExecutionAdapter } from "../src/kernel/gateway-client.ts";
-import { VelesHarnessRouter } from "../src/kernel/harness-router.ts";
+import {
+    createDecisionClassifierAdapter,
+    DEFAULT_BROWSER_SPECIALISTS,
+    redactClassifierSecrets,
+    VelesHarnessRouter,
+} from "../src/kernel/harness-router.ts";
 import {
     InMemoryJournalBackend,
     WorkspaceKernelStore,
@@ -20,8 +25,10 @@ import { InMemoryLockProvider } from "../src/kernel/lock.ts";
 import { AgentKernelRuntime, ContextBuilder } from "../src/kernel/runtime.ts";
 import {
     BrowserToolRegistry,
+    createDefaultWorkspaceTools,
     createSubagentTools,
 } from "../src/kernel/tools.ts";
+import type { ServiceCapabilitiesConfigSpec } from "../src/protocol/types.ts";
 import {
     PreviewSandboxHost,
     type MessageEventLike,
@@ -483,5 +490,171 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         );
         await gw.fetchCapabilities();
         assert.equal(requestedUrls[0], "/v1/capabilities");
+    });
+
+    it("routes Decision API modes (typesafe, openai-decisions, local-laya, tier0-only) and honors imageMode + webSearchMode in serviceConfig", async () => {
+        const redacted = redactClassifierSecrets(
+            "Use key sk-1234567890abcdefghijklmnop for test",
+        );
+        assert.ok(redacted.includes("<REDACTED>"));
+        assert.ok(!redacted.includes("sk-1234567890"));
+
+        let activeServiceCfg: ServiceCapabilitiesConfigSpec = {
+            decision: {
+                mode: "tier0-only",
+                endpointUrl: "https://api.typesafe.ai/v1/jev/decide",
+                model: "jev-1.14.0",
+                threshold: 0.75,
+                timeoutMs: 800,
+            },
+            imageMode: "local-deterministic-svg",
+            webSearchMode: "offline-disabled",
+        };
+
+        const originalFetch = globalThis.fetch;
+        const capturedRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+            const url = String(input);
+            const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+            capturedRequests.push({ url, body });
+            if (url.includes("/jev/decide")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        probabilities: { "svg-multimodal-designer": 0.94, "preview-debugger": 0.1 },
+                    }),
+                } as Response;
+            }
+            if (url.includes("/decisions")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        answers: [
+                            { type: "predicate", name: "preview-debugger", probability: 0.91 },
+                        ],
+                    }),
+                } as Response;
+            }
+            return { ok: false, status: 500, json: async () => ({}) } as Response;
+        }) as typeof globalThis.fetch;
+
+        try {
+            const adapter = createDecisionClassifierAdapter(() => ({
+                decision: activeServiceCfg.decision,
+                chatApiKey: "sk-chat-fallback-key-1234567890123456",
+            }));
+
+            // 1. tier0-only returns undecided immediately without calling fetch
+            const resTier0 = await adapter(
+                "draw an icon",
+                [],
+                DEFAULT_BROWSER_SPECIALISTS,
+                new AbortController().signal,
+            );
+            assert.equal(resTier0.status, "undecided");
+            assert.equal(capturedRequests.length, 0);
+
+            // 2. typesafe Jev multi_predicate
+            activeServiceCfg = {
+                ...activeServiceCfg,
+                decision: {
+                    mode: "typesafe",
+                    endpointUrl: "https://api.typesafe.ai/v1/jev/decide",
+                    model: "jev-1.14.0",
+                    apiKey: "jev-key-123",
+                    threshold: 0.75,
+                },
+            };
+            const resTypesafe = await adapter(
+                "create a sprite",
+                ["assets/hero.png"],
+                DEFAULT_BROWSER_SPECIALISTS,
+                new AbortController().signal,
+            );
+            assert.deepEqual(resTypesafe, {
+                status: "matched",
+                specialistIds: ["svg-multimodal-designer"],
+            });
+            assert.equal(capturedRequests[0]?.body.mode, "multi_predicate");
+
+            // 3. openai-decisions using fallback chatApiKey
+            activeServiceCfg = {
+                ...activeServiceCfg,
+                decision: {
+                    mode: "openai-decisions",
+                    endpointUrl: "https://api.openai.com/v1/decisions",
+                    model: "gpt-6-luna",
+                    threshold: 0.75,
+                },
+            };
+            const resOpenAI = await adapter(
+                "fix uncaught referenceerror",
+                ["preview/index.html"],
+                DEFAULT_BROWSER_SPECIALISTS,
+                new AbortController().signal,
+            );
+            assert.deepEqual(resOpenAI, {
+                status: "matched",
+                specialistIds: ["preview-debugger"],
+            });
+
+            // 4. local-laya works without requiring an API key
+            activeServiceCfg = {
+                ...activeServiceCfg,
+                decision: {
+                    mode: "local-laya",
+                    endpointUrl: "http://127.0.0.1:11434/v1/decisions",
+                    model: "laya-latest",
+                    threshold: 0.75,
+                },
+            };
+            const resLaya = await adapter(
+                "fix crash",
+                [],
+                DEFAULT_BROWSER_SPECIALISTS,
+                new AbortController().signal,
+            );
+            assert.deepEqual(resLaya, {
+                status: "matched",
+                specialistIds: ["preview-debugger"],
+            });
+
+            // 5. Verify imageMode="local-deterministic-svg" and webSearchMode="offline-disabled" skip network calls
+            const { store } = await createSliceWorkspace("ws-svc-modes");
+            const countBeforeTools = capturedRequests.length;
+            const tools = new BrowserToolRegistry(
+                store,
+                createDefaultWorkspaceTools(
+                    () => ({
+                        providerId: "openai",
+                        baseUrl: "https://api.openai.com/v1",
+                        model: "gpt-4o",
+                        apiKey: "sk-live-key",
+                    }),
+                    () => activeServiceCfg,
+                ),
+            );
+            const imgRes = await tools.executeTool({
+                runId: "r-svc-1",
+                operationId: "op-img",
+                toolName: "image.generate",
+                effectClass: "idempotent_write",
+                args: { outputPath: "assets/local.svg", prompt: "castle" },
+            });
+            assert.ok(String(imgRes.fileUpdates?.["assets/local.svg"]).startsWith("<svg"));
+            const searchRes = await tools.executeTool({
+                runId: "r-svc-1",
+                operationId: "op-web",
+                toolName: "web.search",
+                effectClass: "pure_read",
+                args: { query: "slovenia weather" },
+            });
+            assert.ok(searchRes.outputText.includes("[Offline Web Search Fallback]"));
+            assert.equal(capturedRequests.length, countBeforeTools);
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
     });
 });

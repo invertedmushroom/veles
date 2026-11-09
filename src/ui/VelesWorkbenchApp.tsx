@@ -9,8 +9,13 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   ChatTurnMessage,
+  DecisionServiceConfigSpec,
+  DecisionServiceMode,
+  ImageServiceMode,
   ProviderModelConfigSpec,
   RunJournalRecord,
+  ServiceCapabilitiesConfigSpec,
+  WebSearchServiceMode,
   WorkspaceStateSnapshot,
 } from "../protocol/types.ts";
 import type { AppClientStateView, VelesAppClient } from "./app-client.ts";
@@ -26,6 +31,8 @@ import "./workbench.css";
 
 declare const __VELES_OPENAI_KEY__: string | undefined;
 declare const __VELES_OPENROUTER_KEY__: string | undefined;
+declare const __VELES_TYPESAFE_KEY__: string | undefined;
+declare const __VELES_LAYA_URL__: string | undefined;
 
 const ENV_OPENAI_KEY =
   typeof __VELES_OPENAI_KEY__ === "string" && __VELES_OPENAI_KEY__.length > 0
@@ -37,6 +44,43 @@ const ENV_OPENROUTER_KEY =
   __VELES_OPENROUTER_KEY__.length > 0
     ? __VELES_OPENROUTER_KEY__
     : undefined;
+
+const ENV_TYPESAFE_KEY =
+  typeof __VELES_TYPESAFE_KEY__ === "string" &&
+  __VELES_TYPESAFE_KEY__.length > 0
+    ? __VELES_TYPESAFE_KEY__
+    : undefined;
+
+const ENV_LAYA_URL =
+  typeof __VELES_LAYA_URL__ === "string" && __VELES_LAYA_URL__.length > 0
+    ? __VELES_LAYA_URL__
+    : "http://127.0.0.1:11434/v1/decisions";
+
+const DECISION_MODE_PRESETS: Record<
+  DecisionServiceMode,
+  { readonly label: string; readonly endpointUrl: string; readonly model: string }
+> = {
+  "tier0-only": {
+    label: "Tier-0 Deterministic Rules (0ms, $0)",
+    endpointUrl: "local://tier0-deterministic",
+    model: "deterministic-rules",
+  },
+  typesafe: {
+    label: "TypeSafe / Jev Decision API (jev-1.14.0)",
+    endpointUrl: "https://api.typesafe.ai/v1/jev/decide",
+    model: "jev-1.14.0",
+  },
+  "openai-decisions": {
+    label: "OpenAI Decisions API (gpt-6-luna)",
+    endpointUrl: "https://api.openai.com/v1/decisions",
+    model: "gpt-6-luna",
+  },
+  "local-laya": {
+    label: "Local Laya Decision Server (laya-latest)",
+    endpointUrl: ENV_LAYA_URL,
+    model: "laya-latest",
+  },
+};
 
 const PROVIDER_PRESETS: readonly ProviderModelConfigSpec[] = [
   {
@@ -130,13 +174,424 @@ function classifyFolderGroup(relPath: string): string {
   return "📁 workspace/";
 }
 
+function ChatServiceCard({
+  provider,
+  isObserver,
+  onChangeProvider,
+}: {
+  readonly provider: ProviderModelConfigSpec;
+  readonly isObserver: boolean;
+  readonly onChangeProvider: (next: ProviderModelConfigSpec) => void;
+}) {
+  return (
+    <div className="service-card" aria-label="Chat Reasoning LLM Service">
+      <div className="service-card-title">
+        <span>🧠 1. Chat / Reasoning LLM</span>
+        <span className="hash-badge">{provider.providerId}</span>
+      </div>
+      <div className="service-field-row">
+        <label className="service-label" htmlFor="svc-chat-base-url">
+          Base URL
+        </label>
+        <input
+          id="svc-chat-base-url"
+          className="service-input"
+          type="text"
+          disabled={isObserver}
+          value={provider.baseUrl}
+          onChange={(ev) =>
+            onChangeProvider({ ...provider, baseUrl: ev.target.value })
+          }
+        />
+      </div>
+      <div className="service-field-row">
+        <label className="service-label" htmlFor="svc-chat-model">
+          Model ID
+        </label>
+        <input
+          id="svc-chat-model"
+          className="service-input"
+          type="text"
+          disabled={isObserver}
+          value={provider.model}
+          onChange={(ev) =>
+            onChangeProvider({ ...provider, model: ev.target.value })
+          }
+        />
+      </div>
+      <div className="service-field-row">
+        <label className="service-label" htmlFor="svc-chat-key">
+          API Key
+        </label>
+        <input
+          id="svc-chat-key"
+          className="service-input"
+          type="password"
+          disabled={isObserver}
+          placeholder="sk-..."
+          value={provider.apiKey ?? ""}
+          onChange={(ev) =>
+            onChangeProvider({ ...provider, apiKey: ev.target.value })
+          }
+        />
+      </div>
+    </div>
+  );
+}
+
+function DecisionServiceCard({
+  decision,
+  isObserver,
+  onChangeDecision,
+}: {
+  readonly decision: DecisionServiceConfigSpec;
+  readonly isObserver: boolean;
+  readonly onChangeDecision: (next: DecisionServiceConfigSpec) => void;
+}) {
+  const handleModeChange = (mode: DecisionServiceMode) => {
+    const preset = DECISION_MODE_PRESETS[mode];
+    const nextKey =
+      mode === "typesafe" ? decision.apiKey || ENV_TYPESAFE_KEY : decision.apiKey;
+    onChangeDecision({
+      ...decision,
+      mode,
+      endpointUrl: preset.endpointUrl,
+      model: preset.model,
+      apiKey: nextKey,
+    });
+  };
+
+  return (
+    <div className="service-card" aria-label="Decision Classifier API Service">
+      <div className="service-card-title">
+        <span>⚡ 2. System-1 Decision API (Router)</span>
+        <span className="hash-badge">{decision.mode}</span>
+      </div>
+      <div className="service-field-row">
+        <label className="service-label" htmlFor="svc-decision-mode">
+          Engine Mode
+        </label>
+        <select
+          id="svc-decision-mode"
+          aria-label="Decision API Mode"
+          className="service-input"
+          disabled={isObserver}
+          value={decision.mode}
+          onChange={(ev) => handleModeChange(ev.target.value as DecisionServiceMode)}
+        >
+          {(Object.keys(DECISION_MODE_PRESETS) as DecisionServiceMode[]).map(
+            (mode) => (
+              <option key={mode} value={mode}>
+                {DECISION_MODE_PRESETS[mode].label}
+              </option>
+            ),
+          )}
+        </select>
+      </div>
+      <div className="service-field-row">
+        <label className="service-label" htmlFor="svc-decision-url">
+          Endpoint URL
+        </label>
+        <input
+          id="svc-decision-url"
+          className="service-input"
+          type="text"
+          disabled={isObserver || decision.mode === "tier0-only"}
+          value={decision.endpointUrl}
+          onChange={(ev) =>
+            onChangeDecision({ ...decision, endpointUrl: ev.target.value })
+          }
+        />
+      </div>
+      <div className="service-field-row">
+        <label className="service-label" htmlFor="svc-decision-model">
+          Model / Policy
+        </label>
+        <input
+          id="svc-decision-model"
+          className="service-input"
+          type="text"
+          disabled={isObserver || decision.mode === "tier0-only"}
+          value={decision.model}
+          onChange={(ev) =>
+            onChangeDecision({ ...decision, model: ev.target.value })
+          }
+        />
+      </div>
+      <div className="service-field-row">
+        <label className="service-label" htmlFor="svc-decision-key">
+          Decision Key
+        </label>
+        <input
+          id="svc-decision-key"
+          className="service-input"
+          type="password"
+          disabled={isObserver || decision.mode === "tier0-only"}
+          placeholder={
+            decision.mode === "openai-decisions"
+              ? "Uses Chat OpenAI Key if blank"
+              : "TYPESAFE_API_KEY / JEV_API_KEY"
+          }
+          value={decision.apiKey ?? ""}
+          onChange={(ev) =>
+            onChangeDecision({ ...decision, apiKey: ev.target.value })
+          }
+        />
+      </div>
+    </div>
+  );
+}
+
+function MediaAndSearchServiceCard({
+  serviceConfig,
+  isObserver,
+  onChangeServiceConfig,
+}: {
+  readonly serviceConfig: ServiceCapabilitiesConfigSpec;
+  readonly isObserver: boolean;
+  readonly onChangeServiceConfig: (next: ServiceCapabilitiesConfigSpec) => void;
+}) {
+  return (
+    <div className="service-card" aria-label="Image and Web Search Services">
+      <div className="service-card-title">
+        <span>🎨 3. Image Generation &amp; Web Search</span>
+        <span className="hash-badge">{serviceConfig.imageMode}</span>
+      </div>
+      <div className="service-field-row">
+        <label className="service-label" htmlFor="svc-image-mode">
+          Image Engine
+        </label>
+        <select
+          id="svc-image-mode"
+          aria-label="Image Service Mode"
+          className="service-input"
+          disabled={isObserver}
+          value={serviceConfig.imageMode}
+          onChange={(ev) =>
+            onChangeServiceConfig({
+              ...serviceConfig,
+              imageMode: ev.target.value as ImageServiceMode,
+            })
+          }
+        >
+          <option value="openai-auto">
+            OpenAI Auto (Responses + DALL-E 3 + GPT-Image-1)
+          </option>
+          <option value="openai-dalle3">
+            OpenAI DALL-E 3 + Vision Edit Synthesis
+          </option>
+          <option value="openai-gpt-svg">
+            OpenAI GPT-4o Vector &lt;svg&gt; Illustration
+          </option>
+          <option value="local-deterministic-svg">
+            Offline Deterministic SVG (0-cost)
+          </option>
+        </select>
+      </div>
+      <div className="service-field-row">
+        <label className="service-label" htmlFor="svc-search-mode">
+          Web Search
+        </label>
+        <select
+          id="svc-search-mode"
+          aria-label="Web Search Mode"
+          className="service-input"
+          disabled={isObserver}
+          value={serviceConfig.webSearchMode}
+          onChange={(ev) =>
+            onChangeServiceConfig({
+              ...serviceConfig,
+              webSearchMode: ev.target.value as WebSearchServiceMode,
+            })
+          }
+        >
+          <option value="openai-responses">
+            OpenAI web_search_preview (Live Web)
+          </option>
+          <option value="offline-disabled">Offline / Disabled</option>
+        </select>
+      </div>
+      <div className="service-field-row">
+        <label className="service-label" htmlFor="svc-decision-timeout">
+          Router Timeout
+        </label>
+        <input
+          id="svc-decision-timeout"
+          className="service-input"
+          type="number"
+          min={100}
+          max={5000}
+          step={100}
+          disabled={isObserver}
+          value={serviceConfig.decision.timeoutMs ?? 800}
+          onChange={(ev) =>
+            onChangeServiceConfig({
+              ...serviceConfig,
+              decision: {
+                ...serviceConfig.decision,
+                timeoutMs: Number(ev.target.value) || 800,
+              },
+            })
+          }
+        />
+      </div>
+    </div>
+  );
+}
+
+function ServiceConfigPanel({
+  provider,
+  serviceConfig,
+  isObserver,
+  onChangeProvider,
+  onChangeServiceConfig,
+  onClose,
+}: {
+  readonly provider: ProviderModelConfigSpec;
+  readonly serviceConfig: ServiceCapabilitiesConfigSpec;
+  readonly isObserver: boolean;
+  readonly onChangeProvider: (next: ProviderModelConfigSpec) => void;
+  readonly onChangeServiceConfig: (next: ServiceCapabilitiesConfigSpec) => void;
+  readonly onClose: () => void;
+}) {
+  return (
+    <section
+      className="service-config-drawer"
+      aria-label="Veles Service Configuration Panel"
+    >
+      <div className="service-config-header">
+        <div>
+          <strong>⚙️ Veles Capability &amp; Service Configuration</strong>{" "}
+          <span style={{ color: "#90a8a0", marginLeft: 8 }}>
+            Configure Chat LLM, System-1 Decision API (TypeSafe Jev / OpenAI / Local Laya),
+            Image Generation, and Live Web Search.
+          </span>
+        </div>
+        <button type="button" className="wb-btn" onClick={onClose}>
+          ✕ Close Services
+        </button>
+      </div>
+      <div className="service-config-grid">
+        <ChatServiceCard
+          provider={provider}
+          isObserver={isObserver}
+          onChangeProvider={onChangeProvider}
+        />
+        <DecisionServiceCard
+          decision={serviceConfig.decision}
+          isObserver={isObserver}
+          onChangeDecision={(decision) =>
+            onChangeServiceConfig({ ...serviceConfig, decision })
+          }
+        />
+        <MediaAndSearchServiceCard
+          serviceConfig={serviceConfig}
+          isObserver={isObserver}
+          onChangeServiceConfig={onChangeServiceConfig}
+        />
+      </div>
+    </section>
+  );
+}
+
+function TopAuthorityProviderActions({
+  provider,
+  isLeader,
+  showServicesPanel,
+  onSelectPreset,
+  onToggleServicesPanel,
+  onExport,
+  onImportJson,
+}: {
+  readonly provider: ProviderModelConfigSpec;
+  readonly isLeader: boolean;
+  readonly showServicesPanel: boolean;
+  readonly onSelectPreset: (preset: ProviderModelConfigSpec) => void;
+  readonly onToggleServicesPanel: () => void;
+  readonly onExport: () => void;
+  readonly onImportJson: () => void;
+}) {
+  return (
+    <div className="workspace-tool-actions">
+      <label htmlFor="provider-select" style={{ color: "#90a8a0" }}>
+        Provider/Model:
+      </label>
+      <select
+        id="provider-select"
+        value={`${provider.providerId}:${provider.model}`}
+        onChange={(ev) => {
+          const found = PROVIDER_PRESETS.find(
+            (p) => `${p.providerId}:${p.model}` === ev.target.value,
+          );
+          if (found) {
+            onSelectPreset({
+              ...found,
+              apiKey: found.apiKey ?? provider.apiKey,
+            });
+          }
+        }}
+      >
+        {PROVIDER_PRESETS.map((p) => (
+          <option
+            key={`${p.providerId}:${p.model}`}
+            value={`${p.providerId}:${p.model}`}
+          >
+            {p.providerId} / {p.model}
+          </option>
+        ))}
+      </select>
+      {provider.providerId !== "veles-demo" && (
+        <input
+          type="password"
+          aria-label="Provider API Key"
+          placeholder={
+            provider.providerId === "ollama"
+              ? "API Key (optional)"
+              : "API Key (sk-...)"
+          }
+          value={provider.apiKey ?? ""}
+          onChange={(ev) =>
+            onSelectPreset({ ...provider, apiKey: ev.target.value })
+          }
+          style={{
+            background: "#101c25",
+            color: "#dbe5e4",
+            border: "1px solid #30434b",
+            borderRadius: "4px",
+            padding: "4px 8px",
+            fontSize: "12px",
+            width: "145px",
+          }}
+        />
+      )}
+      <button
+        type="button"
+        className="wb-btn"
+        onClick={onToggleServicesPanel}
+        aria-expanded={showServicesPanel}
+        title="Configure Chat LLM, Decision API (TypeSafe / OpenAI / Laya), Image Service, and Web Search"
+      >
+        ⚙️ Services
+      </button>
+      <button type="button" onClick={onExport}>
+        Export Bundle (.json)
+      </button>
+      <button type="button" onClick={onImportJson} disabled={!isLeader}>
+        Import Bundle
+      </button>
+    </div>
+  );
+}
+
 function TopAuthorityBar({
   snap,
   provider,
   persisted,
   newWorkspaceName,
+  showServicesPanel,
   onChangeNewWorkspaceName,
   onSelectPreset,
+  onToggleServicesPanel,
   onSwitchWorkspace,
   onCreateWorkspace,
   onDeleteWorkspace,
@@ -147,8 +602,10 @@ function TopAuthorityBar({
   readonly provider: ProviderModelConfigSpec;
   readonly persisted: boolean;
   readonly newWorkspaceName: string;
+  readonly showServicesPanel: boolean;
   readonly onChangeNewWorkspaceName: (val: string) => void;
   readonly onSelectPreset: (preset: ProviderModelConfigSpec) => void;
+  readonly onToggleServicesPanel: () => void;
   readonly onSwitchWorkspace: (workspaceId: string, title?: string) => void;
   readonly onCreateWorkspace: () => void;
   readonly onDeleteWorkspace: () => void;
@@ -246,62 +703,15 @@ function TopAuthorityBar({
       <span className="telemetry-pill gateway" title="Ephemeral Gateway Boot Identity">
         Gateway: <code>{gwId.slice(0, 18)}</code>
       </span>
-      <div className="workspace-tool-actions">
-        <label htmlFor="provider-select" style={{ color: "#90a8a0" }}>
-          Provider/Model:
-        </label>
-        <select
-          id="provider-select"
-          value={`${provider.providerId}:${provider.model}`}
-          onChange={(ev) => {
-            const found = PROVIDER_PRESETS.find(
-              (p) => `${p.providerId}:${p.model}` === ev.target.value,
-            );
-            if (found) {
-              onSelectPreset({
-                ...found,
-                apiKey: found.apiKey ?? provider.apiKey,
-              });
-            }
-          }}
-        >
-          {PROVIDER_PRESETS.map((p) => (
-            <option key={`${p.providerId}:${p.model}`} value={`${p.providerId}:${p.model}`}>
-              {p.providerId} / {p.model}
-            </option>
-          ))}
-        </select>
-        {provider.providerId !== "veles-demo" && (
-          <input
-            type="password"
-            aria-label="Provider API Key"
-            placeholder={
-              provider.providerId === "ollama"
-                ? "API Key (optional)"
-                : "API Key (sk-...)"
-            }
-            value={provider.apiKey ?? ""}
-            onChange={(ev) =>
-              onSelectPreset({ ...provider, apiKey: ev.target.value })
-            }
-            style={{
-              background: "#101c25",
-              color: "#dbe5e4",
-              border: "1px solid #30434b",
-              borderRadius: "4px",
-              padding: "4px 8px",
-              fontSize: "12px",
-              width: "145px",
-            }}
-          />
-        )}
-        <button type="button" onClick={onExport}>
-          Export Bundle (.json)
-        </button>
-        <button type="button" onClick={onImportJson} disabled={!isLeader}>
-          Import Bundle
-        </button>
-      </div>
+      <TopAuthorityProviderActions
+        provider={provider}
+        isLeader={isLeader}
+        showServicesPanel={showServicesPanel}
+        onSelectPreset={onSelectPreset}
+        onToggleServicesPanel={onToggleServicesPanel}
+        onExport={onExport}
+        onImportJson={onImportJson}
+      />
     </header>
   );
 }
@@ -762,6 +1172,178 @@ function CenterRunStreamPane({
   );
 }
 
+function RightArtifactAndPreviewPane({
+  rightTab,
+  previewGen,
+  activeFilePath,
+  activeFileHash,
+  activeFileContent,
+  selectedRecord,
+  isObserver,
+  autoRepairEnabled,
+  latestPreviewError,
+  diagnostics,
+  iframeHostContainerRef,
+  onSelectRightTab,
+  onMountPreviewNow,
+  onToggleAutoRepair,
+  onFixPreviewError,
+}: {
+  readonly rightTab: "code" | "preview";
+  readonly previewGen: number;
+  readonly activeFilePath: string | null;
+  readonly activeFileHash: string | null | undefined;
+  readonly activeFileContent: string | null | undefined;
+  readonly selectedRecord: RunJournalRecord | null;
+  readonly isObserver: boolean;
+  readonly autoRepairEnabled: boolean;
+  readonly latestPreviewError: PreviewRuntimeDiagnostic | undefined;
+  readonly diagnostics: readonly PreviewRuntimeDiagnostic[];
+  readonly iframeHostContainerRef: React.RefObject<HTMLDivElement | null>;
+  readonly onSelectRightTab: (tab: "code" | "preview") => void;
+  readonly onMountPreviewNow: () => void;
+  readonly onToggleAutoRepair: (enabled: boolean) => void;
+  readonly onFixPreviewError: () => void;
+}) {
+  return (
+    <>
+      <div className="pane-header">
+        <span>3. ARTIFACT INSPECTOR &amp; ISOLATED PREVIEW (SEC-INV-01)</span>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button
+            type="button"
+            className="wb-btn"
+            onClick={() => onSelectRightTab("code")}
+          >
+            Code / Journal
+          </button>
+          <button
+            type="button"
+            className="wb-btn"
+            onClick={() => onSelectRightTab("preview")}
+          >
+            Live Preview 🔒 (Gen #{previewGen})
+          </button>
+        </div>
+      </div>
+      <div className="pane-body">
+        <div
+          style={{
+            display: rightTab === "code" ? "flex" : "none",
+            flexDirection: "column",
+            gap: 10,
+            flex: 1,
+          }}
+        >
+          <div className="section-box">
+            <div className="section-title">
+              <span>File: {activeFilePath ?? "(none)"}</span>
+              <span className="hash-badge">
+                SHA-256: {activeFileHash ?? "n/a"}
+              </span>
+            </div>
+            {activeFileContent &&
+              (activeFileContent.startsWith("data:image/") ||
+                activeFilePath?.endsWith(".svg")) && (
+                <div
+                  style={{
+                    padding: 12,
+                    background: "#0d171f",
+                    borderBottom: "1px solid #24353d",
+                    display: "flex",
+                    justifyContent: "center",
+                  }}
+                >
+                  <img
+                    src={
+                      activeFileContent.startsWith("data:")
+                        ? activeFileContent
+                        : `data:image/svg+xml;utf8,${encodeURIComponent(activeFileContent)}`
+                    }
+                    alt={activeFilePath ?? "Artifact preview"}
+                    style={{ maxWidth: "100%", maxHeight: 240, objectFit: "contain" }}
+                  />
+                </div>
+              )}
+            <pre className="code-pre">
+              {activeFileContent ?? "// Run prompt to generate OPFS files"}
+            </pre>
+          </div>
+          {selectedRecord && (
+            <div className="section-box">
+              <div className="section-title">
+                <span>
+                  Journal Record #{selectedRecord.seq} ({selectedRecord.type})
+                </span>
+                <span className="hash-badge">{selectedRecord.committedState}</span>
+              </div>
+              <pre className="code-pre">
+                {JSON.stringify(selectedRecord, null, 2)}
+              </pre>
+            </div>
+          )}
+        </div>
+        <div
+          style={{
+            display: rightTab === "preview" ? "flex" : "none",
+            flexDirection: "column",
+            gap: 10,
+            flex: 1,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span className="telemetry-pill leader">
+              🔒 Origin: null (&lt;iframe sandbox=&quot;allow-scripts&quot;&gt; · IndexedDB/OPFS Blocked)
+            </span>
+            <button type="button" className="wb-btn" onClick={onMountPreviewNow}>
+              Remount Preview
+            </button>
+          </div>
+          <div ref={iframeHostContainerRef} className="preview-frame-container" />
+          <div className="section-box">
+            <div className="section-title">
+              <span>Preview postMessage Console (veles:preview)</span>
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10 }}>
+                  <input
+                    type="checkbox"
+                    checked={autoRepairEnabled}
+                    disabled={isObserver}
+                    onChange={(ev) => onToggleAutoRepair(ev.target.checked)}
+                  />
+                  Auto-Repair (1x)
+                </label>
+                {latestPreviewError && (
+                  <button
+                    type="button"
+                    className="wb-btn"
+                    disabled={isObserver}
+                    onClick={onFixPreviewError}
+                    style={{ padding: "2px 6px", fontSize: "11px" }}
+                  >
+                    🔧 Fix Error with Agent
+                  </button>
+                )}
+                <span>Generation #{previewGen}</span>
+              </div>
+            </div>
+            <div className="console-box">
+              {diagnostics.length === 0 && (
+                <div>Waiting for opaque-origin postMessage diagnostics...</div>
+              )}
+              {diagnostics.map((d, i) => (
+                <div key={i}>
+                  [{d.type} · gen #{d.generation}] {d.message}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
 export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient }) {
   const [view, setView] = useState<AppClientStateView>(() => client.getStateView());
   const [selectedFile, setSelectedFile] = useState<string | null>("index.html");
@@ -775,6 +1357,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   const [persisted, setPersisted] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [autoRepairEnabled, setAutoRepairEnabled] = useState(false);
+  const [showServicesPanel, setShowServicesPanel] = useState(false);
   const mountedPreviewRef = useRef<{
     readonly generation: number;
     readonly assetsSignature: string;
@@ -969,149 +1552,6 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     }
   };
 
-  const rightPane = (
-    <>
-      <div className="pane-header">
-        <span>3. ARTIFACT INSPECTOR &amp; ISOLATED PREVIEW (SEC-INV-01)</span>
-        <div style={{ display: "flex", gap: 6 }}>
-          <button
-            type="button"
-            className="wb-btn"
-            onClick={() => setRightTab("code")}
-          >
-            Code / Journal
-          </button>
-          <button
-            type="button"
-            className="wb-btn"
-            onClick={() => setRightTab("preview")}
-          >
-            Live Preview 🔒 (Gen #{previewGen})
-          </button>
-        </div>
-      </div>
-      <div className="pane-body">
-        <div
-          style={{
-            display: rightTab === "code" ? "flex" : "none",
-            flexDirection: "column",
-            gap: 10,
-            flex: 1,
-          }}
-        >
-          <div className="section-box">
-            <div className="section-title">
-              <span>File: {activeFilePath ?? "(none)"}</span>
-              <span className="hash-badge">
-                SHA-256: {activeFileHash ?? "n/a"}
-              </span>
-            </div>
-            {activeFileContent &&
-              (activeFileContent.startsWith("data:image/") ||
-                activeFilePath?.endsWith(".svg")) && (
-                <div
-                  style={{
-                    padding: 12,
-                    background: "#0d171f",
-                    borderBottom: "1px solid #24353d",
-                    display: "flex",
-                    justifyContent: "center",
-                  }}
-                >
-                  <img
-                    src={
-                      activeFileContent.startsWith("data:")
-                        ? activeFileContent
-                        : `data:image/svg+xml;utf8,${encodeURIComponent(activeFileContent)}`
-                    }
-                    alt={activeFilePath ?? "Artifact preview"}
-                    style={{ maxWidth: "100%", maxHeight: 240, objectFit: "contain" }}
-                  />
-                </div>
-              )}
-            <pre className="code-pre">
-              {activeFileContent ?? "// Run prompt to generate OPFS files"}
-            </pre>
-          </div>
-          {selectedRecord && (
-            <div className="section-box">
-              <div className="section-title">
-                <span>
-                  Journal Record #{selectedRecord.seq} ({selectedRecord.type})
-                </span>
-                <span className="hash-badge">{selectedRecord.committedState}</span>
-              </div>
-              <pre className="code-pre">
-                {JSON.stringify(selectedRecord, null, 2)}
-              </pre>
-            </div>
-          )}
-        </div>
-        <div
-          style={{
-            display: rightTab === "preview" ? "flex" : "none",
-            flexDirection: "column",
-            gap: 10,
-            flex: 1,
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span className="telemetry-pill leader">
-              🔒 Origin: null (&lt;iframe sandbox=&quot;allow-scripts&quot;&gt; · IndexedDB/OPFS Blocked)
-            </span>
-            <button type="button" className="wb-btn" onClick={mountPreviewNow}>
-              Remount Preview
-            </button>
-          </div>
-          <div ref={iframeHostContainerRef} className="preview-frame-container" />
-          <div className="section-box">
-            <div className="section-title">
-              <span>Preview postMessage Console (veles:preview)</span>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10 }}>
-                  <input
-                    type="checkbox"
-                    checked={autoRepairEnabled}
-                    disabled={isObserver}
-                    onChange={(ev) => setAutoRepairEnabled(ev.target.checked)}
-                  />
-                  Auto-Repair (1x)
-                </label>
-                {latestPreviewError && (
-                  <button
-                    type="button"
-                    className="wb-btn"
-                    disabled={isObserver}
-                    onClick={() => {
-                      void client.startRun(
-                        `run-fix-${Date.now()}`,
-                        `Delegate a preview-repair child agent via agent.delegate to inspect and fix this runtime error in the preview files: ${latestPreviewError.message}`,
-                      );
-                    }}
-                    style={{ padding: "2px 6px", fontSize: "11px" }}
-                  >
-                    🔧 Fix Error with Agent
-                  </button>
-                )}
-                <span>Generation #{previewGen}</span>
-              </div>
-            </div>
-            <div className="console-box">
-              {diagnostics.length === 0 && (
-                <div>Waiting for opaque-origin postMessage diagnostics...</div>
-              )}
-              {diagnostics.map((d, i) => (
-                <div key={i}>
-                  [{d.type} · gen #{d.generation}] {d.message}
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
-    </>
-  );
-
   return (
     <ThreePaneWorkbench
       topBar={
@@ -1120,8 +1560,10 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           provider={view.selectedProvider}
           persisted={persisted}
           newWorkspaceName={newWorkspaceName}
+          showServicesPanel={showServicesPanel}
           onChangeNewWorkspaceName={setNewWorkspaceName}
           onSelectPreset={(p) => client.selectProviderModel(p)}
+          onToggleServicesPanel={() => setShowServicesPanel((prev) => !prev)}
           onSwitchWorkspace={handleSwitchWorkspace}
           onCreateWorkspace={handleCreateWorkspace}
           onDeleteWorkspace={handleDeleteWorkspace}
@@ -1130,11 +1572,23 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
         />
       }
       banner={
-        view.lastError ? (
-          <div className="quota-error-banner" role="alert">
-            <span>⚠️ Kernel / Storage Alert: {view.lastError}</span>
-          </div>
-        ) : undefined
+        <>
+          {showServicesPanel && (
+            <ServiceConfigPanel
+              provider={view.selectedProvider}
+              serviceConfig={view.serviceConfig}
+              isObserver={Boolean(isObserver)}
+              onChangeProvider={(p) => client.selectProviderModel(p)}
+              onChangeServiceConfig={(cfg) => client.selectServiceConfig(cfg)}
+              onClose={() => setShowServicesPanel(false)}
+            />
+          )}
+          {view.lastError && (
+            <div className="quota-error-banner" role="alert">
+              <span>⚠️ Kernel / Storage Alert: {view.lastError}</span>
+            </div>
+          )}
+        </>
       }
       leftPane={
         <LeftWorkspaceAndJournalPane
@@ -1194,7 +1648,32 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           }}
         />
       }
-      rightPane={rightPane}
+      rightPane={
+        <RightArtifactAndPreviewPane
+          rightTab={rightTab}
+          previewGen={previewGen}
+          activeFilePath={activeFilePath}
+          activeFileHash={activeFileHash}
+          activeFileContent={activeFileContent}
+          selectedRecord={selectedRecord}
+          isObserver={Boolean(isObserver)}
+          autoRepairEnabled={autoRepairEnabled}
+          latestPreviewError={latestPreviewError}
+          diagnostics={diagnostics}
+          iframeHostContainerRef={iframeHostContainerRef}
+          onSelectRightTab={setRightTab}
+          onMountPreviewNow={mountPreviewNow}
+          onToggleAutoRepair={setAutoRepairEnabled}
+          onFixPreviewError={() => {
+            if (latestPreviewError) {
+              void client.startRun(
+                `run-fix-${Date.now()}`,
+                `Delegate a preview-repair child agent via agent.delegate to inspect and fix this runtime error in the preview files: ${latestPreviewError.message}`,
+              );
+            }
+          }}
+        />
+      }
     />
   );
 }

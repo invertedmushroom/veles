@@ -15,11 +15,26 @@ export default defineConfig(({ mode }) => {
     )?.[1] ||
     "";
   return {
-    envPrefix: ["VITE_", "OPENAI_", "OPENROUTER_", "VELES_"],
+    envPrefix: ["VITE_", "OPENAI_", "OPENROUTER_", "VELES_", "TYPESAFE_", "JEV_", "LAYA_"],
     define: {
       __VELES_OPENAI_KEY__: JSON.stringify(openAiKey.trim()),
       __VELES_OPENROUTER_KEY__: JSON.stringify(
         (allEnv.VITE_OPENROUTER_API_KEY || allEnv.OPENROUTER_API_KEY || "").trim(),
+      ),
+      __VELES_TYPESAFE_KEY__: JSON.stringify(
+        (
+          allEnv.VITE_TYPESAFE_API_KEY ||
+          allEnv.TYPESAFE_API_KEY ||
+          allEnv.JEV_API_KEY ||
+          ""
+        ).trim(),
+      ),
+      __VELES_LAYA_URL__: JSON.stringify(
+        (
+          allEnv.VITE_LAYA_API_URL ||
+          allEnv.LAYA_API_URL ||
+          "http://127.0.0.1:11434/v1/decisions"
+        ).trim(),
       ),
     },
     plugins: [react()],

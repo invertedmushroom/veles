@@ -2,10 +2,12 @@
  * @module SYS-KERNEL/harness-router
  * In-Browser Runtime Harness Router (Layer 2 of ContextBuilder).
  * - Tier 0: Deterministic keyword & workspace path/extension matching (0ms, offline).
- * - Tier 1: Optional bounded classifier adapter with explicit `"undecided"` fallback
- *   on timeout or network error so Veles never depends on a second service to function.
+ * - Tier 1: Optional bounded classifier adapter (TypeSafe Jev, OpenAI Decisions API,
+ *   or Local Laya) with explicit `"undecided"` fallback on timeout or network error
+ *   so Veles never depends on a second service to function.
  * Cyclomatic complexity V(G) <= 10 per function.
  */
+import type { DecisionServiceConfigSpec } from "../protocol/types.ts";
 
 export interface InBrowserSpecialistProfile {
     readonly id: string;
@@ -129,19 +131,169 @@ function matchDeterministicTier0(
     return matched.sort((a, b) => b.priority - a.priority).slice(0, 2);
 }
 
+const SECRET_TOKEN_RE =
+    /(sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|apikey_[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|Bearer\s+[A-Za-z0-9_.~+/-]+=*)/gi;
+
+export function redactClassifierSecrets(text: string): string {
+    return (text || "").replace(SECRET_TOKEN_RE, "<REDACTED>").slice(-3000);
+}
+
+function buildDecisionRequestPayload(
+    decision: DecisionServiceConfigSpec,
+    contextText: string,
+    profiles: readonly InBrowserSpecialistProfile[],
+): Record<string, unknown> {
+    if (decision.mode === "typesafe") {
+        const predicates: Record<string, string> = {};
+        for (const p of profiles) {
+            predicates[p.id] = `${p.title}: ${p.keywords.join(", ")}`;
+        }
+        return {
+            model: decision.model || "jev-1.14.0",
+            mode: "multi_predicate",
+            context: contextText,
+            predicates,
+        };
+    }
+    return {
+        model:
+            decision.model ||
+            (decision.mode === "local-laya" ? "laya-latest" : "gpt-6-luna"),
+        input: contextText,
+        questions: profiles.map((p) => ({
+            type: "predicate",
+            name: p.id,
+            instructions: `${p.title} (${p.keywords.join(", ")})`,
+        })),
+    };
+}
+
+function parseDecisionScoresMap(raw: unknown): Record<string, number> {
+    if (typeof raw !== "object" || raw === null) return {};
+    const obj = raw as {
+        probabilities?: Record<string, unknown>;
+        answers?: Array<{ type?: string; name?: string; probability?: unknown }>;
+    };
+    const scores: Record<string, number> = {};
+    if (obj.probabilities && typeof obj.probabilities === "object") {
+        for (const [k, v] of Object.entries(obj.probabilities)) {
+            const num = Number(v);
+            if (Number.isFinite(num)) scores[k] = num;
+        }
+    }
+    for (const ans of obj.answers ?? []) {
+        const num = Number(ans.probability);
+        if (typeof ans.name === "string" && Number.isFinite(num)) {
+            scores[ans.name] = num;
+        }
+    }
+    return scores;
+}
+
+function extractMatchedSpecialistIds(
+    raw: unknown,
+    profiles: readonly InBrowserSpecialistProfile[],
+    threshold: number,
+): string[] {
+    const scores = parseDecisionScoresMap(raw);
+    return profiles
+        .filter((p) => (scores[p.id] ?? 0) >= threshold)
+        .sort((a, b) => (scores[b.id] ?? 0) - (scores[a.id] ?? 0))
+        .slice(0, 2)
+        .map((p) => p.id);
+}
+
+function resolveDecisionRequestCredentials(
+    decision: DecisionServiceConfigSpec | undefined,
+    chatApiKey: string | undefined,
+): { readonly ok: true; readonly apiKey: string } | { readonly ok: false; readonly reason: string } {
+    if (!decision || decision.mode === "tier0-only") {
+        return { ok: false, reason: "tier0_only" };
+    }
+    const apiKey =
+        decision.apiKey?.trim() ||
+        (decision.mode === "openai-decisions" ? chatApiKey?.trim() ?? "" : "");
+    if (decision.mode !== "local-laya" && !apiKey) {
+        return { ok: false, reason: "missing_api_key" };
+    }
+    return { ok: true, apiKey };
+}
+
+/**
+ * Creates a live Tier-1 System-1 Decision API adapter supporting TypeSafe (`jev-1.14.0`),
+ * OpenAI Decisions API (`gpt-6-luna`), and Local Laya (`laya-latest`), with automatic
+ * `"undecided"` fallback to Tier-0 deterministic rules when `mode === "tier0-only"`,
+ * missing credentials, low confidence, or network/timeout errors.
+ */
+export function createDecisionClassifierAdapter(
+    getConfig: () =>
+        | {
+              readonly decision?: DecisionServiceConfigSpec;
+              readonly chatApiKey?: string;
+          }
+        | undefined,
+): OptionalClassifierAdapter {
+    return async (prompt, filePaths, profiles, signal) => {
+        const cfg = getConfig();
+        const creds = resolveDecisionRequestCredentials(cfg?.decision, cfg?.chatApiKey);
+        if (!creds.ok || !cfg?.decision) {
+            return { status: "undecided", reason: creds.ok ? "tier0_only" : creds.reason };
+        }
+        const decision = cfg.decision;
+        if (typeof globalThis.fetch !== "function" || !decision.endpointUrl.trim()) {
+            return { status: "undecided", reason: "fetch_unavailable" };
+        }
+
+        const contextText = redactClassifierSecrets(
+            `${prompt}\n[Workspace files: ${filePaths.slice(0, 20).join(", ")}]`,
+        );
+        const headers: Record<string, string> = {
+            "Content-Type": "application/json",
+            ...(creds.apiKey ? { Authorization: `Bearer ${creds.apiKey}` } : {}),
+        };
+        const resp = await globalThis.fetch(decision.endpointUrl.trim(), {
+            method: "POST",
+            headers,
+            body: JSON.stringify(
+                buildDecisionRequestPayload(decision, contextText, profiles),
+            ),
+            signal,
+        });
+        if (!resp.ok) {
+            return { status: "undecided", reason: `http_${resp.status}` };
+        }
+        const matchedIds = extractMatchedSpecialistIds(
+            await resp.json(),
+            profiles,
+            decision.threshold ?? 0.75,
+        );
+        return matchedIds.length > 0
+            ? { status: "matched", specialistIds: matchedIds }
+            : { status: "undecided", reason: "below_threshold" };
+    };
+}
+
 export class VelesHarnessRouter {
     private readonly profiles: readonly InBrowserSpecialistProfile[];
     private readonly classifier?: OptionalClassifierAdapter;
-    private readonly timeoutMs: number;
+    private readonly timeoutMsOrGetter: number | (() => number);
 
     constructor(
         profiles: readonly InBrowserSpecialistProfile[] = DEFAULT_BROWSER_SPECIALISTS,
         classifier?: OptionalClassifierAdapter,
-        timeoutMs = 800,
+        timeoutMs: number | (() => number) = 800,
     ) {
         this.profiles = profiles;
         this.classifier = classifier;
-        this.timeoutMs = timeoutMs;
+        this.timeoutMsOrGetter = timeoutMs;
+    }
+
+    private resolveTimeoutMs(): number {
+        const raw =
+            typeof this.timeoutMsOrGetter === "function"
+                ? this.timeoutMsOrGetter()
+                : this.timeoutMsOrGetter;
+        return Number.isFinite(raw) && raw > 0 ? raw : 800;
     }
 
     public selectTier0Capsules(
@@ -161,11 +313,12 @@ export class VelesHarnessRouter {
         if (this.classifier) {
             const ctrl = new AbortController();
             let timer: ReturnType<typeof setTimeout> | undefined;
+            const timeoutMs = this.resolveTimeoutMs();
             const deadline = new Promise<ClassifierDecision>((resolve) => {
                 timer = setTimeout(() => {
                     resolve({ status: "undecided", reason: "timeout" });
                     ctrl.abort();
-                }, this.timeoutMs);
+                }, timeoutMs);
             });
             try {
                 const res = await Promise.race([

@@ -144,6 +144,47 @@ export interface ProviderModelConfigSpec {
   readonly apiKey?: string;
 }
 
+export type DecisionServiceMode =
+  | "tier0-only"
+  | "typesafe"
+  | "openai-decisions"
+  | "local-laya";
+
+export type ImageServiceMode =
+  | "openai-auto"
+  | "openai-dalle3"
+  | "openai-gpt-svg"
+  | "local-deterministic-svg";
+
+export type WebSearchServiceMode = "openai-responses" | "offline-disabled";
+
+export interface DecisionServiceConfigSpec {
+  readonly mode: DecisionServiceMode;
+  readonly endpointUrl: string;
+  readonly model: string;
+  readonly apiKey?: string;
+  readonly threshold?: number;
+  readonly timeoutMs?: number;
+}
+
+export interface ServiceCapabilitiesConfigSpec {
+  readonly decision: DecisionServiceConfigSpec;
+  readonly imageMode: ImageServiceMode;
+  readonly webSearchMode: WebSearchServiceMode;
+}
+
+export const DEFAULT_SERVICE_CAPABILITIES_CONFIG: ServiceCapabilitiesConfigSpec = {
+  decision: {
+    mode: "tier0-only",
+    endpointUrl: "https://api.typesafe.ai/v1/jev/decide",
+    model: "jev-1.14.0",
+    threshold: 0.75,
+    timeoutMs: 800,
+  },
+  imageMode: "openai-auto",
+  webSearchMode: "openai-responses",
+};
+
 export interface ChatTurnMessage {
   readonly role: "system" | "user" | "assistant" | "tool";
   readonly content: string;
@@ -213,6 +254,7 @@ export interface WorkspaceStateSnapshot {
   readonly workspaces?: readonly WorkspaceSummary[];
   readonly sessions?: readonly AgentSessionSpec[];
   readonly activeSessionId?: string;
+  readonly serviceConfig?: ServiceCapabilitiesConfigSpec;
 }
 
 export interface WorkerPortLike {
@@ -238,6 +280,11 @@ export type UiToWorkerRequestPayload =
       readonly prompt: string;
       readonly providerConfig: ProviderModelConfigSpec;
       readonly sessionId?: string;
+      readonly serviceConfig?: ServiceCapabilitiesConfigSpec;
+    }
+  | {
+      readonly type: "UPDATE_SERVICE_CONFIG";
+      readonly serviceConfig: ServiceCapabilitiesConfigSpec;
     }
   | {
       readonly type: "CREATE_SESSION";
