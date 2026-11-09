@@ -344,6 +344,7 @@ export class VelesAppClient {
     return sandboxHost.mountPreview({
       entryHtml,
       entryPath: resolvedPath,
+      workspaceSeq: this.snapshot.headSeq,
       files,
     });
   }

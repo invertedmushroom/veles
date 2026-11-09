@@ -589,6 +589,14 @@ export class WorkspaceKernelStore {
     return this.journalBackend.getFileTree(this.activeWorkspaceId);
   }
 
+  public async computeBlobHashForPreview(
+    content: string | Uint8Array,
+  ): Promise<Sha256Hex> {
+    const bytes =
+      typeof content === "string" ? new TextEncoder().encode(content) : content;
+    return computeSha256Hex(bytes);
+  }
+
   public getLeaseMode(): "ReadWrite_Leader" | "ReadOnly_Observer" {
     return this.lease.mode;
   }

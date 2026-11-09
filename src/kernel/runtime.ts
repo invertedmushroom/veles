@@ -10,6 +10,7 @@ import {
   type ChatMessage,
   type InferenceAdapter,
   type ProviderModelConfig,
+  type TokenUsage,
   type ToolCallSpec,
   type ToolDefinitionSpec,
 } from "../inference/openai-compatible.ts";
@@ -25,6 +26,11 @@ import {
   type CrashRecoveryDecision,
   resolveUnfinishedRunTail,
 } from "../protocol/validation.ts";
+import {
+  VelesHarnessRouter,
+  type InBrowserSpecialistProfile,
+  type OptionalClassifierAdapter,
+} from "./harness-router.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
 
 export interface ToolExecutionRequest {
@@ -93,6 +99,8 @@ export interface ContextBuildOptions {
   readonly hotRunWindow?: number;
   /** Current workspace file tree (path -> sha256) injected as Layer 1 system context. */
   readonly fileTree?: Readonly<Record<string, string>>;
+  /** Matched Layer 2 in-browser specialist capsules injected into the system prompt. */
+  readonly specialistCapsules?: readonly InBrowserSpecialistProfile[];
   /** Optional character budget (~4 chars per token; default 48_000 chars ~ 12k tokens). */
   readonly maxCharBudget?: number;
 }
@@ -106,42 +114,50 @@ export interface StartRunOptions {
 export interface AgentKernelRuntimeOptions {
   readonly multiTurnWorkspaceContext?: boolean;
   readonly hotRunWindow?: number;
+  readonly router?: VelesHarnessRouter;
+  readonly classifier?: OptionalClassifierAdapter;
 }
 
 /**
  * 4-Layer Tiered Context Compiler reconstructing LLM conversation messages strictly from
  * committed `RunJournalRecord[]` and OPFS file tree (`!INVARIANT [KERN-INV-01]`).
  * - Layer 1: Live OPFS Workspace Manifest (`preview/`, `assets/`, `scripts/`, `notes/`)
- * - Layer 3: Folded Prior Runs (Chain-of-Draft compression for runs older than `hotRunWindow`)
+ * - Layer 2: In-Browser Specialist Capsules (`VelesHarnessRouter`)
+ * - Layer 3: Folded Prior Runs (Chain-of-Draft compression + `sha256` drift annotations)
  * - Layer 4: Active Run & Last K=2 Hot Runs (uncompressed tool arguments and outputs)
  */
 export class ContextBuilder {
+  private static normalizeOptions(
+    runIdOrOptions?: RunId | ContextBuildOptions,
+  ): ContextBuildOptions {
+    return typeof runIdOrOptions === "string"
+      ? { isolateToRunId: runIdOrOptions }
+      : (runIdOrOptions ?? {});
+  }
+
   public static buildMessages(
     records: readonly RunJournalRecord[],
     runIdOrOptions?: RunId | ContextBuildOptions,
   ): ChatMessage[] {
-    const opts: ContextBuildOptions =
-      typeof runIdOrOptions === "string"
-        ? { isolateToRunId: runIdOrOptions }
-        : (runIdOrOptions ?? {});
-
+    const opts = ContextBuilder.normalizeOptions(runIdOrOptions);
     const { runOrder, byRun } = ContextBuilder.groupRecordsByRun(records, opts);
     const hotWindow = opts.hotRunWindow ?? 2;
     const hotRunIds = new Set(runOrder.slice(-hotWindow));
     const messages: ChatMessage[] = [];
 
-    if (opts.fileTree) {
-      messages.push({
-        role: "system",
-        content: ContextBuilder.formatWorkspaceHeader(opts.fileTree),
-      });
+    const sysHeader = ContextBuilder.formatWorkspaceHeader(
+      opts.fileTree,
+      opts.specialistCapsules,
+    );
+    if (sysHeader !== null) {
+      messages.push({ role: "system", content: sysHeader });
     }
 
     for (const rId of runOrder) {
       const recs = byRun.get(rId) ?? [];
       const isHot = hotRunIds.has(rId);
       for (const rec of recs) {
-        ContextBuilder.appendRecordMessage(messages, rec, isHot);
+        ContextBuilder.appendRecordMessage(messages, rec, isHot, opts.fileTree);
       }
     }
 
@@ -238,19 +254,34 @@ export class ContextBuilder {
   }
 
   private static formatWorkspaceHeader(
-    fileTree: Readonly<Record<string, string>>,
-  ): string {
-    const paths = Object.keys(fileTree).sort();
+    fileTree?: Readonly<Record<string, string>>,
+    capsules?: readonly InBrowserSpecialistProfile[],
+  ): string | null {
+    const hasCapsules = Boolean(capsules && capsules.length > 0);
+    if (!fileTree && !hasCapsules) {
+      return null;
+    }
+    const resolvedTree = fileTree ?? {};
+    const paths = Object.keys(resolvedTree).sort();
     const treeLines =
       paths.length === 0
         ? "  (empty workspace)"
-        : paths.map((p) => `  - ${p} [sha256:${fileTree[p]!.slice(0, 8)}]`).join("\n");
-    return [
+        : paths
+            .map((p) => `  - ${p} [sha256:${resolvedTree[p]!.slice(0, 8)}]`)
+            .join("\n");
+    const lines = [
       "You are the Veles Browser-Native Agent.",
       "Workspace folders: `preview/` (live HTML/CSS/JS/SVG rendered in sandbox), `assets/` (images/media), `scripts/` (CLI/gateway scripts), `notes/` (plans/memory).",
       "Current Committed OPFS Workspace Tree:",
       treeLines,
-    ].join("\n");
+    ];
+    if (capsules && capsules.length > 0) {
+      lines.push("", "--- Active In-Browser Specialist Guidance ---");
+      for (const cap of capsules) {
+        lines.push(cap.capsulePrompt);
+      }
+    }
+    return lines.join("\n");
   }
 
   private static messageCharWeight(m: ChatMessage): number {
@@ -301,6 +332,7 @@ export class ContextBuilder {
     messages: ChatMessage[],
     rec: RunJournalRecord,
     isHotRun = true,
+    liveFileTree?: Readonly<Record<string, string>>,
   ): void {
     const p = rec.payload;
     if (rec.type === "RunCreated" && typeof p.prompt === "string") {
@@ -338,7 +370,7 @@ export class ContextBuilder {
       return;
     }
     if (rec.type === "ToolResultCommitted" && typeof p.outputText === "string") {
-      ContextBuilder.appendToolResultRecord(messages, p, isHotRun);
+      ContextBuilder.appendToolResultRecord(messages, p, isHotRun, liveFileTree);
       return;
     }
     if (rec.type === "RunCompleted" && typeof p.assistantText === "string") {
@@ -346,19 +378,54 @@ export class ContextBuilder {
     }
   }
 
+  private static buildDriftAnnotation(
+    observedHashes: unknown,
+    liveFileTree?: Readonly<Record<string, string>>,
+  ): string {
+    if (
+      !liveFileTree ||
+      typeof observedHashes !== "object" ||
+      observedHashes === null
+    ) {
+      return "";
+    }
+    const notes: string[] = [];
+    for (const [path, oldHash] of Object.entries(
+      observedHashes as Record<string, unknown>,
+    )) {
+      if (typeof oldHash !== "string") continue;
+      const currentHash = liveFileTree[path];
+      if (currentHash === undefined) {
+        notes.push(
+          `[DRIFT NOTE: '${path}' has been deleted from OPFS since this turn]`,
+        );
+      } else if (currentHash !== oldHash) {
+        notes.push(
+          `[DRIFT NOTE: '${path}' has changed in OPFS since this turn (current sha256:${currentHash.slice(0, 8)}); call workspace.read_file before editing]`,
+        );
+      }
+    }
+    return notes.length > 0 ? `\n${notes.join("\n")}` : "";
+  }
+
   private static appendToolResultRecord(
     messages: ChatMessage[],
     p: Record<string, unknown>,
     isHotRun: boolean,
+    liveFileTree?: Readonly<Record<string, string>>,
   ): void {
     const rawText = String(p.outputText ?? "");
     const text =
       !isHotRun && rawText.length > 200
         ? `${rawText.slice(0, 120)}... [folded ${rawText.length} chars]`
         : rawText;
+    const driftNote = ContextBuilder.buildDriftAnnotation(
+      p.observedFileHashes,
+      liveFileTree,
+    );
     messages.push({
       role: "tool",
-      content: text,
+      content: `${text}${driftNote}`,
       toolCallId: typeof p.toolCallId === "string" ? p.toolCallId : undefined,
     });
     if (!isHotRun || !Array.isArray(p.imageDataUrls) || p.imageDataUrls.length === 0) {
@@ -471,6 +538,8 @@ export class AgentKernelRuntime {
   private readonly runOptions = new Map<RunId, StartRunOptions>();
   private readonly listeners = new Set<(ev: WorkerRuntimeEvent) => void>();
   private readonly options: AgentKernelRuntimeOptions;
+  private readonly router: VelesHarnessRouter;
+  private readonly runStartMs = new Map<RunId, number>();
   private readonly activeAborts = new Map<RunId, AbortController>();
   private eventCounter = 0;
 
@@ -485,6 +554,8 @@ export class AgentKernelRuntime {
     this.inference = inference;
     this.toolAdapter = toolAdapter;
     this.options = options;
+    this.router =
+      options.router ?? new VelesHarnessRouter(undefined, options.classifier);
     for (const t of toolDefinitions) {
       this.tools.set(t.name, t);
     }
@@ -658,6 +729,7 @@ export class AgentKernelRuntime {
     const isolatedConfig: ProviderModelConfig = { ...providerConfig };
     this.runConfigs.set(runId, isolatedConfig);
     this.runOptions.set(runId, { ...runOpts });
+    this.runStartMs.set(runId, Date.now());
     const abortController = new AbortController();
     this.activeAborts.set(runId, abortController);
 
@@ -673,6 +745,7 @@ export class AgentKernelRuntime {
       return await this.handleRunCycleFailure(runId, abortController.signal, err);
     } finally {
       this.activeAborts.delete(runId);
+      this.runStartMs.delete(runId);
     }
   }
 
@@ -705,31 +778,14 @@ export class AgentKernelRuntime {
     this.activeAborts.set(runId, abortController);
 
     try {
-      const { operationId, callId, toolName, effectClass, args, assistantText } =
-        this.extractApprovalPayload(runId, approvalRec);
-
-      if (!approved) {
-        await this.store.appendEvent({
-          eventId: this.nextEventId(runId, "denied"),
-          runId,
-          type: "ToolDenied",
-          nextState: "inferring",
-          relatedOperationId: operationId,
-          payload: { toolCallId: callId, toolName, effectClass, args, assistantText },
-        });
-        this.emit({ type: "STATE_CHANGED", runId, state: "inferring" });
-      } else {
-        await this.commitAndExecuteTool(
-          runId,
-          operationId,
-          callId,
-          toolName,
-          effectClass,
-          args,
-          assistantText,
-          abortController.signal,
-        );
-      }
+      const batchState = await this.applyApprovalDecision(
+        runId,
+        approved,
+        approvalRec,
+        abortController.signal,
+        runOpts,
+      );
+      if (batchState !== "inferring") return batchState;
 
       return await this.executeInferenceCycle(
         runId,
@@ -742,6 +798,59 @@ export class AgentKernelRuntime {
     } finally {
       this.activeAborts.delete(runId);
     }
+  }
+
+  private async applyApprovalDecision(
+    runId: RunId,
+    approved: boolean,
+    approvalRec: RunJournalRecord,
+    signal: AbortSignal,
+    runOpts: StartRunOptions,
+  ): Promise<RunState> {
+    const {
+      operationId,
+      callId,
+      toolName,
+      effectClass,
+      args,
+      assistantText,
+      remainingToolCalls,
+    } = this.extractApprovalPayload(runId, approvalRec);
+
+    if (!approved) {
+      await this.store.appendEvent({
+        eventId: this.nextEventId(runId, "denied"),
+        runId,
+        type: "ToolDenied",
+        nextState: "inferring",
+        relatedOperationId: operationId,
+        payload: { toolCallId: callId, toolName, effectClass, args, assistantText },
+      });
+      this.emit({ type: "STATE_CHANGED", runId, state: "inferring" });
+    } else {
+      await this.commitAndExecuteTool(
+        runId,
+        operationId,
+        callId,
+        toolName,
+        effectClass,
+        args,
+        assistantText,
+        signal,
+      );
+    }
+
+    if (remainingToolCalls.length > 0) {
+      return this.executeToolCallBatch(
+        runId,
+        remainingToolCalls,
+        "",
+        signal,
+        runOpts.allowedTools,
+        new Map<string, number>(),
+      );
+    }
+    return "inferring";
   }
 
   public async resolveUncertainTool(
@@ -826,8 +935,12 @@ export class AgentKernelRuntime {
     effectClass: ToolEffectClass;
     args: Record<string, unknown>;
     assistantText: string;
+    remainingToolCalls: readonly ToolCallSpec[];
   } {
     const p = approvalRec.payload;
+    const rawRemaining = Array.isArray(p.remainingToolCalls)
+      ? (p.remainingToolCalls as ToolCallSpec[])
+      : [];
     return {
       operationId:
         approvalRec.relatedOperationId ?? `${runId}-op-${this.eventCounter + 1}`,
@@ -841,6 +954,7 @@ export class AgentKernelRuntime {
           : {},
       assistantText:
         typeof p.assistantText === "string" ? p.assistantText : "",
+      remainingToolCalls: rawRemaining,
     };
   }
 
@@ -928,9 +1042,20 @@ export class AgentKernelRuntime {
   ): Promise<ChatMessage[]> {
     const journal = await this.store.getJournal();
     if (resolvedOpts.sessionId !== undefined || this.options.multiTurnWorkspaceContext) {
+      const fileTree = await this.store.getFileTree();
+      const latestPrompt =
+        [...journal]
+          .reverse()
+          .find((r) => r.runId === runId && r.type === "RunCreated")?.payload
+          .prompt ?? "";
+      const routed = await this.router.routeWithOptionalClassifier(
+        String(latestPrompt),
+        Object.keys(fileTree),
+      );
       return ContextBuilder.buildMessages(journal, {
         sessionId: resolvedOpts.sessionId,
-        fileTree: await this.store.getFileTree(),
+        fileTree,
+        specialistCapsules: routed.profiles,
         hotRunWindow: this.options.hotRunWindow ?? 2,
         maxCharBudget: 48_000,
       });
@@ -950,7 +1075,7 @@ export class AgentKernelRuntime {
 
     for (let round = 0; round < maxToolRounds; round++) {
       const messages = await this.buildRoundMessages(runId, resolvedOpts);
-      const { assistantText, toolCalls } = await this.consumeInferenceStream(
+      const { assistantText, toolCalls, usage } = await this.consumeInferenceStream(
         runId,
         config,
         messages,
@@ -959,6 +1084,8 @@ export class AgentKernelRuntime {
       );
 
       if (toolCalls.length === 0) {
+        const startedAt = this.runStartMs.get(runId) ?? Date.now();
+        const durationMs = Math.max(0, Date.now() - startedAt);
         await this.store.appendEvent({
           eventId: this.nextEventId(runId, "completed"),
           runId,
@@ -968,6 +1095,8 @@ export class AgentKernelRuntime {
             assistantText,
             providerId: config.providerId,
             model: config.model,
+            durationMs,
+            ...(usage ? { usage } : {}),
             ...(resolvedOpts.sessionId ? { sessionId: resolvedOpts.sessionId } : {}),
           },
         });
@@ -975,28 +1104,60 @@ export class AgentKernelRuntime {
         return "completed";
       }
 
-      const activeCall = toolCalls[0]!;
-      const callSig = `${activeCall.name}:${activeCall.argumentsJson.trim()}`;
-      const seenCount = (seenCallSignatures.get(callSig) ?? 0) + 1;
-      seenCallSignatures.set(callSig, seenCount);
-
-      if (seenCount >= 2) {
-        await this.recordRepeatedCallLoopGuard(runId, activeCall, assistantText);
-        continue;
-      }
-
-      const nextState = await this.processToolCall(
+      const nextState = await this.executeToolCallBatch(
         runId,
-        activeCall,
+        toolCalls,
         assistantText,
         signal,
         resolvedOpts.allowedTools,
+        seenCallSignatures,
       );
       if (nextState !== "inferring") {
         return nextState;
       }
     }
     throw new Error("ERR_MAX_TOOL_ROUNDS_EXCEEDED");
+  }
+
+  /**
+   * Executes all tool calls returned in an assistant turn sequentially (b.md #3).
+   * Attaches `assistantText` only to the first call in the batch and preserves
+   * any remaining calls if a tool pauses in `awaiting_approval`.
+   */
+  private async executeToolCallBatch(
+    runId: RunId,
+    toolCalls: readonly ToolCallSpec[],
+    assistantText: string,
+    signal: AbortSignal,
+    allowedTools: readonly string[] | undefined,
+    seenCallSignatures: Map<string, number>,
+  ): Promise<RunState> {
+    for (let i = 0; i < toolCalls.length; i++) {
+      const call = toolCalls[i]!;
+      const textForCall = i === 0 ? assistantText : "";
+      const callSig = `${call.name}:${call.argumentsJson.trim()}`;
+      const seenCount = (seenCallSignatures.get(callSig) ?? 0) + 1;
+      seenCallSignatures.set(callSig, seenCount);
+
+      if (seenCount >= 2) {
+        await this.recordRepeatedCallLoopGuard(runId, call, textForCall);
+        continue;
+      }
+
+      const remaining = toolCalls.slice(i + 1);
+      const nextState = await this.processToolCall(
+        runId,
+        call,
+        textForCall,
+        signal,
+        allowedTools,
+        remaining,
+      );
+      if (nextState !== "inferring") {
+        return nextState;
+      }
+    }
+    return "inferring";
   }
 
   private async recordRepeatedCallLoopGuard(
@@ -1043,9 +1204,14 @@ export class AgentKernelRuntime {
     messages: readonly ChatMessage[],
     signal: AbortSignal,
     allowedTools?: readonly string[],
-  ): Promise<{ assistantText: string; toolCalls: ToolCallSpec[] }> {
+  ): Promise<{
+    assistantText: string;
+    toolCalls: ToolCallSpec[];
+    usage: TokenUsage | null;
+  }> {
     let assistantText = "";
     let latestToolCalls: ToolCallSpec[] = [];
+    let latestUsage: TokenUsage | null = null;
     const availableTools = allowedTools
       ? Array.from(this.tools.values()).filter((t) => allowedTools.includes(t.name))
       : Array.from(this.tools.values());
@@ -1069,8 +1235,11 @@ export class AgentKernelRuntime {
       if (chunk.toolCalls.length > 0) {
         latestToolCalls = [...chunk.toolCalls];
       }
+      if (chunk.usage) {
+        latestUsage = chunk.usage;
+      }
     }
-    return { assistantText, toolCalls: latestToolCalls };
+    return { assistantText, toolCalls: latestToolCalls, usage: latestUsage };
   }
 
   private async processToolCall(
@@ -1079,6 +1248,7 @@ export class AgentKernelRuntime {
     assistantText: string,
     signal: AbortSignal,
     allowedTools?: readonly string[],
+    remainingToolCalls: readonly ToolCallSpec[] = [],
   ): Promise<RunState> {
     if (allowedTools && !allowedTools.includes(call.name)) {
       throw new Error(
@@ -1103,6 +1273,9 @@ export class AgentKernelRuntime {
           effectClass,
           args,
           assistantText,
+          ...(remainingToolCalls.length > 0
+            ? { remainingToolCalls: [...remainingToolCalls] }
+            : {}),
         },
       });
       this.emit({ type: "STATE_CHANGED", runId, state: "awaiting_approval" });
@@ -1171,6 +1344,7 @@ export class AgentKernelRuntime {
       signal,
     });
 
+    const observedFileHashes = await this.captureObservedFileHashes(args, outcome);
     await this.store.appendEvent({
       eventId: this.nextEventId(runId, "result"),
       runId,
@@ -1182,6 +1356,9 @@ export class AgentKernelRuntime {
         toolName,
         outputText: outcome.outputText,
         gatewayInstanceId: outcome.gatewayInstanceId,
+        ...(Object.keys(observedFileHashes).length > 0
+          ? { observedFileHashes }
+          : {}),
         ...(outcome.imageDataUrls && outcome.imageDataUrls.length > 0
           ? { imageDataUrls: [...outcome.imageDataUrls] }
           : {}),
@@ -1189,6 +1366,25 @@ export class AgentKernelRuntime {
       fileUpdates: outcome.fileUpdates,
     });
     return "inferring";
+  }
+
+  private async captureObservedFileHashes(
+    args: Record<string, unknown>,
+    outcome: ToolExecutionOutcome,
+  ): Promise<Record<string, string>> {
+    const tree = await this.store.getFileTree();
+    const hashes: Record<string, string> = {};
+    if (typeof args.path === "string" && tree[args.path]) {
+      hashes[args.path] = tree[args.path]!;
+    }
+    if (outcome.fileUpdates) {
+      for (const [relPath, content] of Object.entries(outcome.fileUpdates)) {
+        if (content !== null) {
+          hashes[relPath] = await this.store.computeBlobHashForPreview(content);
+        }
+      }
+    }
+    return hashes;
   }
 
   private async handleRunCycleFailure(

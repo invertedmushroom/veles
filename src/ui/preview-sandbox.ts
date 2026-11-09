@@ -38,6 +38,7 @@ export interface MessageEventLike {
 export interface PreviewArtifactBundle {
   readonly entryHtml: string;
   readonly entryPath?: string;
+  readonly workspaceSeq?: number;
   readonly files: Readonly<Record<string, string>>;
 }
 
@@ -78,13 +79,16 @@ function lookupWorkspaceAsset(
   return null;
 }
 
-function buildErrorBridgeScript(generation: number): string {
+function buildErrorBridgeScript(
+  generation: number,
+  workspaceSeq = 0,
+): string {
   return `<script data-veles-error-bridge="true">
 window.addEventListener("error", function(ev) {
-  parent.postMessage({ channel: "veles:preview", generation: ${generation}, type: "preview_error", message: String(ev.message || ev.error || "Runtime error") }, "*");
+  parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "preview_error", message: String(ev.message || ev.error || "Runtime error") }, "*");
 });
 window.addEventListener("unhandledrejection", function(ev) {
-  parent.postMessage({ channel: "veles:preview", generation: ${generation}, type: "preview_error", message: "Unhandled rejection: " + String(ev.reason) }, "*");
+  parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "preview_error", message: "Unhandled rejection: " + String(ev.reason) }, "*");
 });
 </script>`;
 }
@@ -166,7 +170,7 @@ export function compileMultiFileSrcdoc(
   );
 
   if (inlinedAny) {
-    const bridge = buildErrorBridgeScript(generation);
+    const bridge = buildErrorBridgeScript(generation, bundle.workspaceSeq ?? 0);
     if (/<head\b[^>]*>/i.test(compiled)) {
       compiled = compiled.replace(/<head\b[^>]*>/i, (m) => `${m}\n${bridge}`);
     } else {
@@ -179,6 +183,7 @@ export function compileMultiFileSrcdoc(
 
 export interface PreviewRuntimeDiagnostic {
   readonly generation: number;
+  readonly workspaceSeq?: number;
   readonly type: "preview_ready" | "preview_error" | "preview_log";
   readonly message: string;
 }
@@ -200,13 +205,28 @@ export function assertIsolatedSandboxAttribute(sandboxAttr: string): void {
   }
 }
 
+function isMatchingDiagnosticSeq(
+  rawSeq: unknown,
+  expectedWorkspaceSeq?: number,
+): boolean {
+  if (expectedWorkspaceSeq === undefined || typeof rawSeq !== "number") {
+    return true;
+  }
+  return rawSeq === expectedWorkspaceSeq;
+}
+
 function validatePreviewDiagnosticPayload(
   raw: unknown,
   expectedGeneration: number,
+  expectedWorkspaceSeq?: number,
 ): PreviewRuntimeDiagnostic | null {
   if (typeof raw !== "object" || raw === null) return null;
   const obj = raw as Record<string, unknown>;
-  if (obj.channel !== "veles:preview" || obj.generation !== expectedGeneration) {
+  if (
+    obj.channel !== "veles:preview" ||
+    obj.generation !== expectedGeneration ||
+    !isMatchingDiagnosticSeq(obj.workspaceSeq, expectedWorkspaceSeq)
+  ) {
     return null;
   }
   if (
@@ -219,6 +239,10 @@ function validatePreviewDiagnosticPayload(
   if (typeof obj.message !== "string") return null;
   return {
     generation: expectedGeneration,
+    workspaceSeq:
+      typeof obj.workspaceSeq === "number"
+        ? obj.workspaceSeq
+        : expectedWorkspaceSeq,
     type: obj.type,
     message: obj.message.slice(0, 2000),
   };
@@ -272,7 +296,11 @@ export class PreviewSandboxHost {
       if (ev.origin !== "null" && ev.origin !== "") {
         return;
       }
-      const diag = validatePreviewDiagnosticPayload(ev.data, activeGen);
+      const diag = validatePreviewDiagnosticPayload(
+        ev.data,
+        activeGen,
+        bundle.workspaceSeq,
+      );
       if (diag !== null) {
         this.onDiagnostic(diag);
       }
@@ -284,6 +312,7 @@ export class PreviewSandboxHost {
         {
           channel: "veles:host-init",
           generation: activeGen,
+          workspaceSeq: bundle.workspaceSeq ?? 0,
           files: { ...bundle.files },
         },
         "*",

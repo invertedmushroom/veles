@@ -755,6 +755,8 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   const [previewGen, setPreviewGen] = useState(0);
   const [persisted, setPersisted] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
+  const [autoRepairEnabled, setAutoRepairEnabled] = useState(false);
+  const lastAutoRepairedSeqRef = useRef<number>(-1);
 
   const iframeHostContainerRef = useRef<HTMLDivElement | null>(null);
   const sandboxHostRef = useRef<PreviewSandboxHost | null>(null);
@@ -834,6 +836,30 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   const latestPreviewError = [...diagnostics]
     .reverse()
     .find((d) => d.type === "preview_error");
+
+  useEffect(() => {
+    if (
+      !autoRepairEnabled ||
+      isObserver ||
+      !snap ||
+      snap.runState !== "completed" ||
+      !latestPreviewError
+    ) {
+      return;
+    }
+    const matchesCurrentRev =
+      latestPreviewError.generation === previewGen &&
+      (latestPreviewError.workspaceSeq === undefined ||
+        latestPreviewError.workspaceSeq === snap.headSeq);
+    if (!matchesCurrentRev || lastAutoRepairedSeqRef.current === snap.headSeq) {
+      return;
+    }
+    lastAutoRepairedSeqRef.current = snap.headSeq;
+    void client.startRun(
+      `run-autorepair-${Date.now()}`,
+      `Delegate a preview-repair child agent via agent.delegate to inspect and fix this runtime error in the preview files: ${latestPreviewError.message}`,
+    );
+  }, [autoRepairEnabled, isObserver, snap, latestPreviewError, previewGen, client]);
 
   const handleRunPrompt = () => {
     if (isObserver) return;
@@ -1014,6 +1040,15 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
             <div className="section-title">
               <span>Preview postMessage Console (veles:preview)</span>
               <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10 }}>
+                  <input
+                    type="checkbox"
+                    checked={autoRepairEnabled}
+                    disabled={isObserver}
+                    onChange={(ev) => setAutoRepairEnabled(ev.target.checked)}
+                  />
+                  Auto-Repair (1x)
+                </label>
                 {latestPreviewError && (
                   <button
                     type="button"

@@ -152,8 +152,7 @@ function mergeToolCallDeltas(
   deltas: unknown,
   tools?: readonly ToolDefinitionSpec[],
 ): ToolCallSpec[] {
-  if (!Array.isArray(deltas)) return [];
-  const updated: ToolCallSpec[] = [];
+  if (!Array.isArray(deltas) || deltas.length === 0) return [];
   for (let i = 0; i < deltas.length; i++) {
     const d = deltas[i] as RawToolCallDelta | undefined;
     if (!d || typeof d !== "object") continue;
@@ -169,13 +168,12 @@ function mergeToolCallDeltas(
       acc.argumentsJson += d.function.arguments;
     }
     accumulators.set(idx, acc);
-    updated.push({
-      id: acc.id,
-      name: fromWireToolName(acc.name, tools),
-      argumentsJson: acc.argumentsJson,
-    });
   }
-  return updated;
+  return Array.from(accumulators.values()).map((acc) => ({
+    id: acc.id,
+    name: fromWireToolName(acc.name, tools),
+    argumentsJson: acc.argumentsJson,
+  }));
 }
 
 function parseSseDataPayload(
@@ -253,7 +251,6 @@ function buildChatCompletionsBody(request: InferenceStreamRequest): string {
     })),
   };
   if (request.tools && request.tools.length > 0) {
-    payload.parallel_tool_calls = false;
     payload.tools = request.tools.map((t) => ({
       type: "function",
       function: {

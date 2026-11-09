@@ -10,7 +10,8 @@
 | `src/kernel/lock.ts` | Memory leases and `BrowserNavigatorLockProvider` |
 | `src/kernel/idb-storage.ts` | `IndexedDbJournalBackend` (`workspaces`, `journal`, `tree_manifests` stores, `tx.oncomplete` durability, version guard) |
 | `src/kernel/opfs-blobs.ts` | `OpfsBlobBackend` (`opfs://blobs/<sha256>`, `.tmp` staging and quota cleanup) |
-| `src/kernel/runtime.ts` | `AgentKernelRuntime` (COMET run loop, `resolveApproval`, `resolveUncertainTool`, boot recovery with gateway status reconciliation, deterministic repeated-error loop guard `recordRepeatedCallLoopGuard`, Worker command validation) and 4-Layer Tiered `ContextBuilder` (live OPFS Workspace Tree header + Chain-of-Draft folding for runs older than `hotRunWindow` + pair-safe & `imageDataUrls` budget compaction) |
+| `src/kernel/runtime.ts` | `AgentKernelRuntime` (COMET run loop, multi-tool batch execution with `remainingToolCalls` approval pause/resume, `resolveApproval`, `resolveUncertainTool`, boot recovery with gateway status reconciliation, deterministic repeated-error loop guard `recordRepeatedCallLoopGuard`, run `usage`/`durationMs` telemetry, Worker command validation) and 4-Layer Tiered `ContextBuilder` (live OPFS Workspace Tree header + Layer 2 specialist capsules + Chain-of-Draft folding + `observedFileHashes` `[DRIFT NOTE]` annotations + pair-safe & `imageDataUrls` budget compaction) |
+| `src/kernel/harness-router.ts` | `VelesHarnessRouter` (Layer 2 in-browser specialist routing with Tier-0 deterministic keyword/path matching and Tier-1 optional classifier with `"undecided"` timeout fallback) |
 | `src/kernel/agent-session.ts` | `AgentSession` & `AgentManager` (interleaved multi-agent session isolation, per-session `enqueueSessionExclusive` concurrency guard, `allowedTools` scoping, `SessionConfigured` journal persistence, and `recoverSessionsFromJournal`) |
 | `src/kernel/tools.ts` | `BrowserToolRegistry` (`workspace.read_file`, `workspace.list_files`, `workspace.write_file`, `workspace.delete_file`, `workspace.inspect_image`, `image.generate`, `image.transform`, `createSubagentTools` (`agent.delegate` + `agent.spawn`), path confinement, `registerGatewayToolSpecs`, fallback gateway `queryOperationStatus` delegation) |
 | `src/kernel/gateway-client.ts` | `GatewayToolExecutionAdapter` (SSE `/v1/tools/execute` streaming, `validateStreamEvent` verification, `/v1/operations/:id` status queries, `/v1/capabilities` `fetchCapabilities` discovery) |
@@ -28,12 +29,13 @@
 | `tests/gateway.test.ts` | Ephemeral gateway 3-stage SSE execution, temp sandbox cleanup & secret redaction (Scenario 10), capability confinement (Scenario 8), reconnect reconciliation (Scenario 4) |
 | `tests/worker-bridge-e2e.test.ts` | Full `MessagePort` release journey (`VelesAppClient` <-> `KernelWorkerHost`), all 10 acceptance scenarios, and `bootBrowserKernelWorker` + Chaos Simulator verification |
 | `tests/multimodal-subagent.test.ts` | Multimodal `workspace.inspect_image` `image_url` wire serialization, `agent.delegate` / `agent.spawn` parent-to-child subagent spawning with custom model & recursion guard, `image.generate` / `image.transform` durable OPFS sprite generation, repeated-error loop guard (`LOOP_GUARD_TRIGGERED`), and `registerGatewayToolSpecs` merging |
+| `tests/harness-slices.test.ts` | Multi-tool batch execution (`executeToolCallBatch` + mid-batch approval pause/resume), OPFS `sha256` `[DRIFT NOTE]` annotations, `VelesHarnessRouter` Tier-0/Tier-1 `"undecided"` fallback, and `(generation, workspaceSeq)` preview diagnostic fencing |
 | `tests/browser/workbench.spec.ts` | Playwright Chromium E2E suite verifying multi-tab `navigator.locks`, IndexedDB/OPFS persistence across `page.reload()`, `<iframe sandbox="allow-scripts">` isolation, Chaos Simulator UI, and live OpenAI `gpt-4o` SSE tool execution |
 
-All twenty-seven kernel, inference, session, tool, preview, multimodal, gateway, and E2E `MessagePort` tests across
+All thirty-one kernel, inference, session, tool, preview, multimodal, harness, gateway, and E2E `MessagePort` tests across
 `tests/kernel-storage.test.ts` (5/5), `tests/kernel-runtime.test.ts` (5/5),
-`tests/kernel-tools-preview.test.ts` (4/4), `tests/multimodal-subagent.test.ts` (5/5), `tests/gateway.test.ts` (3/3), and
-`tests/worker-bridge-e2e.test.ts` (5/5) pass (32/32 including `tests/protocol.test.ts` 5/5), alongside all three Chromium Playwright E2E tests in `tests/browser/workbench.spec.ts` (3/3).
+`tests/kernel-tools-preview.test.ts` (4/4), `tests/multimodal-subagent.test.ts` (5/5), `tests/harness-slices.test.ts` (4/4), `tests/gateway.test.ts` (3/3), and
+`tests/worker-bridge-e2e.test.ts` (5/5) pass (36/36 including `tests/protocol.test.ts` 5/5), alongside all three Chromium Playwright E2E tests in `tests/browser/workbench.spec.ts` (3/3).
 
 ## Public seams
 
