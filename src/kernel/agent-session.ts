@@ -28,6 +28,7 @@ export interface AgentSession {
   readonly workspaceId: WorkspaceId;
   readonly model: ProviderModelConfig;
   readonly allowedTools: readonly string[];
+  readonly delegatableTools?: readonly string[];
   readonly status: AgentSessionStatus;
 }
 
@@ -87,6 +88,9 @@ export class AgentManager implements AgentManagerContract {
       workspaceId: config.workspaceId,
       model: { ...config.model },
       allowedTools: [...config.allowedTools],
+      delegatableTools: config.delegatableTools
+        ? [...config.delegatableTools]
+        : undefined,
       status: config.status ?? "idle",
     };
     this.sessions.set(cleanId, normalized);

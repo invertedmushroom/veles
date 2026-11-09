@@ -95,8 +95,15 @@ export class ContentAddressedBlobStore {
 
   public async exportAllBlobs(): Promise<Record<Sha256Hex, string>> {
     const hashes = await this.backend.listHashes();
+    return this.exportBlobs(hashes);
+  }
+
+  public async exportBlobs(
+    hashes: Iterable<Sha256Hex>,
+  ): Promise<Record<Sha256Hex, string>> {
+    const uniqueSorted = Array.from(new Set(hashes)).sort();
     const out: Record<Sha256Hex, string> = {};
-    for (const h of hashes) {
+    for (const h of uniqueSorted) {
       const bytes = await this.getBytesVerified(h);
       out[h] = bytesToBase64(bytes);
     }

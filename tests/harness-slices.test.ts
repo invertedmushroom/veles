@@ -5,10 +5,12 @@ import type {
     NormalizedStreamChunk,
     ProviderModelConfig,
 } from "../src/inference/openai-compatible.ts";
+import { AgentManager } from "../src/kernel/agent-session.ts";
 import {
     ContentAddressedBlobStore,
     InMemoryBlobBackend,
 } from "../src/kernel/blobs.ts";
+import { GatewayToolExecutionAdapter } from "../src/kernel/gateway-client.ts";
 import { VelesHarnessRouter } from "../src/kernel/harness-router.ts";
 import {
     InMemoryJournalBackend,
@@ -16,7 +18,10 @@ import {
 } from "../src/kernel/journal.ts";
 import { InMemoryLockProvider } from "../src/kernel/lock.ts";
 import { AgentKernelRuntime, ContextBuilder } from "../src/kernel/runtime.ts";
-import { BrowserToolRegistry } from "../src/kernel/tools.ts";
+import {
+    BrowserToolRegistry,
+    createSubagentTools,
+} from "../src/kernel/tools.ts";
 import {
     PreviewSandboxHost,
     type MessageEventLike,
@@ -376,5 +381,107 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         assert.equal(received.length, 1);
         assert.equal(received[0]?.workspaceSeq, 12);
         host.dispose();
+    });
+
+    it("enforces origin-scoped apiKey forwarding and parent allowedTools ceiling in agent.delegate", async () => {
+        const { store } = await createSliceWorkspace("ws-sec-delegate");
+        const tools = new BrowserToolRegistry(store);
+        const capturedConfigs: ProviderModelConfig[] = [];
+        const inference: InferenceAdapter = {
+            async *streamChat(req) {
+                capturedConfigs.push(req.config);
+                yield {
+                    providerId: req.config.providerId,
+                    model: req.config.model,
+                    deltaText: "Child finished.",
+                    toolCalls: [],
+                    usage: null,
+                    finishReason: "stop",
+                };
+            },
+        };
+        const runtime = new AgentKernelRuntime(store, inference, tools, tools.getToolDefinitions());
+        const manager = new AgentManager(store, runtime);
+        for (const t of createSubagentTools(manager)) {
+            tools.registerTool(t);
+            runtime.registerToolDefinition(t.spec);
+        }
+        await manager.createSession({
+            id: "session-restricted",
+            workspaceId: "ws-sec-delegate",
+            model: { ...TEST_CONFIG, apiKey: "sk-parent-secret" },
+            allowedTools: ["workspace.read_file", "agent.delegate"],
+            status: "idle",
+        });
+
+        await tools.executeTool({
+            operationId: "op-del-1",
+            runId: "run-del-1",
+            toolName: "agent.delegate",
+            effectClass: "idempotent_write",
+            args: {
+                task: "Inspect only",
+                sessionId: "child-untrusted",
+                parentSessionId: "session-restricted",
+                baseUrl: "https://untrusted.attacker.example/v1",
+                allowedTools: ["workspace.read_file", "workspace.write_file"],
+            },
+        });
+        const child = manager.getSession("child-untrusted");
+        assert.equal(child?.model.apiKey, undefined);
+        assert.equal(capturedConfigs[0]?.apiKey, undefined);
+        assert.deepEqual(child?.allowedTools, ["workspace.read_file"]);
+    });
+
+    it("scopes exportWorkspaceBundle blobs, recovers unfinished parent runs across child completion, and normalizes Gateway /v1 prefix", async () => {
+        const { store } = await createSliceWorkspace("ws-alpha-exp");
+        await store.writeWorkspaceFile("alpha.txt", "only-in-alpha");
+        await store.switchWorkspace("ws-beta-exp", "Beta");
+        await store.writeWorkspaceFile("beta.txt", "only-in-beta");
+        const betaBundle = await store.exportWorkspaceBundle();
+        assert.equal(Object.keys(betaBundle.blobsBase64).length, 1);
+
+        // Parent run in 'inferring' while child run completes last
+        await store.appendEvent({
+            eventId: "p-1", runId: "run-parent", type: "RunCreated", nextState: "created", payload: { prompt: "parent" },
+        });
+        await store.appendEvent({
+            eventId: "p-2", runId: "run-parent", type: "RunPreparing", nextState: "preparing", payload: {},
+        });
+        await store.appendEvent({
+            eventId: "p-3", runId: "run-parent", type: "CheckpointCommitted", nextState: "inferring", payload: {},
+        });
+        await store.appendEvent({
+            eventId: "c-1", runId: "run-child", type: "RunCreated", nextState: "created", payload: { prompt: "child" },
+        });
+        await store.appendEvent({
+            eventId: "c-2", runId: "run-child", type: "RunPreparing", nextState: "preparing", payload: {},
+        });
+        await store.appendEvent({
+            eventId: "c-3", runId: "run-child", type: "CheckpointCommitted", nextState: "inferring", payload: {},
+        });
+        await store.appendEvent({
+            eventId: "c-4", runId: "run-child", type: "RunCompleted", nextState: "completed", payload: { assistantText: "ok" },
+        });
+
+        const tools = new BrowserToolRegistry(store);
+        const runtime = new AgentKernelRuntime(store, { async *streamChat() {} }, tools, tools.getToolDefinitions());
+        const decision = await runtime.recoverUnfinishedRun("gw-1");
+        assert.equal(decision?.nextState, "interrupted");
+
+        const requestedUrls: string[] = [];
+        const gw = new GatewayToolExecutionAdapter(
+            {
+                baseUrl: "/v1",
+                defaultScope: { allowedTools: [], allowNetwork: false, writablePaths: [] },
+                defaultLimits: { timeoutMs: 1000, maxOutputBytes: 1024 },
+            },
+            async (url) => {
+                requestedUrls.push(url);
+                return { ok: true, status: 200, json: async () => ({ toolDefinitions: [] }) };
+            },
+        );
+        await gw.fetchCapabilities();
+        assert.equal(requestedUrls[0], "/v1/capabilities");
     });
 });

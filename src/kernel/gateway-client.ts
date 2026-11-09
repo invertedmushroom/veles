@@ -69,6 +69,10 @@ export class GatewayToolExecutionAdapter implements ToolExecutionAdapter {
     this.currentGatewayInstanceId = initialGatewayInstanceId;
   }
 
+  private normalizedBaseUrl(): string {
+    return this.config.baseUrl.replace(/\/+$/, "").replace(/\/v1$/, "");
+  }
+
   private buildHeaders(acceptSse = false): Record<string, string> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -98,7 +102,7 @@ export class GatewayToolExecutionAdapter implements ToolExecutionAdapter {
       },
     };
 
-    const endpoint = `${this.config.baseUrl.replace(/\/+$/, "")}/v1/tools/execute`;
+    const endpoint = `${this.normalizedBaseUrl()}/v1/tools/execute`;
     const resp = await this.fetchImpl(endpoint, {
       method: "POST",
       headers: this.buildHeaders(true),
@@ -187,7 +191,7 @@ export class GatewayToolExecutionAdapter implements ToolExecutionAdapter {
     operationId: OperationId,
     expectedGatewayInstanceId: GatewayInstanceId,
   ): Promise<{ readonly completed: boolean; readonly outcome?: ToolExecutionOutcome }> {
-    const endpoint = `${this.config.baseUrl.replace(/\/+$/, "")}/v1/operations/${encodeURIComponent(operationId)}`;
+    const endpoint = `${this.normalizedBaseUrl()}/v1/operations/${encodeURIComponent(operationId)}`;
     const resp = await this.fetchImpl(endpoint, {
       method: "GET",
       headers: this.buildHeaders(false),
@@ -223,7 +227,7 @@ export class GatewayToolExecutionAdapter implements ToolExecutionAdapter {
   }
 
   public async fetchCapabilities(): Promise<ToolDefinitionSpec[]> {
-    const endpoint = `${this.config.baseUrl.replace(/\/+$/, "")}/v1/capabilities`;
+    const endpoint = `${this.normalizedBaseUrl()}/v1/capabilities`;
     try {
       const resp = await this.fetchImpl(endpoint, {
         method: "GET",

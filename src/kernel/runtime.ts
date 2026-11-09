@@ -543,6 +543,37 @@ function parseRecordedUsage(raw: unknown): TokenUsage | null {
   };
 }
 
+function isLifecycleJournalRecord(r: RunJournalRecord): boolean {
+  return (
+    !r.eventId.startsWith("upload-") &&
+    !r.eventId.startsWith("session-") &&
+    !r.eventId.startsWith("delete-")
+  );
+}
+
+function findUnfinishedRunTail(
+  activeRunId: RunId | null,
+  journal: readonly RunJournalRecord[],
+): RunJournalRecord | null {
+  const tailsByRun = new Map<RunId, RunJournalRecord>();
+  for (const r of journal) {
+    if (isLifecycleJournalRecord(r)) {
+      tailsByRun.set(r.runId, r);
+    }
+  }
+  const activeTail = activeRunId ? tailsByRun.get(activeRunId) : undefined;
+  if (activeTail && isNonTerminalState(activeTail.committedState)) {
+    return activeTail;
+  }
+  let latestUnfinished: RunJournalRecord | null = null;
+  for (const tail of tailsByRun.values()) {
+    if (isNonTerminalState(tail.committedState)) {
+      latestUnfinished = tail;
+    }
+  }
+  return latestUnfinished;
+}
+
 export class AgentKernelRuntime {
   private readonly store: WorkspaceKernelStore;
   private readonly inference: InferenceAdapter;
@@ -593,6 +624,14 @@ export class AgentKernelRuntime {
     this.tools.set(spec.name, spec);
   }
 
+  public getLatestModelConfig(): ProviderModelConfig | undefined {
+    let latest: ProviderModelConfig | undefined;
+    for (const cfg of this.runConfigs.values()) {
+      latest = cfg;
+    }
+    return latest ? { ...latest } : undefined;
+  }
+
   private emit(ev: WorkerRuntimeEvent): void {
     for (const listener of this.listeners) {
       listener(ev);
@@ -611,14 +650,12 @@ export class AgentKernelRuntime {
     currentGatewayInstanceId: GatewayInstanceId | null,
   ): Promise<CrashRecoveryDecision | null> {
     const meta = await this.store.getMetadata();
-    if (!meta || !meta.activeRunId || !isNonTerminalState(meta.runState)) {
-      return null;
-    }
+    if (!meta) return null;
 
     const journal = await this.store.getJournal();
-    const runRecords = journal.filter((r) => r.runId === meta.activeRunId);
-    const tail = runRecords[runRecords.length - 1];
+    const tail = findUnfinishedRunTail(meta.activeRunId, journal);
     if (!tail) return null;
+    const targetRunId = tail.runId;
 
     const toolName =
       typeof tail.payload.toolName === "string" ? tail.payload.toolName : "";
@@ -639,7 +676,7 @@ export class AgentKernelRuntime {
     );
     if (decision.queryGatewayStatus) {
       const reconciled = await this.tryReconcileGatewayStatus(
-        meta.activeRunId,
+        targetRunId,
         tail,
         toolName,
         currentGatewayInstanceId,
@@ -649,8 +686,8 @@ export class AgentKernelRuntime {
 
     if (decision.nextState === "interrupted") {
       await this.store.appendEvent({
-        eventId: this.nextEventId(meta.activeRunId, "recover"),
-        runId: meta.activeRunId,
+        eventId: this.nextEventId(targetRunId, "recover"),
+        runId: targetRunId,
         type: "RunInterrupted",
         nextState: "interrupted",
         relatedOperationId: tail.relatedOperationId,
@@ -663,7 +700,7 @@ export class AgentKernelRuntime {
 
     this.emit({
       type: "RECOVERY_RESOLVED",
-      runId: meta.activeRunId,
+      runId: targetRunId,
       state: decision.nextState,
       detail: { ...decision },
     });

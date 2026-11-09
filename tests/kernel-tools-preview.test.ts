@@ -452,6 +452,7 @@ describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Is
         "agent.delegate",
         "workspace.read_file",
       ],
+      delegatableTools: ["workspace.write_file"],
       status: "idle",
     });
 

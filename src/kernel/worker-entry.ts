@@ -39,6 +39,7 @@ import { AgentManager } from "./agent-session.ts";
 import { AgentKernelRuntime } from "./runtime.ts";
 import {
   BrowserToolRegistry,
+  createDefaultWorkspaceTools,
   createSubagentTools,
 } from "./tools.ts";
 import { KernelWorkerHost } from "./worker-host.ts";
@@ -214,25 +215,26 @@ async function resolveStorageBackends(): Promise<{
   blobBackend: BlobBackend;
 }> {
   const idbFactory = (globalThis as { indexedDB?: IDBFactoryLike }).indexedDB;
-  const journalBackend: JournalStorageBackend = idbFactory
-    ? new IndexedDbJournalBackend(idbFactory)
-    : new InMemoryJournalBackend();
-
   const navStorage = (
     globalThis.navigator as {
       storage?: { getDirectory?: () => Promise<OpfsDirectoryHandleLike> };
     }
   )?.storage;
-  let blobBackend: BlobBackend = new InMemoryBlobBackend();
-  if (typeof navStorage?.getDirectory === "function") {
+  if (idbFactory && typeof navStorage?.getDirectory === "function") {
     try {
       const rootDir = await navStorage.getDirectory();
-      blobBackend = new OpfsBlobBackend(async () => rootDir);
+      return {
+        journalBackend: new IndexedDbJournalBackend(idbFactory),
+        blobBackend: new OpfsBlobBackend(async () => rootDir),
+      };
     } catch {
-      blobBackend = new InMemoryBlobBackend();
+      // Fall back both backends atomically so IDB manifests never reference volatile RAM blobs
     }
   }
-  return { journalBackend, blobBackend };
+  return {
+    journalBackend: new InMemoryJournalBackend(),
+    blobBackend: new InMemoryBlobBackend(),
+  };
 }
 
 export async function bootBrowserKernelWorker(
@@ -260,7 +262,7 @@ export async function bootBrowserKernelWorker(
   );
 
   const gatewayFallback = new GatewayToolExecutionAdapter({
-    baseUrl: "/v1",
+    baseUrl: "",
     defaultScope: {
       allowedTools: ["sandbox.exec", "sandbox.WriteFile"],
       allowNetwork: false,
@@ -269,7 +271,11 @@ export async function bootBrowserKernelWorker(
     defaultLimits: { timeoutMs: 10_000, maxOutputBytes: 65_536 },
   });
 
-  const tools = new BrowserToolRegistry(store, undefined, gatewayFallback);
+  let runtimeRef: AgentKernelRuntime | undefined;
+  const workspaceTools = createDefaultWorkspaceTools(() =>
+    runtimeRef?.getLatestModelConfig(),
+  );
+  const tools = new BrowserToolRegistry(store, workspaceTools, gatewayFallback);
   const inference = new VelesHybridInferenceAdapter();
   const runtime = new AgentKernelRuntime(
     store,
@@ -278,6 +284,7 @@ export async function bootBrowserKernelWorker(
     tools.getToolDefinitions(),
     { multiTurnWorkspaceContext: true, hotRunWindow: 2 },
   );
+  runtimeRef = runtime;
   const agentManager = new AgentManager(store, runtime);
   for (const subTool of createSubagentTools(agentManager)) {
     tools.registerTool(subTool);

@@ -100,6 +100,21 @@ function assertConfinementInSandbox(
   return fullTarget;
 }
 
+function assertSafeExecArgv(sandboxDir: string, argv: readonly string[]): void {
+  const rootWithSep =
+    resolvePath(sandboxDir) + (process.platform === "win32" ? "\\" : "/");
+  for (const arg of argv.slice(1)) {
+    if (/(^|[\\/])\.\.([\\/]|$)/.test(arg)) {
+      throw new Error(`ERR_GATEWAY_PATH_TRAVERSAL: ${arg}`);
+    }
+    const isAbsPosix = arg.startsWith("/");
+    const isAbsWin = /^[a-zA-Z]:[\\/]/.test(arg);
+    if ((isAbsPosix || isAbsWin) && !resolvePath(arg).startsWith(rootWithSep)) {
+      throw new Error(`ERR_GATEWAY_SANDBOX_ESCAPE: ${arg}`);
+    }
+  }
+}
+
 /**
  * Default sandboxed tool runner executing inside a temporary directory that is
  * wiped immediately upon completion, cancellation, or timeout.
@@ -130,8 +145,10 @@ export const defaultSandboxedToolRunner: GatewayToolRunner = async (
     if (!Array.isArray(cmdArgv) || cmdArgv.length === 0 || typeof cmdArgv[0] !== "string") {
       throw new Error("ERR_GATEWAY_INVALID_ARGV: sandbox.exec requires non-empty argv[]");
     }
+    const cleanArgv = cmdArgv.map(String);
+    assertSafeExecArgv(sandboxDir, cleanArgv);
     return runBoundedSubprocess(
-      cmdArgv.map(String),
+      cleanArgv,
       sandboxDir,
       limits,
       signal,

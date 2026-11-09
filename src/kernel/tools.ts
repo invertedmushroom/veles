@@ -16,7 +16,8 @@ import type {
   OperationId,
   ToolEffectClass,
 } from "../protocol/types.ts";
-import type { AgentManager } from "./agent-session.ts";
+import type { AgentManager, AgentSession } from "./agent-session.ts";
+import { base64ToBytes } from "./blobs.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
 import type {
   ToolExecutionAdapter,
@@ -193,29 +194,54 @@ const DEFAULT_CHILD_TOOLS: readonly string[] = [
   "workspace.inspect_image",
   "image.generate",
   "image.transform",
+  "web.search",
 ];
 
 function nonEmptyString(val: unknown): string | null {
   return typeof val === "string" && val.trim().length > 0 ? val.trim() : null;
 }
 
+function isSameOriginBaseUrl(baseUrl: string, candidateUrl: string): boolean {
+  if (baseUrl === candidateUrl) return true;
+  try {
+    return new URL(baseUrl).origin === new URL(candidateUrl).origin;
+  } catch {
+    return baseUrl.startsWith("/") && candidateUrl.startsWith("/");
+  }
+}
+
 function resolveChildModelConfig(
   args: Record<string, unknown>,
   baseModel: ProviderModelConfig,
 ): ProviderModelConfig {
+  const nextBaseUrl = nonEmptyString(args.baseUrl) ?? baseModel.baseUrl;
+  const keepApiKey = isSameOriginBaseUrl(baseModel.baseUrl, nextBaseUrl);
   return {
     providerId: nonEmptyString(args.providerId) ?? baseModel.providerId,
-    baseUrl: nonEmptyString(args.baseUrl) ?? baseModel.baseUrl,
+    baseUrl: nextBaseUrl,
     model: nonEmptyString(args.model) ?? baseModel.model,
-    apiKey: baseModel.apiKey,
+    apiKey: keepApiKey ? baseModel.apiKey : undefined,
   };
 }
 
-function resolveSafeChildTools(args: Record<string, unknown>): string[] {
+function resolveSafeChildTools(
+  args: Record<string, unknown>,
+  parentSession?: AgentSession,
+): string[] {
   const requested = Array.isArray(args.allowedTools)
     ? args.allowedTools.filter((t): t is string => typeof t === "string")
     : DEFAULT_CHILD_TOOLS;
-  return requested.filter((t) => t !== "agent.delegate" && t !== "agent.spawn");
+  const withoutDelegation = requested.filter(
+    (t) => t !== "agent.delegate" && t !== "agent.spawn",
+  );
+  const ceiling = parentSession?.delegatableTools
+    ? parentSession.delegatableTools
+    : parentSession?.allowedTools && parentSession.allowedTools.length > 0
+      ? parentSession.allowedTools
+      : null;
+  return ceiling
+    ? withoutDelegation.filter((t) => ceiling.includes(t))
+    : withoutDelegation;
 }
 
 export interface ImageGenerationProvider {
@@ -262,6 +288,131 @@ export const defaultLocalImageProvider: ImageGenerationProvider = {
     };
   },
 };
+
+export function createOpenAIImageProvider(
+  modelConfigProvider?: () => ProviderModelConfig | undefined,
+  fallback: ImageGenerationProvider = defaultLocalImageProvider,
+): ImageGenerationProvider {
+  return {
+    async generateOrTransform(params) {
+      const cfg = modelConfigProvider?.();
+      if (
+        !cfg?.apiKey ||
+        cfg.providerId === "veles-demo" ||
+        typeof globalThis.fetch !== "function"
+      ) {
+        return fallback.generateOrTransform(params);
+      }
+      try {
+        const endpoint = `${cfg.baseUrl.replace(/\/+$/, "")}/images/generations`;
+        const resp = await globalThis.fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cfg.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: "gpt-image-1",
+            prompt: `${params.prompt} (${params.style ?? "game-asset"})`,
+            size: "1024x1024",
+          }),
+          signal: params.signal,
+        });
+        if (!resp.ok) return fallback.generateOrTransform(params);
+        const data = (await resp.json()) as {
+          data?: Array<{ b64_json?: string }>;
+        };
+        const b64 = data.data?.[0]?.b64_json;
+        if (typeof b64 === "string" && b64.length > 0) {
+          return {
+            content: base64ToBytes(b64),
+            dataUrl: `data:image/png;base64,${b64}`,
+          };
+        }
+      } catch {
+        // Fall through to deterministic local SVG artwork when offline
+      }
+      return fallback.generateOrTransform(params);
+    },
+  };
+}
+
+function extractResponsesOutputText(raw: unknown): string | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const obj = raw as {
+    output_text?: unknown;
+    output?: Array<{ content?: Array<{ text?: string }> }>;
+  };
+  if (typeof obj.output_text === "string" && obj.output_text.trim()) {
+    return obj.output_text.trim();
+  }
+  const chunks: string[] = [];
+  for (const item of obj.output ?? []) {
+    for (const part of item.content ?? []) {
+      if (typeof part.text === "string") chunks.push(part.text);
+    }
+  }
+  return chunks.length > 0 ? chunks.join("\n").trim() : null;
+}
+
+export function createWebSearchTool(
+  modelConfigProvider?: () => ProviderModelConfig | undefined,
+): RegisteredBrowserTool {
+  return {
+    spec: {
+      name: "web.search",
+      description:
+        "Search the live web using OpenAI web_search_preview (uses the active OpenAI API key when configured, or returns an offline fallback summary).",
+      effectClass: "pure_read",
+      requiresApproval: false,
+      parametersSchema: {
+        type: "object",
+        properties: {
+          query: { type: "string" },
+        },
+        required: ["query"],
+      },
+    },
+    async handler(args, _store, signal) {
+      const query = nonEmptyString(args.query);
+      if (!query) {
+        throw new Error("ERR_WEB_SEARCH_EMPTY_QUERY: 'query' must be non-empty");
+      }
+      const cfg = modelConfigProvider?.();
+      if (
+        cfg?.apiKey &&
+        cfg.providerId !== "veles-demo" &&
+        typeof globalThis.fetch === "function"
+      ) {
+        try {
+          const endpoint = `${cfg.baseUrl.replace(/\/+$/, "")}/responses`;
+          const resp = await globalThis.fetch(endpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${cfg.apiKey}`,
+            },
+            body: JSON.stringify({
+              model: cfg.model || "gpt-4o-mini",
+              tools: [{ type: "web_search_preview" }],
+              input: query,
+            }),
+            signal,
+          });
+          if (resp.ok) {
+            const text = extractResponsesOutputText(await resp.json());
+            if (text) return { outputText: text };
+          }
+        } catch {
+          // Fall back to offline summary below
+        }
+      }
+      return {
+        outputText: `[Offline Web Search Fallback] Query: "${query}". Configure a live OpenAI API key (sk-...) in the top header to run live web_search_preview queries.`,
+      };
+    },
+  };
+}
 
 export function createImageGenerationTools(
   provider: ImageGenerationProvider = defaultLocalImageProvider,
@@ -404,7 +555,7 @@ export function createSubagentDelegationTool(
         parentSessionId: parentId,
         workspaceId: store.getActiveWorkspaceId(),
         model: resolveChildModelConfig(args, baseModel),
-        allowedTools: resolveSafeChildTools(args),
+        allowedTools: resolveSafeChildTools(args, parentSession),
         status: "idle",
       });
 
@@ -445,14 +596,20 @@ export function createSubagentTools(
   return [delegate, spawnAlias];
 }
 
-export function createDefaultWorkspaceTools(): RegisteredBrowserTool[] {
+export function createDefaultWorkspaceTools(
+  modelConfigProvider?: () => ProviderModelConfig | undefined,
+): RegisteredBrowserTool[] {
+  const imgProvider = modelConfigProvider
+    ? createOpenAIImageProvider(modelConfigProvider)
+    : defaultLocalImageProvider;
   return [
     readWorkspaceFileTool,
     inspectWorkspaceImageTool,
     listWorkspaceFilesTool,
     writeWorkspaceFileTool,
     deleteWorkspaceFileTool,
-    ...createImageGenerationTools(),
+    createWebSearchTool(modelConfigProvider),
+    ...createImageGenerationTools(imgProvider),
   ];
 }
 

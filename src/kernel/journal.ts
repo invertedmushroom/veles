@@ -615,7 +615,9 @@ export class WorkspaceKernelStore {
     if (!meta) throw new Error(`ERR_WORKSPACE_NOT_FOUND: ${wsId}`);
     const journal = await this.journalBackend.getJournalRecords(wsId);
     const fileTree = await this.journalBackend.getFileTree(wsId);
-    const blobsBase64 = await this.blobStore.exportAllBlobs();
+    const blobsBase64 = await this.blobStore.exportBlobs(
+      Object.values(fileTree),
+    );
 
     return {
       archiveVersion: 1,
