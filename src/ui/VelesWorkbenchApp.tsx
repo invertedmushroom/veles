@@ -484,6 +484,63 @@ function ToolCallFourStageCard({
   );
 }
 
+function ChatSessionSelectorBar({
+  snap,
+  isObserver,
+  onSwitchChat,
+  onCreateChat,
+}: {
+  readonly snap: WorkspaceStateSnapshot | null;
+  readonly isObserver: boolean;
+  readonly onSwitchChat: (sessionId: string, title?: string) => void;
+  readonly onCreateChat: () => void;
+}) {
+  const activeSessionId = snap?.activeSessionId ?? "session-main";
+  const extraChats = (snap?.sessions ?? []).filter(
+    (s) => !s.parentSessionId && s.id !== "session-main",
+  );
+
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+      <select
+        aria-label="Switch Chat Session"
+        value={activeSessionId}
+        disabled={isObserver}
+        onChange={(ev) => {
+          const found = extraChats.find((c) => c.id === ev.target.value);
+          onSwitchChat(ev.target.value, found?.title);
+        }}
+        style={{
+          background: "#101c25",
+          color: "#dbe5e4",
+          border: "1px solid #30434b",
+          borderRadius: "4px",
+          padding: "2px 6px",
+          fontSize: "11px",
+        }}
+      >
+        <option value="session-main">Main Chat</option>
+        {extraChats.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.title ?? c.id}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        className="wb-btn"
+        disabled={isObserver}
+        onClick={onCreateChat}
+        style={{ padding: "2px 6px", fontSize: "11px" }}
+        title="Start a new chat in this workspace (shares workspace files)"
+      >
+        + New Chat
+      </button>
+      <span className="hash-badge">State: {snap?.runState ?? "idle"}</span>
+    </div>
+  );
+}
+
 function CenterRunStreamPane({
   snap,
   draftText,
@@ -491,6 +548,9 @@ function CenterRunStreamPane({
   isObserver,
   onChangePrompt,
   onSubmitPrompt,
+  onSwitchChat,
+  onCreateChat,
+  onDeleteRun,
   onApprove,
   onResolveUncertain,
 }: {
@@ -500,6 +560,9 @@ function CenterRunStreamPane({
   readonly isObserver: boolean;
   readonly onChangePrompt: (val: string) => void;
   readonly onSubmitPrompt: () => void;
+  readonly onSwitchChat: (sessionId: string, title?: string) => void;
+  readonly onCreateChat: () => void;
+  readonly onDeleteRun: (runId: string) => void;
   readonly onApprove: (approved: boolean) => void;
   readonly onResolveUncertain: (
     res: "mark_succeeded" | "retry_anyway" | "cancel_run",
@@ -517,14 +580,33 @@ function CenterRunStreamPane({
     <>
       <div className="pane-header">
         <span>2. COMET AGENT RUN &amp; 4-STAGE STREAM</span>
-        <span className="hash-badge">State: {snap?.runState ?? "idle"}</span>
+        <ChatSessionSelectorBar
+          snap={snap}
+          isObserver={isObserver}
+          onSwitchChat={onSwitchChat}
+          onCreateChat={onCreateChat}
+        />
       </div>
       <div className="pane-body">
         {messages.map((m, idx) => (
           <div key={idx} className={`msg-card ${m.role}`}>
             <div className="msg-meta">
               <span>{m.role.toUpperCase()} · Committed in IndexedDB</span>
-              {m.toolCallId && <code>{m.toolCallId}</code>}
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                {m.toolCallId && <code>{m.toolCallId}</code>}
+                {m.role === "user" && m.runId && (
+                  <button
+                    type="button"
+                    className="wb-btn"
+                    disabled={isObserver}
+                    onClick={() => m.runId && onDeleteRun(m.runId)}
+                    style={{ padding: "1px 5px", fontSize: "10px" }}
+                    title="Delete this user message and its assistant response/tool calls (keeps workspace files untouched)"
+                  >
+                    ✕ Delete Turn
+                  </button>
+                )}
+              </div>
             </div>
             <div>{m.content}</div>
             {m.toolCalls && m.toolCalls.length > 0 && <ToolCallFourStageCard msg={m} />}
@@ -1021,6 +1103,22 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           isObserver={isObserver}
           onChangePrompt={setPromptInput}
           onSubmitPrompt={handleRunPrompt}
+          onSwitchChat={(sessionId, title) => {
+            void client.switchChatSession(sessionId, title).catch(() => {});
+          }}
+          onCreateChat={() => {
+            const topChatCount =
+              (snap?.sessions ?? []).filter(
+                (s) => !s.parentSessionId && s.id !== "session-main",
+              ).length + 2;
+            const chatId = `chat-${Date.now().toString(36).slice(-4)}`;
+            void client
+              .switchChatSession(chatId, `Chat ${topChatCount}`)
+              .catch(() => {});
+          }}
+          onDeleteRun={(runId) => {
+            void client.deleteChatRun(runId).catch(() => {});
+          }}
           onApprove={(approved) => {
             if (snap?.activeRunId) {
               void client.resolveApproval(snap.activeRunId, approved).catch(() => {});

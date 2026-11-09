@@ -161,14 +161,40 @@ export class VelesAppClient {
     const providerConfig = overrideConfig
       ? { ...overrideConfig }
       : { ...this.selectedProvider };
+    const effectiveSessionId =
+      sessionId ?? this.snapshot?.activeSessionId ?? "session-main";
     const res = await this.sendRequest({
       type: "START_RUN",
       runId,
       prompt,
       providerConfig,
-      sessionId,
+      sessionId: effectiveSessionId,
     });
     this.streamingDraftText = "";
+    return this.applySnapshotFromResponse(res);
+  }
+
+  public async switchChatSession(
+    sessionId: string,
+    title?: string,
+  ): Promise<WorkspaceStateSnapshot> {
+    this.streamingDraftText = "";
+    this.lastError = null;
+    const res = await this.sendRequest({
+      type: "SWITCH_SESSION",
+      sessionId,
+      title,
+    });
+    return this.applySnapshotFromResponse(res);
+  }
+
+  public async deleteChatRun(runId: RunId): Promise<WorkspaceStateSnapshot> {
+    this.streamingDraftText = "";
+    this.lastError = null;
+    const res = await this.sendRequest({
+      type: "DELETE_RUN",
+      runId,
+    });
     return this.applySnapshotFromResponse(res);
   }
 

@@ -147,6 +147,7 @@ export interface ProviderModelConfigSpec {
 export interface ChatTurnMessage {
   readonly role: "system" | "user" | "assistant" | "tool";
   readonly content: string;
+  readonly runId?: RunId;
   readonly imageDataUrls?: readonly string[];
   readonly toolCallId?: string;
   readonly toolCalls?: readonly {
@@ -184,6 +185,7 @@ export type AgentSessionStatus =
 
 export interface AgentSessionSpec {
   readonly id: string;
+  readonly title?: string;
   readonly parentSessionId?: string;
   readonly workspaceId: WorkspaceId;
   readonly model: ProviderModelConfigSpec;
@@ -278,6 +280,15 @@ export type UiToWorkerRequestPayload =
       readonly type: "WRITE_WORKSPACE_FILE";
       readonly path: string;
       readonly content: string | Uint8Array;
+    }
+  | {
+      readonly type: "SWITCH_SESSION";
+      readonly sessionId: string;
+      readonly title?: string;
+    }
+  | {
+      readonly type: "DELETE_RUN";
+      readonly runId: RunId;
     };
 
 export interface UiToWorkerMessage {

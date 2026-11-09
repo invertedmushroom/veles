@@ -187,6 +187,7 @@ export class KernelWorkerHost {
     if (req.type === "CREATE_SESSION") {
       await this.agentManager.createSession({
         id: req.session.id,
+        title: req.session.title,
         parentSessionId: req.session.parentSessionId,
         workspaceId: req.session.workspaceId || this.store.getActiveWorkspaceId(),
         model: req.session.model,
@@ -202,6 +203,7 @@ export class KernelWorkerHost {
       const existing = this.agentManager.getSession(sessionId);
       this.agentManager.upsertSessionInMemory({
         id: sessionId,
+        title: existing?.title,
         parentSessionId: existing?.parentSessionId,
         workspaceId: this.store.getActiveWorkspaceId(),
         model: req.providerConfig,
@@ -278,12 +280,14 @@ export class KernelWorkerHost {
   ): Promise<WorkerToUiMessage> {
     if (req.type === "SWITCH_WORKSPACE") {
       await this.cancelInFlightRunBeforeWorkspaceChange();
+      this.activeSessionId = "session-main";
       await this.store.switchWorkspace(req.workspaceId, req.title);
       await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "DELETE_WORKSPACE") {
       await this.cancelInFlightRunBeforeWorkspaceChange();
+      this.activeSessionId = "session-main";
       await this.store.deleteWorkspace(req.workspaceId);
       await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
@@ -292,7 +296,39 @@ export class KernelWorkerHost {
       await this.store.writeWorkspaceFile(req.path, req.content);
       return this.okSnapshotResponse(requestId);
     }
+    if (req.type === "SWITCH_SESSION") {
+      await this.handleSwitchSessionRequest(req.sessionId, req.title);
+      return this.okSnapshotResponse(requestId);
+    }
+    if (req.type === "DELETE_RUN") {
+      await this.store.deleteRun(req.runId);
+      await this.agentManager.recoverSessionsFromJournal();
+      return this.okSnapshotResponse(requestId);
+    }
     throw new Error("ERR_UNKNOWN_UI_REQUEST");
+  }
+
+  private async handleSwitchSessionRequest(
+    rawSessionId: string,
+    title?: string,
+  ): Promise<void> {
+    await this.cancelInFlightRunBeforeWorkspaceChange();
+    const targetId = rawSessionId.trim() || "session-main";
+    this.activeSessionId = targetId;
+    if (targetId !== "session-main" && !this.agentManager.getSession(targetId)) {
+      await this.agentManager.createSession({
+        id: targetId,
+        title: title ?? targetId,
+        workspaceId: this.store.getActiveWorkspaceId(),
+        model: {
+          providerId: "openai",
+          baseUrl: "https://api.openai.com/v1",
+          model: "gpt-4o-mini",
+        },
+        allowedTools: this.runtime.getRegisteredToolNames(),
+        status: "idle",
+      });
+    }
   }
 
   private async cancelInFlightRunBeforeWorkspaceChange(): Promise<void> {
@@ -453,10 +489,7 @@ export class KernelWorkerHost {
       files[relPath] = await this.store.readFileTextOrDataUrl(relPath);
     }
     const messages = ContextBuilder.buildMessages(journal, {
-      sessionId:
-        this.activeSessionId !== "session-main"
-          ? this.activeSessionId
-          : undefined,
+      sessionId: this.activeSessionId,
       hotRunWindow: 2,
     });
     const pendingApproval = extractPendingApproval(

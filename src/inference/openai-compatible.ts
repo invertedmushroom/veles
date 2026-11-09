@@ -22,6 +22,7 @@ export type ChatContentPart =
 export interface ChatMessage {
   readonly role: ChatRole;
   readonly content: string;
+  readonly runId?: string;
   readonly imageDataUrls?: readonly string[];
   readonly toolCallId?: string;
   readonly toolCalls?: readonly ToolCallSpec[];

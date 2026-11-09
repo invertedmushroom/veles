@@ -171,30 +171,66 @@ export class ContextBuilder {
     return { runOrder, byRun };
   }
 
+  private static collectDeletedRunIds(
+    records: readonly RunJournalRecord[],
+  ): Set<RunId> {
+    const deleted = new Set<RunId>();
+    for (const rec of records) {
+      if (typeof rec.payload.deletedRunId === "string") {
+        deleted.add(rec.payload.deletedRunId);
+      }
+    }
+    return deleted;
+  }
+
+  private static isChildSubagentRun(rec: RunJournalRecord): boolean {
+    return (
+      typeof rec.payload.parentRunId === "string" ||
+      typeof rec.payload.parentSessionId === "string"
+    );
+  }
+
+  private static doesRunMatchSession(
+    rec: RunJournalRecord,
+    sessionId: string,
+  ): boolean {
+    if (rec.type !== "RunCreated") return false;
+    if (sessionId === "session-main") {
+      return (
+        (rec.payload.sessionId === "session-main" ||
+          rec.payload.sessionId === undefined) &&
+        !ContextBuilder.isChildSubagentRun(rec)
+      );
+    }
+    return rec.payload.sessionId === sessionId;
+  }
+
   private static resolveAllowedSessionRuns(
     records: readonly RunJournalRecord[],
     opts: ContextBuildOptions,
   ): Set<RunId> {
+    const deletedRuns = ContextBuilder.collectDeletedRunIds(records);
     if (opts.isolateToRunId !== undefined) {
-      return new Set<RunId>([opts.isolateToRunId]);
+      return deletedRuns.has(opts.isolateToRunId)
+        ? new Set<RunId>()
+        : new Set<RunId>([opts.isolateToRunId]);
     }
-    const excludedChildRuns = new Set<RunId>();
+    const excludedRuns = new Set<RunId>(deletedRuns);
     const allowed = new Set<RunId>();
     for (const rec of records) {
       if (opts.sessionId !== undefined) {
-        if (rec.type === "RunCreated" && rec.payload.sessionId === opts.sessionId) {
+        if (
+          !excludedRuns.has(rec.runId) &&
+          ContextBuilder.doesRunMatchSession(rec, opts.sessionId)
+        ) {
           allowed.add(rec.runId);
         }
         continue;
       }
-      if (
-        rec.type === "RunCreated" &&
-        (typeof rec.payload.parentRunId === "string" ||
-          typeof rec.payload.parentSessionId === "string")
-      ) {
-        excludedChildRuns.add(rec.runId);
+      if (rec.type === "RunCreated" && ContextBuilder.isChildSubagentRun(rec)) {
+        excludedRuns.add(rec.runId);
         allowed.delete(rec.runId);
-      } else if (!excludedChildRuns.has(rec.runId)) {
+      } else if (!excludedRuns.has(rec.runId)) {
         allowed.add(rec.runId);
       }
     }
@@ -268,7 +304,7 @@ export class ContextBuilder {
   ): void {
     const p = rec.payload;
     if (rec.type === "RunCreated" && typeof p.prompt === "string") {
-      messages.push({ role: "user", content: p.prompt });
+      messages.push({ role: "user", content: p.prompt, runId: rec.runId });
       return;
     }
     if (rec.type === "CheckpointCommitted" && typeof p.assistantText === "string") {

@@ -571,4 +571,93 @@ describe("SYS-UI & SYS-KERNEL Worker MessagePort Bridge, Release Journey, & All 
       /ERR_WORKSPACE_LOCKED_BY_OTHER_TAB/,
     );
   });
+
+  it("supports multiple chats per workspace (switchChatSession) and deleting user+LLM turns (deleteChatRun) without touching workspace files", async () => {
+    const locks = new InMemoryLockProvider();
+    const lease = await locks.acquireWorkspaceLease("ws-multichat", "tab-leader");
+    const store = new WorkspaceKernelStore(
+      new InMemoryJournalBackend(),
+      new ContentAddressedBlobStore(new InMemoryBlobBackend()),
+      lease,
+      locks,
+    );
+
+    const inference: InferenceAdapter = {
+      async *streamChat(req) {
+        const lastUser = [...req.messages].reverse().find((m) => m.role === "user");
+        const promptText = lastUser?.content ?? "";
+        yield {
+          providerId: req.config.providerId,
+          model: req.config.model,
+          deltaText: `Echo: ${promptText}`,
+          toolCalls: [],
+          usage: null,
+          finishReason: "stop",
+        };
+      },
+    };
+
+    const tools = new BrowserToolRegistry(store);
+    const runtime = new AgentKernelRuntime(
+      store,
+      inference,
+      tools,
+      tools.getToolDefinitions(),
+    );
+
+    const ch = new MessageChannel();
+    const host = new KernelWorkerHost(store, runtime, ch.port1);
+    const client = new VelesAppClient(ch.port2);
+
+    try {
+      await client.initWorkspace("Multi-Chat Workspace");
+      await client.uploadWorkspaceFile("preview/index.html", "<h1>Shared File</h1>");
+
+      // 1. Run a turn in Main Chat ("session-main")
+      const mainSnap1 = await client.startRun("run-main-1", "Hello from Main Chat");
+      assert.equal(mainSnap1.activeSessionId, "session-main");
+      assert.equal(mainSnap1.messages.length, 2);
+      assert.equal(mainSnap1.messages[0]?.runId, "run-main-1");
+      assert.equal(mainSnap1.messages[1]?.content, "Echo: Hello from Main Chat");
+
+      // 2. Switch to a second chat in the same workspace
+      const chat2Init = await client.switchChatSession("chat-2", "Design Chat");
+      assert.equal(chat2Init.activeSessionId, "chat-2");
+      assert.equal(chat2Init.messages.length, 0);
+      assert.equal(chat2Init.files["preview/index.html"], "<h1>Shared File</h1>");
+      assert.ok(
+        chat2Init.sessions?.some((s) => s.id === "chat-2" && s.title === "Design Chat"),
+      );
+
+      // 3. Run two turns in chat-2
+      await client.startRun("run-chat2-1", "First turn in Chat 2");
+      const chat2After2 = await client.startRun("run-chat2-2", "Second turn in Chat 2");
+      assert.equal(chat2After2.messages.length, 4);
+
+      // 4. Switch back to Main Chat -> only sees Main Chat messages
+      const backToMain = await client.switchChatSession("session-main");
+      assert.equal(backToMain.activeSessionId, "session-main");
+      assert.equal(backToMain.messages.length, 2);
+      assert.equal(backToMain.messages[0]?.content, "Hello from Main Chat");
+
+      // 5. Switch back to Chat 2 and delete the first turn ("run-chat2-1")
+      await client.switchChatSession("chat-2");
+      const afterDelete = await client.deleteChatRun("run-chat2-1");
+      assert.equal(afterDelete.messages.length, 2);
+      assert.equal(afterDelete.messages[0]?.runId, "run-chat2-2");
+      assert.equal(afterDelete.messages[0]?.content, "Second turn in Chat 2");
+      // Workspace files are never touched when deleting a chat turn
+      assert.equal(afterDelete.files["preview/index.html"], "<h1>Shared File</h1>");
+
+      // 6. Export and re-import bundle to verify tombstone record preserves monotonic seq
+      const bundle = await client.exportWorkspace();
+      const reimported = await client.importWorkspace(bundle);
+      assert.equal(reimported.files["preview/index.html"], "<h1>Shared File</h1>");
+    } finally {
+      client.dispose();
+      host.dispose();
+      ch.port1.close();
+      ch.port2.close();
+    }
+  });
 });

@@ -283,6 +283,15 @@ export async function bootBrowserKernelWorker(
     tools.registerTool(subTool);
     runtime.registerToolDefinition(subTool.spec);
   }
+  void gatewayFallback
+    .fetchCapabilities()
+    .then((specs) => {
+      tools.registerGatewayToolSpecs(specs);
+      for (const spec of specs) {
+        runtime.registerToolDefinition(spec);
+      }
+    })
+    .catch(() => {});
 
   return new KernelWorkerHost(store, runtime, port, agentManager);
 }

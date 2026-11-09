@@ -23,6 +23,7 @@ export type AgentSessionStatus = "idle" | "running" | "completed" | "failed";
 
 export interface AgentSession {
   readonly id: string;
+  readonly title?: string;
   readonly parentSessionId?: string;
   readonly workspaceId: WorkspaceId;
   readonly model: ProviderModelConfig;
@@ -81,6 +82,7 @@ export class AgentManager implements AgentManagerContract {
     }
     const normalized: AgentSession = {
       id: cleanId,
+      title: config.title,
       parentSessionId: config.parentSessionId,
       workspaceId: config.workspaceId,
       model: { ...config.model },
@@ -94,6 +96,7 @@ export class AgentManager implements AgentManagerContract {
   public async createSession(config: AgentSession): Promise<void> {
     const normalized = this.upsertSessionInMemory(config);
     await this.store.recordSessionConfiguration(normalized.id, {
+      title: normalized.title,
       parentSessionId: normalized.parentSessionId,
       workspaceId: normalized.workspaceId,
       providerId: normalized.model.providerId,
@@ -229,35 +232,16 @@ export class AgentManager implements AgentManagerContract {
     runToSession: Map<RunId, string>,
   ): void {
     const p = rec.payload;
-    if (
-      (rec.type === "RunCreated" ||
-        (rec.type === "CheckpointCommitted" && p.sessionConfigured === true)) &&
-      typeof p.sessionId === "string"
-    ) {
+    if (this.isSessionInitRecord(rec) && typeof p.sessionId === "string") {
       const sessionId = p.sessionId;
       if (rec.type === "RunCreated") {
         runToSession.set(rec.runId, sessionId);
       }
-      const allowedTools = Array.isArray(p.allowedTools)
-        ? p.allowedTools.filter((t): t is string => typeof t === "string")
-        : [];
-      const status: AgentSessionStatus =
-        rec.type === "CheckpointCommitted" && p.sessionConfigured === true
-          ? "idle"
-          : mapRunStateToSessionStatus(rec.committedState);
-      this.sessions.set(sessionId, {
-        id: sessionId,
-        parentSessionId:
-          typeof p.parentSessionId === "string" ? p.parentSessionId : undefined,
-        workspaceId: rec.workspaceId,
-        model: {
-          providerId: String(p.providerId ?? "openai"),
-          baseUrl: String(p.baseUrl ?? "https://api.openai.com/v1"),
-          model: String(p.model ?? "gpt-4o-mini"),
-        },
-        allowedTools,
-        status,
-      });
+      const existing = this.sessions.get(sessionId);
+      this.sessions.set(
+        sessionId,
+        this.buildRecoveredSession(rec, sessionId, existing),
+      );
       return;
     }
 
@@ -269,6 +253,44 @@ export class AgentManager implements AgentManagerContract {
       ...existing,
       status: mapRunStateToSessionStatus(rec.committedState),
     });
+  }
+
+  private isSessionInitRecord(rec: RunJournalRecord): boolean {
+    return (
+      rec.type === "RunCreated" ||
+      (rec.type === "CheckpointCommitted" && rec.payload.sessionConfigured === true)
+    );
+  }
+
+  private buildRecoveredSession(
+    rec: RunJournalRecord,
+    sessionId: string,
+    existing?: AgentSession,
+  ): AgentSession {
+    const p = rec.payload;
+    const allowedTools = Array.isArray(p.allowedTools)
+      ? p.allowedTools.filter((t): t is string => typeof t === "string")
+      : (existing?.allowedTools ?? []);
+    const status: AgentSessionStatus =
+      rec.type === "CheckpointCommitted"
+        ? "idle"
+        : mapRunStateToSessionStatus(rec.committedState);
+    return {
+      id: sessionId,
+      title: typeof p.title === "string" ? p.title : existing?.title,
+      parentSessionId:
+        typeof p.parentSessionId === "string"
+          ? p.parentSessionId
+          : existing?.parentSessionId,
+      workspaceId: rec.workspaceId,
+      model: {
+        providerId: String(p.providerId ?? "openai"),
+        baseUrl: String(p.baseUrl ?? "https://api.openai.com/v1"),
+        model: String(p.model ?? "gpt-4o-mini"),
+      },
+      allowedTools,
+      status,
+    };
   }
 }
 

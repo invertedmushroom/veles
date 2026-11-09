@@ -389,6 +389,50 @@ export class WorkspaceKernelStore {
     });
   }
 
+  /**
+   * Appends a tombstone journal record deleting a chat turn (`runId`) from
+   * `ContextBuilder` message reconstruction without modifying any workspace files.
+   */
+  public async deleteRun(runId: RunId): Promise<void> {
+    this.assertLeaderWriteAuthority();
+    return this.enqueueCommit(async () => {
+      const wsId = this.activeWorkspaceId;
+      const meta = await this.journalBackend.getMetadata(wsId);
+      if (!meta) return;
+      if (meta.activeRunId === runId) {
+        await this.assertNoActiveInFlightRun();
+      }
+      const tree = await this.journalBackend.getFileTree(wsId);
+      const nextSeq = meta.headSeq + 1;
+      const now = Date.now();
+      const isClearingActive = meta.activeRunId === runId;
+      const record: RunJournalRecord = {
+        eventId: `delete-run-${wsId}-${nextSeq}`,
+        workspaceId: wsId,
+        runId: `delete:${runId}`,
+        seq: nextSeq,
+        type: "CheckpointCommitted",
+        schemaVersion: 1,
+        timestampMs: now,
+        relatedOperationId: null,
+        committedState: isClearingActive
+          ? "completed"
+          : (meta.runState ?? "completed"),
+        payload: {
+          deletedRunId: runId,
+        },
+      };
+      const nextMeta: WorkspaceMetadata = {
+        ...meta,
+        headSeq: nextSeq,
+        activeRunId: isClearingActive ? null : meta.activeRunId,
+        runState: isClearingActive ? null : meta.runState,
+        updatedAtMs: now,
+      };
+      await this.journalBackend.commitAtomic(wsId, nextMeta, record, tree);
+    });
+  }
+
   private async assertNoActiveInFlightRun(): Promise<void> {
     const current = await this.getMetadata();
     const state = current?.runState;

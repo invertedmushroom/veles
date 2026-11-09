@@ -5,7 +5,7 @@
 
 | Source | Responsibility |
 | :--- | :--- |
-| `src/kernel/journal.ts` | `WorkspaceKernelStore`, journal/metadata/tree transactions, `listFiles`, `writeWorkspaceFile`, tombstone (`null`) deletions, archives |
+| `src/kernel/journal.ts` | `WorkspaceKernelStore`, journal/metadata/tree transactions, `listFiles`, `writeWorkspaceFile`, `deleteRun` (tombstone `deletedRunId` chat turn deletion without touching OPFS files), tombstone (`null`) file deletions, archives |
 | `src/kernel/blobs.ts` | Content-addressed storage, SHA-256 verification, quota simulation |
 | `src/kernel/lock.ts` | Memory leases and `BrowserNavigatorLockProvider` |
 | `src/kernel/idb-storage.ts` | `IndexedDbJournalBackend` (`workspaces`, `journal`, `tree_manifests` stores, `tx.oncomplete` durability, version guard) |
@@ -14,7 +14,7 @@
 | `src/kernel/agent-session.ts` | `AgentSession` & `AgentManager` (interleaved multi-agent session isolation, per-session `enqueueSessionExclusive` concurrency guard, `allowedTools` scoping, `SessionConfigured` journal persistence, and `recoverSessionsFromJournal`) |
 | `src/kernel/tools.ts` | `BrowserToolRegistry` (`workspace.read_file`, `workspace.list_files`, `workspace.write_file`, `workspace.delete_file`, `workspace.inspect_image`, `image.generate`, `image.transform`, `createSubagentTools` (`agent.delegate` + `agent.spawn`), path confinement, `registerGatewayToolSpecs`, fallback gateway `queryOperationStatus` delegation) |
 | `src/kernel/gateway-client.ts` | `GatewayToolExecutionAdapter` (SSE `/v1/tools/execute` streaming, `validateStreamEvent` verification, `/v1/operations/:id` status queries, `/v1/capabilities` `fetchCapabilities` discovery) |
-| `src/kernel/worker-host.ts` | `KernelWorkerHost` (bridges `WorkspaceKernelStore` & `AgentKernelRuntime` to `WorkerPortLike` `MessagePort`, forwards streaming/state events, builds multi-turn `WorkspaceStateSnapshot`, handles `RESOLVE_UNCERTAIN_TOOL` and `SIMULATE_CHAOS`) |
+| `src/kernel/worker-host.ts` | `KernelWorkerHost` (bridges `WorkspaceKernelStore` & `AgentKernelRuntime` to `WorkerPortLike` `MessagePort`, forwards streaming/state events, builds multi-turn `WorkspaceStateSnapshot`, handles `SWITCH_SESSION`, `DELETE_RUN`, `RESOLVE_UNCERTAIN_TOOL`, and `SIMULATE_CHAOS`) |
 | `src/kernel/worker-entry.ts` | `bootBrowserKernelWorker` (browser Web Worker entrypoint wiring `IndexedDbJournalBackend` / `OpfsBlobBackend` with fallback to in-memory backends, `multiTurnWorkspaceContext: true`, and `VelesHybridInferenceAdapter`) |
 | `src/inference/openai-compatible.ts` | `OpenAICompatibleAdapter` (SSE chunk parser, `tool_calls` wire serialization, tool call delta accumulation, `AbortSignal`, provider/model snapshot isolation) |
 | `src/ui/app-client.ts` | `VelesAppClient` (zero-kernel-import `MessagePort` UI client for workspace init, model selection, run execution, approval resolution, uncertain tool resolution, chaos simulation, `preview/index.html`-aware preview mounting, and bundle export/import) |
@@ -30,10 +30,10 @@
 | `tests/multimodal-subagent.test.ts` | Multimodal `workspace.inspect_image` `image_url` wire serialization, `agent.delegate` / `agent.spawn` parent-to-child subagent spawning with custom model & recursion guard, `image.generate` / `image.transform` durable OPFS sprite generation, repeated-error loop guard (`LOOP_GUARD_TRIGGERED`), and `registerGatewayToolSpecs` merging |
 | `tests/browser/workbench.spec.ts` | Playwright Chromium E2E suite verifying multi-tab `navigator.locks`, IndexedDB/OPFS persistence across `page.reload()`, `<iframe sandbox="allow-scripts">` isolation, Chaos Simulator UI, and live OpenAI `gpt-4o` SSE tool execution |
 
-All twenty-six kernel, inference, session, tool, preview, multimodal, gateway, and E2E `MessagePort` tests across
+All twenty-seven kernel, inference, session, tool, preview, multimodal, gateway, and E2E `MessagePort` tests across
 `tests/kernel-storage.test.ts` (5/5), `tests/kernel-runtime.test.ts` (5/5),
 `tests/kernel-tools-preview.test.ts` (4/4), `tests/multimodal-subagent.test.ts` (5/5), `tests/gateway.test.ts` (3/3), and
-`tests/worker-bridge-e2e.test.ts` (4/4) pass (31/31 including `tests/protocol.test.ts` 5/5), alongside all three Chromium Playwright E2E tests in `tests/browser/workbench.spec.ts` (3/3).
+`tests/worker-bridge-e2e.test.ts` (5/5) pass (32/32 including `tests/protocol.test.ts` 5/5), alongside all three Chromium Playwright E2E tests in `tests/browser/workbench.spec.ts` (3/3).
 
 ## Public seams
 
