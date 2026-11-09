@@ -40,6 +40,7 @@ export interface ToolExecutionOutcome {
   readonly gatewayInstanceId: GatewayInstanceId;
   readonly outputText: string;
   readonly fileUpdates?: Readonly<Record<string, Uint8Array | string | null>>;
+  readonly imageDataUrls?: readonly string[];
 }
 
 export interface ToolExecutionAdapter {
@@ -290,19 +291,41 @@ export class ContextBuilder {
       return;
     }
     if (rec.type === "ToolResultCommitted" && typeof p.outputText === "string") {
-      const text =
-        !isHotRun && p.outputText.length > 200
-          ? `${p.outputText.slice(0, 120)}... [folded ${p.outputText.length} chars]`
-          : p.outputText;
-      messages.push({
-        role: "tool",
-        content: text,
-        toolCallId: typeof p.toolCallId === "string" ? p.toolCallId : undefined,
-      });
+      ContextBuilder.appendToolResultRecord(messages, p, isHotRun);
       return;
     }
     if (rec.type === "RunCompleted" && typeof p.assistantText === "string") {
       messages.push({ role: "assistant", content: p.assistantText });
+    }
+  }
+
+  private static appendToolResultRecord(
+    messages: ChatMessage[],
+    p: Record<string, unknown>,
+    isHotRun: boolean,
+  ): void {
+    const rawText = String(p.outputText ?? "");
+    const text =
+      !isHotRun && rawText.length > 200
+        ? `${rawText.slice(0, 120)}... [folded ${rawText.length} chars]`
+        : rawText;
+    messages.push({
+      role: "tool",
+      content: text,
+      toolCallId: typeof p.toolCallId === "string" ? p.toolCallId : undefined,
+    });
+    if (!isHotRun || !Array.isArray(p.imageDataUrls) || p.imageDataUrls.length === 0) {
+      return;
+    }
+    const validUrls = p.imageDataUrls.filter(
+      (u): u is string => typeof u === "string" && u.startsWith("data:image/"),
+    );
+    if (validUrls.length > 0) {
+      messages.push({
+        role: "user",
+        content: `[Attached workspace image for tool call ${String(p.toolCallId ?? "")}]`,
+        imageDataUrls: validUrls,
+      });
     }
   }
 
@@ -401,8 +424,7 @@ export class AgentKernelRuntime {
   private readonly runOptions = new Map<RunId, StartRunOptions>();
   private readonly listeners = new Set<(ev: WorkerRuntimeEvent) => void>();
   private readonly options: AgentKernelRuntimeOptions;
-  private activeAbort: AbortController | null = null;
-  private activeRunId: RunId | null = null;
+  private readonly activeAborts = new Map<RunId, AbortController>();
   private eventCounter = 0;
 
   constructor(
@@ -559,8 +581,10 @@ export class AgentKernelRuntime {
   }
 
   public async cancelActiveRun(runId: RunId): Promise<void> {
-    if (this.activeRunId === runId && this.activeAbort) {
-      this.activeAbort.abort();
+    const abortCtrl = this.activeAborts.get(runId);
+    if (abortCtrl) {
+      abortCtrl.abort();
+      this.activeAborts.delete(runId);
     }
     const meta = await this.store.getMetadata();
     if (meta && meta.activeRunId === runId && isNonTerminalState(meta.runState)) {
@@ -585,10 +609,7 @@ export class AgentKernelRuntime {
     this.runConfigs.set(runId, isolatedConfig);
     this.runOptions.set(runId, { ...runOpts });
     const abortController = new AbortController();
-    const prevRunId = this.activeRunId;
-    const prevAbort = this.activeAbort;
-    this.activeRunId = runId;
-    this.activeAbort = abortController;
+    this.activeAborts.set(runId, abortController);
 
     try {
       await this.transitionToInferring(runId, prompt, isolatedConfig, runOpts);
@@ -601,10 +622,7 @@ export class AgentKernelRuntime {
     } catch (err) {
       return await this.handleRunCycleFailure(runId, abortController.signal, err);
     } finally {
-      if (this.activeRunId === runId) {
-        this.activeRunId = prevRunId;
-        this.activeAbort = prevAbort;
-      }
+      this.activeAborts.delete(runId);
     }
   }
 
@@ -634,8 +652,7 @@ export class AgentKernelRuntime {
     const config = this.reconstructProviderConfig(runId, runRecords);
     const runOpts = this.reconstructRunOptions(runId, runRecords);
     const abortController = new AbortController();
-    this.activeRunId = runId;
-    this.activeAbort = abortController;
+    this.activeAborts.set(runId, abortController);
 
     try {
       const { operationId, callId, toolName, effectClass, args, assistantText } =
@@ -673,10 +690,7 @@ export class AgentKernelRuntime {
     } catch (err) {
       return await this.handleRunCycleFailure(runId, abortController.signal, err);
     } finally {
-      if (this.activeRunId === runId) {
-        this.activeRunId = null;
-        this.activeAbort = null;
-      }
+      this.activeAborts.delete(runId);
     }
   }
 
@@ -705,8 +719,7 @@ export class AgentKernelRuntime {
     const config = this.reconstructProviderConfig(runId, runRecords);
     const runOpts = this.reconstructRunOptions(runId, runRecords);
     const abortController = new AbortController();
-    this.activeRunId = runId;
-    this.activeAbort = abortController;
+    this.activeAborts.set(runId, abortController);
 
     try {
       await this.applyUncertainToolResolutionEvent(runId, resolution, runRecords);
@@ -719,10 +732,7 @@ export class AgentKernelRuntime {
     } catch (err) {
       return await this.handleRunCycleFailure(runId, abortController.signal, err);
     } finally {
-      if (this.activeRunId === runId) {
-        this.activeRunId = null;
-        this.activeAbort = null;
-      }
+      this.activeAborts.delete(runId);
     }
   }
 
@@ -1065,6 +1075,9 @@ export class AgentKernelRuntime {
         toolName,
         outputText: outcome.outputText,
         gatewayInstanceId: outcome.gatewayInstanceId,
+        ...(outcome.imageDataUrls && outcome.imageDataUrls.length > 0
+          ? { imageDataUrls: [...outcome.imageDataUrls] }
+          : {}),
       },
       fileUpdates: outcome.fileUpdates,
     });

@@ -27,11 +27,12 @@
 | `tests/kernel-tools-preview.test.ts` | Browser workspace tools, path confinement, interactive approval/denial resumption (`RESOLVE_APPROVAL`), `PreviewSandboxHost` isolation (`SEC-INV-01`), and `compileMultiFileSrcdoc` |
 | `tests/gateway.test.ts` | Ephemeral gateway 3-stage SSE execution, temp sandbox cleanup & secret redaction (Scenario 10), capability confinement (Scenario 8), reconnect reconciliation (Scenario 4) |
 | `tests/worker-bridge-e2e.test.ts` | Full `MessagePort` release journey (`VelesAppClient` <-> `KernelWorkerHost`), all 10 acceptance scenarios, and `bootBrowserKernelWorker` + Chaos Simulator verification |
+| `tests/multimodal-subagent.test.ts` | Multimodal `workspace.inspect_image` `image_url` wire serialization, `agent.delegate` parent-to-child subagent spawning with custom model & recursion guard, and `registerGatewayToolSpecs` merging |
 | `tests/browser/workbench.spec.ts` | Playwright Chromium E2E suite verifying multi-tab `navigator.locks`, IndexedDB/OPFS persistence across `page.reload()`, `<iframe sandbox="allow-scripts">` isolation, Chaos Simulator UI, and live OpenAI `gpt-4o` SSE tool execution |
 
-All twenty-one kernel, inference, session, tool, preview, gateway, and E2E `MessagePort` tests across
+All twenty-three kernel, inference, session, tool, preview, multimodal, gateway, and E2E `MessagePort` tests across
 `tests/kernel-storage.test.ts` (5/5), `tests/kernel-runtime.test.ts` (5/5),
-`tests/kernel-tools-preview.test.ts` (4/4), `tests/gateway.test.ts` (3/3), and
+`tests/kernel-tools-preview.test.ts` (4/4), `tests/multimodal-subagent.test.ts` (2/2), `tests/gateway.test.ts` (3/3), and
 `tests/worker-bridge-e2e.test.ts` (4/4) pass, alongside all three Chromium Playwright E2E tests in `tests/browser/workbench.spec.ts` (3/3).
 
 ## Public seams

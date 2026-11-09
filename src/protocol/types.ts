@@ -147,6 +147,7 @@ export interface ProviderModelConfigSpec {
 export interface ChatTurnMessage {
   readonly role: "system" | "user" | "assistant" | "tool";
   readonly content: string;
+  readonly imageDataUrls?: readonly string[];
   readonly toolCallId?: string;
   readonly toolCalls?: readonly {
     readonly id: string;

@@ -1,11 +1,16 @@
 /**
  * @module SYS-KERNEL/tools
- * Effect-classified browser tool registry and local workspace tools.
+ * Effect-classified browser tool registry, local OPFS workspace tools,
+ * multimodal image inspection (`workspace.inspect_image`), and parent-to-child
+ * subagent session delegation (`agent.delegate`).
  * Enforces runtime input validation, relative path confinement (Scenario 8),
  * and atomic staging so failed tools never corrupt committed workspace state.
  * Cyclomatic complexity V(G) <= 10 per function.
  */
-import type { ToolDefinitionSpec } from "../inference/openai-compatible.ts";
+import type {
+  ProviderModelConfig,
+  ToolDefinitionSpec,
+} from "../inference/openai-compatible.ts";
 import type {
   GatewayInstanceId,
   OperationId,
@@ -28,6 +33,7 @@ export type LocalToolHandler = (
 ) => Promise<{
   readonly outputText: string;
   readonly fileUpdates?: Readonly<Record<string, Uint8Array | string | null>>;
+  readonly imageDataUrls?: readonly string[];
 }>;
 
 export interface RegisteredBrowserTool {
@@ -68,6 +74,42 @@ const readWorkspaceFileTool: RegisteredBrowserTool = {
     const safePath = assertSafeWorkspacePath(args.path);
     const content = await store.readFileText(safePath);
     return { outputText: content };
+  },
+};
+
+const inspectWorkspaceImageTool: RegisteredBrowserTool = {
+  spec: {
+    name: "workspace.inspect_image",
+    description:
+      "Load an image (.png, .jpg, .webp, .gif, .svg) from the browser workspace into multimodal vision context so you can see and describe or analyze it.",
+    effectClass: "pure_read",
+    requiresApproval: false,
+    parametersSchema: {
+      type: "object",
+      properties: { path: { type: "string" } },
+      required: ["path"],
+    },
+  },
+  async handler(args, store) {
+    const safePath = assertSafeWorkspacePath(args.path);
+    const rawOrDataUrl = await store.readFileTextOrDataUrl(safePath);
+    const isSvg =
+      safePath.toLowerCase().endsWith(".svg") ||
+      rawOrDataUrl.trim().startsWith("<svg");
+    const dataUrl = rawOrDataUrl.startsWith("data:image/")
+      ? rawOrDataUrl
+      : isSvg
+        ? `data:image/svg+xml;utf8,${encodeURIComponent(rawOrDataUrl)}`
+        : null;
+    if (!dataUrl) {
+      throw new Error(
+        `ERR_NOT_AN_IMAGE: '${safePath}' is not a supported image artifact`,
+      );
+    }
+    return {
+      outputText: `Loaded image '${safePath}' into multimodal vision context (${dataUrl.length} chars).`,
+      imageDataUrls: [dataUrl],
+    };
   },
 };
 
@@ -139,116 +181,125 @@ const deleteWorkspaceFileTool: RegisteredBrowserTool = {
   },
 };
 
-const inspectWorkspaceImageTool: RegisteredBrowserTool = {
-  spec: {
-    name: "workspace.inspect_image",
-    description:
-      "Inspect a binary or SVG image asset in the workspace and return its MIME/data-URL metadata.",
-    effectClass: "pure_read",
-    requiresApproval: false,
-    parametersSchema: {
-      type: "object",
-      properties: { path: { type: "string" } },
-      required: ["path"],
-    },
-  },
-  async handler(args, store) {
-    const safePath = assertSafeWorkspacePath(args.path);
-    const bytes = await store.readFileBytes(safePath);
-    const dataUrl = await store.readFileTextOrDataUrl(safePath);
-    return {
-      outputText: JSON.stringify({
-        path: safePath,
-        byteLength: bytes.byteLength,
-        isDataUrl: dataUrl.startsWith("data:"),
-        dataUrlPrefix: dataUrl.slice(0, 96),
-      }),
-    };
-  },
-};
+export interface SubagentDelegationOptions {
+  readonly parentSessionId?: string;
+  readonly defaultModelProvider?: () => ProviderModelConfig;
+}
 
-export function createAgentDelegateTool(
+const DEFAULT_CHILD_TOOLS: readonly string[] = [
+  "workspace.read_file",
+  "workspace.list_files",
+  "workspace.write_file",
+  "workspace.inspect_image",
+];
+
+function nonEmptyString(val: unknown): string | null {
+  return typeof val === "string" && val.trim().length > 0 ? val.trim() : null;
+}
+
+function resolveChildModelConfig(
+  args: Record<string, unknown>,
+  baseModel: ProviderModelConfig,
+): ProviderModelConfig {
+  return {
+    providerId: nonEmptyString(args.providerId) ?? baseModel.providerId,
+    baseUrl: nonEmptyString(args.baseUrl) ?? baseModel.baseUrl,
+    model: nonEmptyString(args.model) ?? baseModel.model,
+    apiKey: baseModel.apiKey,
+  };
+}
+
+function resolveSafeChildTools(args: Record<string, unknown>): string[] {
+  const requested = Array.isArray(args.allowedTools)
+    ? args.allowedTools.filter((t): t is string => typeof t === "string")
+    : DEFAULT_CHILD_TOOLS;
+  return requested.filter((t) => t !== "agent.delegate");
+}
+
+/**
+ * Creates the `agent.delegate` tool allowing a parent agent session to spawn
+ * an isolated child `AgentSession` with scoped `allowedTools` and optional model override.
+ */
+export function createSubagentDelegationTool(
   agentManager: AgentManager,
+  options: SubagentDelegationOptions = {},
 ): RegisteredBrowserTool {
+  let childCounter = 0;
   return {
     spec: {
       name: "agent.delegate",
       description:
-        "Spawn an isolated child AgentSession to execute a bounded subtask and return its compact summary.",
+        "Spawn an isolated child agent session to solve a focused sub-task with scoped tools and return its summary.",
       effectClass: "idempotent_write",
       requiresApproval: false,
       parametersSchema: {
         type: "object",
         properties: {
+          role: { type: "string" },
           task: { type: "string" },
           sessionId: { type: "string" },
           parentSessionId: { type: "string" },
           allowedTools: { type: "array", items: { type: "string" } },
           model: { type: "string" },
+          providerId: { type: "string" },
+          baseUrl: { type: "string" },
         },
         required: ["task"],
       },
     },
     async handler(args, store) {
-      if (typeof args.task !== "string" || !args.task.trim()) {
-        throw new Error("ERR_TOOL_INVALID_ARGS: 'task' must be a non-empty string");
+      const task = nonEmptyString(args.task);
+      if (!task) {
+        throw new Error("ERR_DELEGATE_EMPTY_TASK: 'task' must be a non-empty string");
       }
+      const rawRole = nonEmptyString(args.role) ?? "subagent";
+      const role = rawRole.replace(/[^a-zA-Z0-9_-]/g, "-");
+      childCounter += 1;
+      const explicitId = nonEmptyString(args.sessionId);
+      const childSessionId =
+        explicitId ?? `sub-${role}-${childCounter}-${Date.now().toString(36).slice(-4)}`;
       const parentId =
-        typeof args.parentSessionId === "string" && args.parentSessionId.trim()
-          ? args.parentSessionId.trim()
-          : "session-main";
-      const parentSession =
-        agentManager.getSession(parentId) ?? agentManager.listSessions()[0];
-      const childId =
-        typeof args.sessionId === "string" && args.sessionId.trim()
-          ? args.sessionId.trim()
-          : `${parentId}:sub-${Date.now()}`;
-      const allowedTools = Array.isArray(args.allowedTools)
-        ? args.allowedTools.filter((t): t is string => typeof t === "string")
-        : [
-            "workspace.read_file",
-            "workspace.list_files",
-            "workspace.write_file",
-            "workspace.inspect_image",
-          ];
-      const baseModel = parentSession?.model ?? {
-        providerId: "veles-demo",
-        baseUrl: "local://demo-comet",
-        model: "comet-counter-v1",
-      };
-      const childModel =
-        typeof args.model === "string" && args.model.trim()
-          ? { ...baseModel, model: args.model.trim() }
-          : { ...baseModel };
+        nonEmptyString(args.parentSessionId) ?? options.parentSessionId ?? "session-main";
+      const parentSession = agentManager.getSession(parentId);
+      const baseModel: ProviderModelConfig = parentSession?.model ??
+        options.defaultModelProvider?.() ?? {
+          providerId: "openai",
+          baseUrl: "https://api.openai.com/v1",
+          model: "gpt-4o-mini",
+        };
 
       await agentManager.createSession({
-        id: childId,
+        id: childSessionId,
         parentSessionId: parentId,
         workspaceId: store.getActiveWorkspaceId(),
-        model: childModel,
-        allowedTools,
+        model: resolveChildModelConfig(args, baseModel),
+        allowedTools: resolveSafeChildTools(args),
         status: "idle",
       });
-      const summary = await agentManager.run(childId, args.task.trim());
+
+      const framedPrompt = `[Subagent Role: ${role}]\nTask: ${task}`;
+      const outcome = await agentManager.runWithId(childSessionId, framedPrompt);
       return {
         outputText: JSON.stringify({
-          childSessionId: childId,
-          parentSessionId: parentId,
-          status: agentManager.getSession(childId)?.status ?? "completed",
-          summary,
+          childSessionId,
+          role,
+          state: outcome.state,
+          summary: outcome.assistantText,
         }),
       };
     },
   };
 }
 
+export const createAgentDelegateTool = createSubagentDelegationTool;
+
 export function createDefaultWorkspaceTools(): RegisteredBrowserTool[] {
   return [
     readWorkspaceFileTool,
+    inspectWorkspaceImageTool,
     listWorkspaceFilesTool,
     writeWorkspaceFileTool,
     deleteWorkspaceFileTool,
-    inspectWorkspaceImageTool,
   ];
 }
 
@@ -257,6 +308,7 @@ export class BrowserToolRegistry implements ToolExecutionAdapter {
     LOCAL_BROWSER_INSTANCE_ID;
   private readonly store: WorkspaceKernelStore;
   private readonly tools = new Map<string, RegisteredBrowserTool>();
+  private readonly remoteToolSpecs = new Map<string, ToolDefinitionSpec>();
   private readonly fallbackGateway: ToolExecutionAdapter | null;
 
   constructor(
@@ -278,12 +330,30 @@ export class BrowserToolRegistry implements ToolExecutionAdapter {
     this.tools.set(tool.spec.name, tool);
   }
 
+  /**
+   * Registers tool schemas discovered from the remote Ephemeral Execution Gateway
+   * (`GET /v1/capabilities`) so the LLM can invoke both browser and gateway tools seamlessly.
+   */
+  public registerGatewayToolSpecs(specs: readonly ToolDefinitionSpec[]): void {
+    for (const spec of specs) {
+      if (spec.name.trim() && !this.tools.has(spec.name)) {
+        this.remoteToolSpecs.set(spec.name, spec);
+      }
+    }
+  }
+
   public getToolDefinitions(): ToolDefinitionSpec[] {
-    return Array.from(this.tools.values()).map((t) => t.spec);
+    const localSpecs = Array.from(this.tools.values()).map((t) => t.spec);
+    const gatewaySpecs = Array.from(this.remoteToolSpecs.values());
+    return [...localSpecs, ...gatewaySpecs];
   }
 
   public getEffectClass(toolName: string): ToolEffectClass {
-    return this.tools.get(toolName)?.spec.effectClass ?? "non_idempotent";
+    return (
+      this.tools.get(toolName)?.spec.effectClass ??
+      this.remoteToolSpecs.get(toolName)?.effectClass ??
+      "non_idempotent"
+    );
   }
 
   public async executeTool(
@@ -309,6 +379,7 @@ export class BrowserToolRegistry implements ToolExecutionAdapter {
       gatewayInstanceId: this.currentGatewayInstanceId,
       outputText: result.outputText,
       fileUpdates: result.fileUpdates,
+      imageDataUrls: result.imageDataUrls,
     };
   }
 

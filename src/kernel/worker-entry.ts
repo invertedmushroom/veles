@@ -37,7 +37,10 @@ import {
 import { OpfsBlobBackend, type OpfsDirectoryHandleLike } from "./opfs-blobs.ts";
 import { AgentManager } from "./agent-session.ts";
 import { AgentKernelRuntime } from "./runtime.ts";
-import { BrowserToolRegistry, createAgentDelegateTool } from "./tools.ts";
+import {
+  BrowserToolRegistry,
+  createSubagentDelegationTool,
+} from "./tools.ts";
 import { KernelWorkerHost } from "./worker-host.ts";
 
 const DEMO_COUNTER_HTML = `<!doctype html>
@@ -276,7 +279,7 @@ export async function bootBrowserKernelWorker(
     { multiTurnWorkspaceContext: true, hotRunWindow: 2 },
   );
   const agentManager = new AgentManager(store, runtime);
-  const delegateTool = createAgentDelegateTool(agentManager);
+  const delegateTool = createSubagentDelegationTool(agentManager);
   tools.registerTool(delegateTool);
   runtime.registerToolDefinition(delegateTool.spec);
 

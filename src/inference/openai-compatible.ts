@@ -15,9 +15,14 @@ export interface ToolCallSpec {
   readonly argumentsJson: string;
 }
 
+export type ChatContentPart =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "image_url"; readonly image_url: { readonly url: string } };
+
 export interface ChatMessage {
   readonly role: ChatRole;
   readonly content: string;
+  readonly imageDataUrls?: readonly string[];
   readonly toolCallId?: string;
   readonly toolCalls?: readonly ToolCallSpec[];
 }
@@ -211,13 +216,26 @@ function parseSseDataPayload(
   };
 }
 
+function serializeMessageContent(m: ChatMessage): string | readonly ChatContentPart[] {
+  if (!m.imageDataUrls || m.imageDataUrls.length === 0) {
+    return m.content;
+  }
+  const parts: ChatContentPart[] = [{ type: "text", text: m.content }];
+  for (const url of m.imageDataUrls) {
+    if (typeof url === "string" && url.startsWith("data:image/")) {
+      parts.push({ type: "image_url", image_url: { url } });
+    }
+  }
+  return parts;
+}
+
 function buildChatCompletionsBody(request: InferenceStreamRequest): string {
   const payload: Record<string, unknown> = {
     model: request.config.model,
     stream: true,
     messages: request.messages.map((m) => ({
       role: m.role,
-      content: m.content,
+      content: serializeMessageContent(m),
       ...(m.toolCallId ? { tool_call_id: m.toolCallId } : {}),
       ...(m.toolCalls && m.toolCalls.length > 0
         ? {
