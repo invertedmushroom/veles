@@ -826,13 +826,14 @@ const fetchUrlWorkspaceTool: RegisteredBrowserTool = {
   spec: {
     name: "web.fetch_url",
     description:
-      "Fetch text, JSON, or documentation from a public HTTP/HTTPS URL (CORS-permitting) and return its bounded content.",
+      "Fetch text, JSON, or documentation from a public HTTP/HTTPS URL (CORS-permitting) and return its bounded content (optionally saving to `saveToPath`).",
     effectClass: "pure_read",
     requiresApproval: false,
     parametersSchema: {
       type: "object",
       properties: {
         url: { type: "string" },
+        saveToPath: { type: "string" },
       },
       required: ["url"],
     },
@@ -843,9 +844,18 @@ const fetchUrlWorkspaceTool: RegisteredBrowserTool = {
     if (!resp.ok) {
       throw new Error(`ERR_FETCH_HTTP_${resp.status}: Failed to fetch ${safeUrl}`);
     }
-    const text = await resp.text();
+    const rawText = await resp.text();
+    const cleaned = rawText
+      .replace(/<script[\s\S]*?<\/script>/gi, "")
+      .replace(/<style[\s\S]*?<\/style>/gi, "")
+      .slice(0, 12_000);
+    const saveToRaw = nonEmptyString(args.saveToPath);
+    const fileUpdates = saveToRaw
+      ? { [assertSafeWorkspacePath(saveToRaw)]: cleaned }
+      : undefined;
     return {
-      outputText: text.slice(0, 12_000),
+      outputText: cleaned,
+      fileUpdates,
     };
   },
 };

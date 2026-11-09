@@ -657,4 +657,204 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             globalThis.fetch = originalFetch;
         }
     });
+
+    it("bridges Perun-style P2P rooms (with 16 KiB admission cap) and opt-in sensors into <iframe sandbox='allow-scripts'>, plus SearXNG and SSRF-guarded web.fetch_url", async () => {
+        // 1. In-memory BroadcastChannel bus shared across two PreviewSandboxHost instances
+        const channelPeers = new Map<string, Set<{ onmessage: ((ev: { readonly data: unknown }) => void) | null }>>();
+        const createBusChannel = (channelName: string) => {
+            let bucket = channelPeers.get(channelName);
+            if (!bucket) {
+                bucket = new Set();
+                channelPeers.set(channelName, bucket);
+            }
+            const self = {
+                onmessage: null as ((ev: { readonly data: unknown }) => void) | null,
+                postMessage(data: unknown) {
+                    for (const peer of bucket!) {
+                        if (peer !== self) {
+                            peer.onmessage?.({ data });
+                        }
+                    }
+                },
+                close() {
+                    self.onmessage = null;
+                    bucket!.delete(self);
+                },
+            };
+            bucket.add(self);
+            return self;
+        };
+
+        const createPeerHost = () => {
+            let msgListener: ((ev: MessageEventLike) => void) | null = null;
+            const inbox: unknown[] = [];
+            const contentWindow = {
+                postMessage(msg: unknown) {
+                    inbox.push(msg);
+                },
+            };
+            const env: SandboxEnvironmentLike = {
+                createIframe(): SandboxIframeLike {
+                    return {
+                        sandbox: "",
+                        srcdoc: "",
+                        contentWindow,
+                        remove() {},
+                    };
+                },
+                addMessageListener(h) {
+                    msgListener = h;
+                    return () => {
+                        msgListener = null;
+                    };
+                },
+                createBroadcastChannel: createBusChannel,
+            };
+            const diagnostics: PreviewRuntimeDiagnostic[] = [];
+            const host = new PreviewSandboxHost(env, (d) => diagnostics.push(d));
+            const gen = host.mountPreview({
+                entryHtml: "<!doctype html><script>window.veles.peer.onMessage(() => {});</script>",
+                entryPath: "preview/index.html",
+                workspaceSeq: 1,
+                files: {},
+            });
+            inbox.length = 0; // Clear initial veles:host-init message
+            return {
+                host,
+                gen,
+                contentWindow,
+                inbox,
+                diagnostics,
+                emitFromIframe(payload: Record<string, unknown>) {
+                    msgListener?.({
+                        source: contentWindow,
+                        origin: "null",
+                        data: {
+                            channel: "veles:preview",
+                            generation: gen,
+                            workspaceSeq: 1,
+                            ...payload,
+                        },
+                    });
+                },
+            };
+        };
+
+        const peerA = createPeerHost();
+        const peerB = createPeerHost();
+        assert.equal(peerA.host.joinRoom("lobby-1"), "lobby-1");
+        assert.equal(peerB.host.joinRoom("lobby-1"), "lobby-1");
+
+        // Peer A sends valid game state -> Peer B receives veles:host-peer
+        peerA.emitFromIframe({
+            type: "peer_send",
+            peerId: "peer-a",
+            peerPayload: { x: 42, y: 18 },
+        });
+        assert.equal(peerB.inbox.length, 1);
+        const delivered = peerB.inbox[0] as Record<string, unknown>;
+        assert.equal(delivered.channel, "veles:host-peer");
+        assert.deepEqual((delivered.envelope as Record<string, unknown>).payload, { x: 42, y: 18 });
+
+        // Payload > 16 KiB is rejected at the host bridge boundary
+        peerA.emitFromIframe({
+            type: "peer_send",
+            peerId: "peer-a",
+            peerPayload: { huge: "x".repeat(17_000) },
+        });
+        assert.equal(peerB.inbox.length, 1);
+        assert.ok(peerA.diagnostics.some((d) => d.message.includes("exceeds 16384B limit")));
+
+        // Opt-in sensor forwarding
+        peerA.host.pushSensorSample({ tiltX: 12, tiltY: -4, pointerX: 0.5, pointerY: -0.5, timestampMs: 100 });
+        assert.equal(peerA.inbox.length, 0, "Sensors must not forward when disabled");
+        peerA.host.setSensorsEnabled(true);
+        peerA.host.pushSensorSample({ tiltX: 12, tiltY: -4, pointerX: 0.5, pointerY: -0.5, timestampMs: 200 });
+        assert.equal(peerA.inbox.length, 1);
+        assert.equal((peerA.inbox[0] as Record<string, unknown>).channel, "veles:host-sensor");
+
+        peerA.host.dispose();
+        peerB.host.dispose();
+
+        // 2. SearXNG web.search and SSRF-guarded web.fetch_url
+        const { store } = await createSliceWorkspace("ws-searx-fetch");
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = (async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url.includes("searx.example.test/search")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        results: [
+                            {
+                                title: "Perun WebRTC Docs",
+                                url: "https://perun.example.test/docs",
+                                content: "DataChannel 16 KiB limit and room signaling.",
+                            },
+                        ],
+                    }),
+                } as Response;
+            }
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers({ "content-type": "text/html; charset=utf-8" }),
+                text: async () => "<html><body><h1>Hello Veles</h1><script>evil()</script><p>Clean body text.</p></body></html>",
+            } as Response;
+        }) as typeof globalThis.fetch;
+
+        try {
+            const tools = new BrowserToolRegistry(
+                store,
+                createDefaultWorkspaceTools(
+                    () => TEST_CONFIG,
+                    () => ({
+                        decision: {
+                            mode: "tier0-only",
+                            endpointUrl: "",
+                            model: "jev-1.14.0",
+                            threshold: 0.75,
+                        },
+                        imageMode: "local-deterministic-svg",
+                        webSearchMode: "searxng",
+                        searxngUrl: "https://searx.example.test/search",
+                    }),
+                ),
+            );
+            const searxRes = await tools.executeTool({
+                runId: "r-sx-1",
+                operationId: "op-sx",
+                toolName: "web.search",
+                effectClass: "pure_read",
+                args: { query: "perun webrtc" },
+            });
+            assert.ok(searxRes.outputText.includes("Perun WebRTC Docs"));
+
+            const fetchRes = await tools.executeTool({
+                runId: "r-sx-1",
+                operationId: "op-fetch-ok",
+                toolName: "web.fetch_url",
+                effectClass: "pure_read",
+                args: { url: "https://perun.example.test/docs", saveToPath: "notes/perun.txt" },
+            });
+            assert.ok(fetchRes.outputText.includes("Hello Veles"));
+            assert.ok(!fetchRes.outputText.includes("evil()"));
+            assert.ok(String(fetchRes.fileUpdates?.["notes/perun.txt"]).includes("Clean body text."));
+
+            await assert.rejects(
+                () =>
+                    tools.executeTool({
+                        runId: "r-sx-1",
+                        operationId: "op-fetch-ssrf",
+                        toolName: "web.fetch_url",
+                        effectClass: "pure_read",
+                        args: { url: "http://127.0.0.1:11434/api/tags" },
+                    }),
+                /ERR_FETCH_PRIVATE_HOST_BLOCKED/,
+            );
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
+    });
 });
