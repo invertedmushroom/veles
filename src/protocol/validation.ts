@@ -51,7 +51,7 @@ const ALLOWED_TRANSITIONS: Readonly<Record<RunState, ReadonlySet<RunState>>> = {
     "interrupted",
   ]),
   awaiting_approval: new Set(["awaiting_tool", "inferring", "cancelled", "interrupted"]),
-  awaiting_tool: new Set(["executing_tool", "cancelled", "failed", "interrupted"]),
+  awaiting_tool: new Set(["executing_tool", "inferring", "cancelled", "failed", "interrupted"]),
   executing_tool: new Set(["inferring", "cancelled", "failed", "interrupted"]),
   interrupted: new Set(["preparing", "inferring", "awaiting_tool", "cancelled", "failed"]),
   completed: new Set([]),

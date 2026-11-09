@@ -886,6 +886,22 @@ export class AgentKernelRuntime {
     this.emit({ type: "STATE_CHANGED", runId, state: "inferring" });
   }
 
+  private async buildRoundMessages(
+    runId: RunId,
+    resolvedOpts: StartRunOptions,
+  ): Promise<ChatMessage[]> {
+    const journal = await this.store.getJournal();
+    if (resolvedOpts.sessionId !== undefined || this.options.multiTurnWorkspaceContext) {
+      return ContextBuilder.buildMessages(journal, {
+        sessionId: resolvedOpts.sessionId,
+        fileTree: await this.store.getFileTree(),
+        hotRunWindow: this.options.hotRunWindow ?? 2,
+        maxCharBudget: 48_000,
+      });
+    }
+    return ContextBuilder.buildMessages(journal, runId);
+  }
+
   private async executeInferenceCycle(
     runId: RunId,
     config: ProviderModelConfig,
@@ -894,17 +910,10 @@ export class AgentKernelRuntime {
   ): Promise<RunState> {
     const resolvedOpts = runOpts ?? this.runOptions.get(runId) ?? {};
     const maxToolRounds = 5;
+    const seenCallSignatures = new Map<string, number>();
+
     for (let round = 0; round < maxToolRounds; round++) {
-      const journal = await this.store.getJournal();
-      const messages =
-        resolvedOpts.sessionId !== undefined || this.options.multiTurnWorkspaceContext
-          ? ContextBuilder.buildMessages(journal, {
-              sessionId: resolvedOpts.sessionId,
-              fileTree: await this.store.getFileTree(),
-              hotRunWindow: this.options.hotRunWindow ?? 2,
-              maxCharBudget: 48_000,
-            })
-          : ContextBuilder.buildMessages(journal, runId);
+      const messages = await this.buildRoundMessages(runId, resolvedOpts);
       const { assistantText, toolCalls } = await this.consumeInferenceStream(
         runId,
         config,
@@ -930,9 +939,19 @@ export class AgentKernelRuntime {
         return "completed";
       }
 
+      const activeCall = toolCalls[0]!;
+      const callSig = `${activeCall.name}:${activeCall.argumentsJson.trim()}`;
+      const seenCount = (seenCallSignatures.get(callSig) ?? 0) + 1;
+      seenCallSignatures.set(callSig, seenCount);
+
+      if (seenCount >= 2) {
+        await this.recordRepeatedCallLoopGuard(runId, activeCall, assistantText);
+        continue;
+      }
+
       const nextState = await this.processToolCall(
         runId,
-        toolCalls[0]!,
+        activeCall,
         assistantText,
         signal,
         resolvedOpts.allowedTools,
@@ -942,6 +961,44 @@ export class AgentKernelRuntime {
       }
     }
     throw new Error("ERR_MAX_TOOL_ROUNDS_EXCEEDED");
+  }
+
+  private async recordRepeatedCallLoopGuard(
+    runId: RunId,
+    call: ToolCallSpec,
+    assistantText: string,
+  ): Promise<void> {
+    const operationId = `${runId}-op-${this.eventCounter + 1}`;
+    const args = parseToolArgs(call.argumentsJson);
+    await this.store.appendEvent({
+      eventId: this.nextEventId(runId, "intent-loop-guard"),
+      runId,
+      type: "ToolIntentLogged",
+      nextState: "awaiting_tool",
+      relatedOperationId: operationId,
+      payload: {
+        toolCallId: call.id,
+        toolName: call.name,
+        effectClass: "pure_read",
+        args,
+        assistantText,
+      },
+    });
+    await this.store.appendEvent({
+      eventId: this.nextEventId(runId, "result-loop-guard"),
+      runId,
+      type: "ToolResultCommitted",
+      nextState: "inferring",
+      relatedOperationId: operationId,
+      payload: {
+        toolCallId: call.id,
+        toolName: call.name,
+        outputText:
+          `LOOP_GUARD_TRIGGERED: Duplicate tool call '${call.name}' with identical arguments blocked. ` +
+          `Inspect the existing workspace state or adjust your strategy instead of repeating the same call.`,
+        gatewayInstanceId: this.toolAdapter.currentGatewayInstanceId,
+      },
+    });
   }
 
   private async consumeInferenceStream(

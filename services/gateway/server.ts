@@ -241,10 +241,17 @@ export class EphemeralExecutionGateway {
   }
 
   public listCapabilities() {
+    const supported = Array.from(this.registeredTools);
     return {
       protocolVersion: PROTOCOL_VERSION,
       gatewayInstanceId: this.gatewayInstanceId,
-      supportedTools: Array.from(this.registeredTools),
+      supportedTools: supported,
+      toolDefinitions: supported.map((name) => ({
+        name,
+        description: `Ephemeral Gateway tool '${name}'`,
+        effectClass: name.startsWith("read.") ? "pure_read" : "idempotent_write",
+        requiresApproval: false,
+      })),
       maxTtlMs: this.maxTtlMs,
     };
   }

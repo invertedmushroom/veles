@@ -39,7 +39,7 @@ import { AgentManager } from "./agent-session.ts";
 import { AgentKernelRuntime } from "./runtime.ts";
 import {
   BrowserToolRegistry,
-  createSubagentDelegationTool,
+  createSubagentTools,
 } from "./tools.ts";
 import { KernelWorkerHost } from "./worker-host.ts";
 
@@ -279,9 +279,10 @@ export async function bootBrowserKernelWorker(
     { multiTurnWorkspaceContext: true, hotRunWindow: 2 },
   );
   const agentManager = new AgentManager(store, runtime);
-  const delegateTool = createSubagentDelegationTool(agentManager);
-  tools.registerTool(delegateTool);
-  runtime.registerToolDefinition(delegateTool.spec);
+  for (const subTool of createSubagentTools(agentManager)) {
+    tools.registerTool(subTool);
+    runtime.registerToolDefinition(subTool.spec);
+  }
 
   return new KernelWorkerHost(store, runtime, port, agentManager);
 }

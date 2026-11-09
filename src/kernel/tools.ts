@@ -191,6 +191,8 @@ const DEFAULT_CHILD_TOOLS: readonly string[] = [
   "workspace.list_files",
   "workspace.write_file",
   "workspace.inspect_image",
+  "image.generate",
+  "image.transform",
 ];
 
 function nonEmptyString(val: unknown): string | null {
@@ -213,7 +215,136 @@ function resolveSafeChildTools(args: Record<string, unknown>): string[] {
   const requested = Array.isArray(args.allowedTools)
     ? args.allowedTools.filter((t): t is string => typeof t === "string")
     : DEFAULT_CHILD_TOOLS;
-  return requested.filter((t) => t !== "agent.delegate");
+  return requested.filter((t) => t !== "agent.delegate" && t !== "agent.spawn");
+}
+
+export interface ImageGenerationProvider {
+  generateOrTransform(params: {
+    readonly prompt: string;
+    readonly sourceDataUrl?: string;
+    readonly style?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<{
+    readonly content: Uint8Array | string;
+    readonly dataUrl: string;
+  }>;
+}
+
+function buildDeterministicSvgArtwork(prompt: string, style = "sprite"): string {
+  const cleanPrompt = prompt
+    .replace(/[<>&"']/g, "")
+    .slice(0, 72);
+  let hash = 2166136261;
+  for (let i = 0; i < prompt.length; i++) {
+    hash = Math.imul(hash ^ prompt.charCodeAt(i), 16777619) >>> 0;
+  }
+  const hueA = hash % 360;
+  const hueB = (hash >> 8) % 360;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="hsl(${hueA}, 65%, 24%)" />
+      <stop offset="100%" stop-color="hsl(${hueB}, 70%, 14%)" />
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="18" fill="url(#bg)" />
+  <circle cx="128" cy="112" r="54" fill="hsl(${(hueA + 140) % 360}, 75%, 60%)" opacity="0.9" />
+  <text x="128" y="212" text-anchor="middle" fill="#eef6f5" font-family="system-ui,sans-serif" font-size="12" font-weight="600">${style}: ${cleanPrompt}</text>
+</svg>`;
+}
+
+export const defaultLocalImageProvider: ImageGenerationProvider = {
+  async generateOrTransform({ prompt, style }) {
+    const svg = buildDeterministicSvgArtwork(prompt, style ?? "flux-lora");
+    return {
+      content: svg,
+      dataUrl: `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`,
+    };
+  },
+};
+
+export function createImageGenerationTools(
+  provider: ImageGenerationProvider = defaultLocalImageProvider,
+): RegisteredBrowserTool[] {
+  const generateTool: RegisteredBrowserTool = {
+    spec: {
+      name: "image.generate",
+      description:
+        "Generate an image or game sprite from a text prompt and save it directly into the OPFS workspace (e.g. 'assets/sprite.svg' or 'assets/hero.png').",
+      effectClass: "idempotent_write",
+      requiresApproval: false,
+      parametersSchema: {
+        type: "object",
+        properties: {
+          outputPath: { type: "string" },
+          prompt: { type: "string" },
+          style: { type: "string" },
+        },
+        required: ["outputPath", "prompt"],
+      },
+    },
+    async handler(args, _store, signal) {
+      const outputPath = assertSafeWorkspacePath(args.outputPath ?? args.path);
+      const prompt = nonEmptyString(args.prompt);
+      if (!prompt) {
+        throw new Error("ERR_IMAGE_PROMPT_REQUIRED: 'prompt' must be non-empty");
+      }
+      const style = nonEmptyString(args.style) ?? "game-asset";
+      const generated = await provider.generateOrTransform({
+        prompt,
+        style,
+        signal,
+      });
+      return {
+        outputText: `Generated image '${outputPath}' from prompt "${prompt}" (${style}).`,
+        fileUpdates: { [outputPath]: generated.content },
+        imageDataUrls: [generated.dataUrl],
+      };
+    },
+  };
+
+  const transformTool: RegisteredBrowserTool = {
+    spec: {
+      name: "image.transform",
+      description:
+        "Transform an existing workspace image (e.g. 'assets/horse.png') using a prompt/style (img2img / LoRA) and commit the new image to `outputPath` in OPFS.",
+      effectClass: "idempotent_write",
+      requiresApproval: false,
+      parametersSchema: {
+        type: "object",
+        properties: {
+          sourcePath: { type: "string" },
+          outputPath: { type: "string" },
+          prompt: { type: "string" },
+          style: { type: "string" },
+        },
+        required: ["sourcePath", "outputPath", "prompt"],
+      },
+    },
+    async handler(args, store, signal) {
+      const sourcePath = assertSafeWorkspacePath(args.sourcePath);
+      const outputPath = assertSafeWorkspacePath(args.outputPath);
+      const prompt = nonEmptyString(args.prompt);
+      if (!prompt) {
+        throw new Error("ERR_IMAGE_PROMPT_REQUIRED: 'prompt' must be non-empty");
+      }
+      const sourceRaw = await store.readFileTextOrDataUrl(sourcePath);
+      const style = nonEmptyString(args.style) ?? "flux-4b-lora";
+      const transformed = await provider.generateOrTransform({
+        prompt: `${prompt} [source:${sourcePath}]`,
+        sourceDataUrl: sourceRaw,
+        style,
+        signal,
+      });
+      return {
+        outputText: `Transformed '${sourcePath}' -> '${outputPath}' with style '${style}'.`,
+        fileUpdates: { [outputPath]: transformed.content },
+        imageDataUrls: [transformed.dataUrl],
+      };
+    },
+  };
+
+  return [generateTool, transformTool];
 }
 
 /**
@@ -293,6 +424,27 @@ export function createSubagentDelegationTool(
 
 export const createAgentDelegateTool = createSubagentDelegationTool;
 
+/**
+ * Returns both `agent.delegate` and its `agent.spawn` alias so prompts or models
+ * using either tool name route cleanly to the isolated child `AgentSession` spawner.
+ */
+export function createSubagentTools(
+  agentManager: AgentManager,
+  options: SubagentDelegationOptions = {},
+): RegisteredBrowserTool[] {
+  const delegate = createSubagentDelegationTool(agentManager, options);
+  const spawnAlias: RegisteredBrowserTool = {
+    spec: {
+      ...delegate.spec,
+      name: "agent.spawn",
+      description:
+        "Alias for agent.delegate: spawn an isolated child AgentSession with scoped tools and optional model override.",
+    },
+    handler: delegate.handler,
+  };
+  return [delegate, spawnAlias];
+}
+
 export function createDefaultWorkspaceTools(): RegisteredBrowserTool[] {
   return [
     readWorkspaceFileTool,
@@ -300,6 +452,7 @@ export function createDefaultWorkspaceTools(): RegisteredBrowserTool[] {
     listWorkspaceFilesTool,
     writeWorkspaceFileTool,
     deleteWorkspaceFileTool,
+    ...createImageGenerationTools(),
   ];
 }
 

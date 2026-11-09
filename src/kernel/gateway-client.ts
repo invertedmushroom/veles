@@ -6,6 +6,7 @@
  * on reconnect to reconcile crash windows (Scenario 4).
  * Cyclomatic complexity V(G) <= 10 per function.
  */
+import type { ToolDefinitionSpec } from "../inference/openai-compatible.ts";
 import {
   PROTOCOL_VERSION,
   type CapabilityScope,
@@ -219,5 +220,26 @@ export class GatewayToolExecutionAdapter implements ToolExecutionAdapter {
         fileUpdates: data.outcome.fileUpdates,
       },
     };
+  }
+
+  public async fetchCapabilities(): Promise<ToolDefinitionSpec[]> {
+    const endpoint = `${this.config.baseUrl.replace(/\/+$/, "")}/v1/capabilities`;
+    try {
+      const resp = await this.fetchImpl(endpoint, {
+        method: "GET",
+        headers: this.buildHeaders(false),
+      });
+      if (!resp.ok || !resp.json) return [];
+      const data = (await resp.json()) as {
+        gatewayInstanceId?: string;
+        toolDefinitions?: ToolDefinitionSpec[];
+      };
+      if (typeof data.gatewayInstanceId === "string") {
+        this.currentGatewayInstanceId = data.gatewayInstanceId;
+      }
+      return Array.isArray(data.toolDefinitions) ? data.toolDefinitions : [];
+    } catch {
+      return [];
+    }
   }
 }

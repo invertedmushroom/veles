@@ -391,5 +391,103 @@ describe("Multimodal Vision (workspace.inspect_image), Subagent Delegation (agen
       true,
     );
   });
+
+  it("image.generate and image.transform commit durable OPFS image artifacts and attach vision dataUrls", async () => {
+    const { store } = await createTestWorkspace("ws-img-gen");
+    const tools = new BrowserToolRegistry(store);
+
+    // 1. Generate a base sprite in OPFS
+    const genRes = await tools.executeTool({
+      runId: "r-img-1",
+      operationId: "op-img-1",
+      toolName: "image.generate",
+      effectClass: "idempotent_write",
+      args: {
+        outputPath: "assets/horse-base.svg",
+        prompt: "Pixel art galloping horse",
+        style: "pixel-sprite",
+      },
+    });
+    assert.ok(genRes.fileUpdates?.["assets/horse-base.svg"]);
+    assert.ok(genRes.imageDataUrls?.[0]?.startsWith("data:image/svg+xml;utf8,"));
+    await store.writeWorkspaceFile(
+      "assets/horse-base.svg",
+      genRes.fileUpdates["assets/horse-base.svg"]!,
+    );
+
+    // 2. Transform existing OPFS image using image.transform (Flux/LoRA style workflow)
+    const txRes = await tools.executeTool({
+      runId: "r-img-1",
+      operationId: "op-img-2",
+      toolName: "image.transform",
+      effectClass: "idempotent_write",
+      args: {
+        sourcePath: "assets/horse-base.svg",
+        outputPath: "assets/horse-cyberpunk.svg",
+        prompt: "Neon cyberpunk armored horse",
+        style: "flux-4b-lora",
+      },
+    });
+    assert.ok(txRes.fileUpdates?.["assets/horse-cyberpunk.svg"]);
+    assert.ok(txRes.imageDataUrls?.[0]?.startsWith("data:image/svg+xml;utf8,"));
+  });
+
+  it("Repeated-Error Loop Guard intercepts duplicate tool calls so the agent recovers instead of exhausting maxToolRounds", async () => {
+    const { store } = await createTestWorkspace("ws-loop-guard");
+    const tools = new BrowserToolRegistry(store);
+    let turn = 0;
+
+    const inference: InferenceAdapter = {
+      async *streamChat(req) {
+        turn += 1;
+        const lastMsg = req.messages[req.messages.length - 1];
+        // Turn 1 & Turn 2: model stubbornly calls the exact same tool with identical arguments
+        if (turn <= 2) {
+          yield {
+            providerId: req.config.providerId,
+            model: req.config.model,
+            deltaText: `Attempt ${turn}`,
+            toolCalls: [
+              {
+                id: `call_dup_${turn}`,
+                name: "workspace.list_files",
+                argumentsJson: "{}",
+              },
+            ],
+            usage: null,
+            finishReason: "tool_calls",
+          };
+          return;
+        }
+        // Turn 3: model sees LOOP_GUARD_TRIGGERED in the tool result and completes cleanly
+        assert.equal(lastMsg?.role, "tool");
+        assert.match(lastMsg?.content ?? "", /LOOP_GUARD_TRIGGERED/);
+        yield {
+          providerId: req.config.providerId,
+          model: req.config.model,
+          deltaText: "Adjusted strategy after loop guard feedback.",
+          toolCalls: [],
+          usage: null,
+          finishReason: "stop",
+        };
+      },
+    };
+
+    const runtime = new AgentKernelRuntime(
+      store,
+      inference,
+      tools,
+      tools.getToolDefinitions(),
+      { multiTurnWorkspaceContext: true },
+    );
+
+    const state = await runtime.startRun(
+      "run-loop-guard-1",
+      "Test loop guard",
+      TEST_MODEL_CONFIG,
+    );
+    assert.equal(state, "completed");
+    assert.equal(turn, 3);
+  });
 });
 

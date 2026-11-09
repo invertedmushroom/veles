@@ -940,7 +940,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
                     onClick={() => {
                       void client.startRun(
                         `run-fix-${Date.now()}`,
-                        `Fix this runtime error in the preview: ${latestPreviewError.message}`,
+                        `Delegate a preview-repair child agent via agent.delegate to inspect and fix this runtime error in the preview files: ${latestPreviewError.message}`,
                       );
                     }}
                     style={{ padding: "2px 6px", fontSize: "11px" }}
