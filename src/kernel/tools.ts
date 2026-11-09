@@ -198,6 +198,7 @@ const DEFAULT_CHILD_TOOLS: readonly string[] = [
   "image.generate",
   "image.transform",
   "web.search",
+  "web.fetch_url",
 ];
 
 function nonEmptyString(val: unknown): string | null {
@@ -695,22 +696,52 @@ function canUseRemoteWebSearch(
   mode: WebSearchServiceMode,
 ): cfg is ProviderModelConfig & { readonly apiKey: string } {
   return (
-    mode !== "offline-disabled" &&
+    mode === "openai-responses" &&
     Boolean(cfg?.apiKey) &&
     cfg?.providerId !== "veles-demo" &&
     typeof globalThis.fetch === "function"
   );
 }
 
+async function querySearxngSearch(
+  searxngUrl: string,
+  query: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (typeof globalThis.fetch !== "function" || !searxngUrl.trim()) {
+    return null;
+  }
+  try {
+    const base = searxngUrl.trim().replace(/\?.*$/, "");
+    const url = `${base}?q=${encodeURIComponent(query)}&format=json`;
+    const resp = await globalThis.fetch(url, { method: "GET", signal });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      results?: Array<{ title?: string; url?: string; content?: string }>;
+    };
+    const items = (data.results ?? []).slice(0, 5);
+    if (items.length === 0) return null;
+    return items
+      .map(
+        (r, i) =>
+          `${i + 1}. ${r.title ?? "Result"} (${r.url ?? ""})\n   ${r.content ?? ""}`,
+      )
+      .join("\n\n");
+  } catch {
+    return null;
+  }
+}
+
 export function createWebSearchTool(
   modelConfigProvider?: () => ProviderModelConfig | undefined,
   webSearchModeProvider?: () => WebSearchServiceMode,
+  searxngUrlProvider?: () => string | undefined,
 ): RegisteredBrowserTool {
   return {
     spec: {
       name: "web.search",
       description:
-        "Search the live web using OpenAI web_search_preview (uses the active OpenAI API key when configured, or returns an offline fallback summary).",
+        "Search the live web using OpenAI web_search_preview or SearXNG (uses the configured search service or returns an offline fallback summary).",
       effectClass: "pure_read",
       requiresApproval: false,
       parametersSchema: {
@@ -728,6 +759,14 @@ export function createWebSearchTool(
       }
       const cfg = modelConfigProvider?.();
       const mode = webSearchModeProvider?.() ?? "openai-responses";
+      if (mode === "searxng") {
+        const searxText = await querySearxngSearch(
+          searxngUrlProvider?.() ?? "http://127.0.0.1:8080/search",
+          query,
+          signal,
+        );
+        if (searxText) return { outputText: searxText };
+      }
       if (canUseRemoteWebSearch(cfg, mode)) {
         try {
           const endpoint = `${cfg.baseUrl.replace(/\/+$/, "")}/responses`;
@@ -753,11 +792,63 @@ export function createWebSearchTool(
         }
       }
       return {
-        outputText: `[Offline Web Search Fallback] Query: "${query}". Configure a live OpenAI API key (sk-...) in the top header to run live web_search_preview queries.`,
+        outputText: `[Offline Web Search Fallback] Query: "${query}". Configure OpenAI or SearXNG in ⚙️ Services to run live web search queries.`,
       };
     },
   };
 }
+
+function assertPublicFetchUrl(rawUrl: unknown): string {
+  const str = nonEmptyString(rawUrl);
+  if (!str) {
+    throw new Error("ERR_FETCH_URL_REQUIRED: 'url' must be a non-empty string");
+  }
+  const parsed = new URL(str);
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("ERR_FETCH_UNSAFE_PROTOCOL: Only http/https URLs are allowed");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "0.0.0.0" ||
+    host === "[::1]" ||
+    host.startsWith("169.254.") ||
+    host.startsWith("10.") ||
+    host.startsWith("192.168.")
+  ) {
+    throw new Error(`ERR_FETCH_PRIVATE_HOST_BLOCKED: Host '${host}' is not permitted`);
+  }
+  return parsed.toString();
+}
+
+const fetchUrlWorkspaceTool: RegisteredBrowserTool = {
+  spec: {
+    name: "web.fetch_url",
+    description:
+      "Fetch text, JSON, or documentation from a public HTTP/HTTPS URL (CORS-permitting) and return its bounded content.",
+    effectClass: "pure_read",
+    requiresApproval: false,
+    parametersSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+      },
+      required: ["url"],
+    },
+  },
+  async handler(args, _store, signal) {
+    const safeUrl = assertPublicFetchUrl(args.url);
+    const resp = await globalThis.fetch(safeUrl, { method: "GET", signal });
+    if (!resp.ok) {
+      throw new Error(`ERR_FETCH_HTTP_${resp.status}: Failed to fetch ${safeUrl}`);
+    }
+    const text = await resp.text();
+    return {
+      outputText: text.slice(0, 12_000),
+    };
+  },
+};
 
 export function createImageGenerationTools(
   provider: ImageGenerationProvider = defaultLocalImageProvider,
@@ -964,9 +1055,11 @@ export function createDefaultWorkspaceTools(
     listWorkspaceFilesTool,
     writeWorkspaceFileTool,
     deleteWorkspaceFileTool,
+    fetchUrlWorkspaceTool,
     createWebSearchTool(
       modelConfigProvider,
       () => serviceConfigProvider?.()?.webSearchMode ?? "openai-responses",
+      () => serviceConfigProvider?.()?.searxngUrl,
     ),
     ...createImageGenerationTools(imgProvider),
   ];

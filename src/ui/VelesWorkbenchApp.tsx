@@ -408,9 +408,30 @@ function MediaAndSearchServiceCard({
           <option value="openai-responses">
             OpenAI web_search_preview (Live Web)
           </option>
+          <option value="searxng">SearXNG (Self-Hosted JSON API)</option>
           <option value="offline-disabled">Offline / Disabled</option>
         </select>
       </div>
+      {serviceConfig.webSearchMode === "searxng" && (
+        <div className="service-field-row">
+          <label className="service-label" htmlFor="svc-searxng-url">
+            SearXNG URL
+          </label>
+          <input
+            id="svc-searxng-url"
+            className="service-input"
+            type="text"
+            disabled={isObserver}
+            value={serviceConfig.searxngUrl ?? "http://127.0.0.1:8080/search"}
+            onChange={(ev) =>
+              onChangeServiceConfig({
+                ...serviceConfig,
+                searxngUrl: ev.target.value,
+              })
+            }
+          />
+        </div>
+      )}
       <div className="service-field-row">
         <label className="service-label" htmlFor="svc-decision-timeout">
           Router Timeout

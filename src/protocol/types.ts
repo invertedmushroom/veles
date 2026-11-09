@@ -156,7 +156,10 @@ export type ImageServiceMode =
   | "openai-gpt-svg"
   | "local-deterministic-svg";
 
-export type WebSearchServiceMode = "openai-responses" | "offline-disabled";
+export type WebSearchServiceMode =
+  | "openai-responses"
+  | "searxng"
+  | "offline-disabled";
 
 export interface DecisionServiceConfigSpec {
   readonly mode: DecisionServiceMode;
@@ -171,6 +174,7 @@ export interface ServiceCapabilitiesConfigSpec {
   readonly decision: DecisionServiceConfigSpec;
   readonly imageMode: ImageServiceMode;
   readonly webSearchMode: WebSearchServiceMode;
+  readonly searxngUrl?: string;
 }
 
 export const DEFAULT_SERVICE_CAPABILITIES_CONFIG: ServiceCapabilitiesConfigSpec = {
@@ -183,6 +187,7 @@ export const DEFAULT_SERVICE_CAPABILITIES_CONFIG: ServiceCapabilitiesConfigSpec 
   },
   imageMode: "openai-auto",
   webSearchMode: "openai-responses",
+  searxngUrl: "http://127.0.0.1:8080/search",
 };
 
 export interface ChatTurnMessage {

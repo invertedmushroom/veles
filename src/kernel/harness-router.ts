@@ -54,6 +54,7 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
             "[Specialist: HTML5 Canvas & Game Builder]",
             "- Organize multi-file apps/games under `preview/index.html`, `preview/style.css`, and `scripts/app.js` (or `preview/script.js`).",
             "- Always reference workspace images by their exact workspace path (e.g. `<img src=\"assets/horse.png\">`) in both HTML and JS.",
+            "- Never write empty `gameLoop()` or placeholder render stubs: always deliver a complete, playable game on the first turn (visible background/ground, player physics/jumping, keyboard controls Arrow/WASD, obstacles/coins, and HUD score).",
             "- Use `requestAnimationFrame` with delta-time clamping for games, and attach DOM listeners safely.",
         ].join("\n"),
     },

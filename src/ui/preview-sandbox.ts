@@ -110,6 +110,18 @@ function buildErrorBridgeScript(
   workspaceSeq = 0,
 ): string {
   return `<script data-veles-error-bridge="true">
+(function() {
+  var _kv = Object.create(null);
+  window.veles = {
+    kv: {
+      get: function(k) { return Promise.resolve(_kv[String(k)] !== undefined ? _kv[String(k)] : null); },
+      set: function(k, v) { _kv[String(k)] = String(v); return Promise.resolve(); }
+    },
+    log: function(msg) {
+      parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "preview_log", message: String(msg) }, "*");
+    }
+  };
+})();
 window.addEventListener("error", function(ev) {
   parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "preview_error", message: String(ev.message || ev.error || "Runtime error") }, "*");
 });
