@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type {
     InferenceAdapter,
+    NormalizedStreamChunk,
     ProviderModelConfig,
 } from "../src/inference/openai-compatible.ts";
 import {
@@ -223,6 +224,67 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         );
     });
 
+    it("preserves elapsed time and cumulative usage across approval pauses and runtime restarts", async (t) => {
+        t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+        const { store } = await createSliceWorkspace("ws-approval-telemetry");
+        const tools = new BrowserToolRegistry(store);
+        let round = 0;
+        const inference: InferenceAdapter = {
+            async *streamChat(req) {
+                round += 1;
+                t.mock.timers.tick(100);
+                const chunk: NormalizedStreamChunk = {
+                    providerId: req.config.providerId,
+                    model: req.config.model,
+                    deltaText: "",
+                    toolCalls: round < 3 ? [{
+                        id: `delete-${round}`,
+                        name: "workspace.delete_file",
+                        argumentsJson: JSON.stringify({ path: `unused-${round}.txt` }),
+                    }] : [],
+                    usage: { promptTokens: round * 10, completionTokens: round, totalTokens: round * 11 },
+                    finishReason: round < 3 ? "tool_calls" : "stop",
+                };
+                // Repeated cumulative usage chunks count once per request.
+                yield chunk;
+                yield { ...chunk, deltaText: "Done." };
+            },
+        };
+        const createRuntime = () => new AgentKernelRuntime(
+            store, inference, tools, tools.getToolDefinitions(),
+        );
+        assert.equal(await createRuntime().startRun("run-metrics", "Clean unused files", TEST_CONFIG), "awaiting_approval");
+        t.mock.timers.tick(300);
+        assert.equal(await createRuntime().resolveApproval("run-metrics", true), "awaiting_approval");
+        t.mock.timers.tick(500);
+        assert.equal(await createRuntime().resolveApproval("run-metrics", false), "completed");
+        const completed = (await store.getJournal()).at(-1)!;
+        assert.equal(completed.payload.durationMs, 1_100);
+        assert.deepEqual(completed.payload.usage, { promptTokens: 60, completionTokens: 6, totalTokens: 66 });
+    });
+
+    it("enforces the classifier deadline even when cancellation is ignored", async () => {
+        let classifierSignal: AbortSignal | undefined;
+        const router = new VelesHarnessRouter(undefined, async (_prompt, _paths, _profiles, signal) => {
+            classifierSignal = signal;
+            return new Promise(() => {});
+        }, 10);
+        let watchdog: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const result = await Promise.race([
+                router.routeWithOptionalClassifier("Fix TypeError", []),
+                new Promise<never>((_resolve, reject) => {
+                    watchdog = setTimeout(() => reject(new Error("Classifier deadline was not enforced")), 200);
+                }),
+            ]);
+            assert.equal(result.source, "tier0_deterministic");
+            assert.equal(result.profiles[0]?.id, "preview-debugger");
+            assert.equal(classifierSignal?.aborted, true);
+        } finally {
+            clearTimeout(watchdog);
+        }
+    });
+
     it("VelesHarnessRouter falls back deterministically to Tier-0 when optional classifier returns undecided or times out", async () => {
         const timeoutRouter = new VelesHarnessRouter(
             undefined,
@@ -240,6 +302,19 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         );
         assert.equal(res.source, "tier0_deterministic");
         assert.equal(res.profiles[0]?.id, "preview-debugger");
+
+        const undecidedRouter = new VelesHarnessRouter(undefined, async () => ({
+            status: "undecided", reason: "low_confidence",
+        }));
+        assert.equal((await undecidedRouter.routeWithOptionalClassifier("Fix error", [])).source, "tier0_deterministic");
+        const matchedRouter = new VelesHarnessRouter(undefined, async () => ({
+            status: "matched", specialistIds: ["svg-multimodal-designer"],
+        }));
+        assert.equal((await matchedRouter.routeWithOptionalClassifier("Fix error", [])).profiles[0]?.id, "svg-multimodal-designer");
+        const rejectedRouter = new VelesHarnessRouter(undefined, async () => {
+            throw new Error("network unavailable");
+        });
+        assert.equal((await rejectedRouter.routeWithOptionalClassifier("Fix error", [])).source, "tier0_deterministic");
     });
 
     it("PreviewSandboxHost fences diagnostics by both (generation, workspaceSeq) so stale errors are ignored", () => {

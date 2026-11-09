@@ -32,10 +32,10 @@
 | `tests/harness-slices.test.ts` | Multi-tool batch execution (`executeToolCallBatch` + mid-batch approval pause/resume), OPFS `sha256` `[DRIFT NOTE]` annotations, `VelesHarnessRouter` Tier-0/Tier-1 `"undecided"` fallback, and `(generation, workspaceSeq)` preview diagnostic fencing |
 | `tests/browser/workbench.spec.ts` | Playwright Chromium E2E suite verifying multi-tab `navigator.locks`, IndexedDB/OPFS persistence across `page.reload()`, `<iframe sandbox="allow-scripts">` isolation, Chaos Simulator UI, and live OpenAI `gpt-4o` SSE tool execution |
 
-All thirty-one kernel, inference, session, tool, preview, multimodal, harness, gateway, and E2E `MessagePort` tests across
+All thirty-three kernel, inference, session, tool, preview, multimodal, harness, gateway, and E2E `MessagePort` tests across
 `tests/kernel-storage.test.ts` (5/5), `tests/kernel-runtime.test.ts` (5/5),
-`tests/kernel-tools-preview.test.ts` (4/4), `tests/multimodal-subagent.test.ts` (5/5), `tests/harness-slices.test.ts` (4/4), `tests/gateway.test.ts` (3/3), and
-`tests/worker-bridge-e2e.test.ts` (5/5) pass (36/36 including `tests/protocol.test.ts` 5/5), alongside all three Chromium Playwright E2E tests in `tests/browser/workbench.spec.ts` (3/3).
+`tests/kernel-tools-preview.test.ts` (4/4), `tests/multimodal-subagent.test.ts` (5/5), `tests/harness-slices.test.ts` (6/6), `tests/gateway.test.ts` (3/3), and
+`tests/worker-bridge-e2e.test.ts` (5/5) pass (38/38 including `tests/protocol.test.ts` 5/5), alongside all five Chromium Playwright E2E tests in `tests/browser/workbench.spec.ts` (5/5).
 
 ## Public seams
 
@@ -60,11 +60,21 @@ All thirty-one kernel, inference, session, tool, preview, multimodal, harness, g
 - Preview frames must include `allow-scripts` and strictly exclude `allow-same-origin`, `allow-top-navigation`, and `allow-popups-to-escape-sandbox` (`SEC-INV-01`).
 - Quota/denial cannot advance the committed head or report a successful save (`ERR_STORAGE_QUOTA_EXCEEDED`).
 
+## Harness bounds and telemetry recovery
+
+- `VelesHarnessRouter.routeWithOptionalClassifier` races the optional adapter against its configured deadline (default 800 ms), returns deterministic Tier-0 guidance on timeout/error/undecided, aborts obsolete adapter work, and clears its timer. A late adapter result cannot replace the fallback. The deadline bounds waiting even if the adapter ignores its signal.
+- `AgentKernelRuntime.commitInferenceUsage` commits `CheckpointCommitted` with `{ inferenceUsage: { promptTokens, completionTokens, totalTokens } }` after each completed tool-calling inference request and before dispatching its tools. Repeated usage chunks within one request count once, using the last reported cumulative totals.
+- `AgentKernelRuntime.buildRunTelemetry` derives `durationMs` from the same run's committed `RunCreated.timestampMs`, clamped to zero on clock rollback. Elapsed time includes approval waits. Completion sums that run's valid usage checkpoints and final request usage; approval pauses and runtime recreation preserve prior totals. Other runs and missing usage reports do not contribute estimated tokens.
+- OpenAI requests opt into `stream_options.include_usage`; the adapter accepts the terminal usage chunk with empty `choices`. See the [official streaming usage contract](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). Interrupted streams may omit usage, so these totals describe successfully reported usage rather than a billing ledger.
+- `VelesWorkbenchApp` consumes `Auto-Repair (1x)` by clearing the checkbox before dispatch. A failed repair cannot rearm itself; another attempt requires an explicit activation.
+- Repair eligibility requires the active mounted generation and unchanged workspace/file-hash signature. Journal-only advancement (including approval denial) does not invalidate a preview of the same files. Replacing files or switching workspace invalidates old diagnostics before another repair can start. `PreviewSandboxHost` retains its per-mount `(generation, workspaceSeq)` message fence.
+- Regression evidence: `tests/harness-slices.test.ts` exercises ignored classifier cancellation and two approval pauses with runtime recreation; `tests/browser/workbench.spec.ts` exercises one-shot repair, explicit retry, journal-only approval completion, and live OpenAI token aggregation through the journal inspector. Decision: `DL-0004`.
+
 ## Verification
 
 ```sh
-rtk proxy node --experimental-strip-types --test tests/kernel-storage.test.ts tests/kernel-runtime.test.ts tests/kernel-tools-preview.test.ts tests/gateway.test.ts tests/worker-bridge-e2e.test.ts
+rtk proxy npm test
 rtk proxy npm run test:browser
 ```
 
-This passes all nineteen Node kernel/adapter assertions and all three real-Chromium Playwright E2E assertions.
+Verified: 38/38 Node application tests and 5/5 Chromium tests, including live OpenAI tool execution and cumulative token telemetry. `npm run build` and static architecture validation also pass.

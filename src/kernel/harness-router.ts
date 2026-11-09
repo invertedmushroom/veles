@@ -157,14 +157,18 @@ export class VelesHarnessRouter {
     }> {
         if (this.classifier) {
             const ctrl = new AbortController();
-            const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const deadline = new Promise<ClassifierDecision>((resolve) => {
+                timer = setTimeout(() => {
+                    resolve({ status: "undecided", reason: "timeout" });
+                    ctrl.abort();
+                }, this.timeoutMs);
+            });
             try {
-                const res = await this.classifier(
-                    prompt,
-                    filePaths,
-                    this.profiles,
-                    ctrl.signal,
-                );
+                const res = await Promise.race([
+                    this.classifier(prompt, filePaths, this.profiles, ctrl.signal),
+                    deadline,
+                ]);
                 if (res.status === "matched" && res.specialistIds.length > 0) {
                     const picked = this.profiles.filter((p) =>
                         res.specialistIds.includes(p.id),

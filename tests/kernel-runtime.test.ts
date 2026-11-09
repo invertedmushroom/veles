@@ -57,7 +57,8 @@ describe("SYS-KERNEL & SYS-INFERENCE Worker Runtime (SSE Adapter, COMET Loop & S
     const rawSseChunks = [
       'data: {"choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}\n\n',
       'data: {"choices":[{"delta":{"content":"world!","tool_calls":[{"index":0,"id":"call_1","function":{"name":"workspace__","arguments":"{\\"path\\":"}}]}}]}\n',
-      '\ndata: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write_file","arguments":"\\"a.txt\\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n',
+      '\ndata: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write_file","arguments":"\\"a.txt\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+      'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n',
       "data: [DONE]\n\n",
     ];
 
@@ -119,7 +120,8 @@ describe("SYS-KERNEL & SYS-INFERENCE Worker Runtime (SSE Adapter, COMET Loop & S
     ]);
     assert.equal(wireMessages[2]?.tool_call_id, "call_0");
 
-    assert.equal(collected.length, 3);
+    assert.deepEqual((capturedBody as Record<string, unknown> | null)?.stream_options, { include_usage: true });
+    assert.equal(collected.length, 4);
     assert.equal(collected[0]!.deltaText, "Hello ");
     assert.equal(collected[1]!.deltaText, "world!");
     const finalChunk = collected[2]!;
@@ -127,7 +129,8 @@ describe("SYS-KERNEL & SYS-INFERENCE Worker Runtime (SSE Adapter, COMET Loop & S
     assert.deepEqual(finalChunk.toolCalls, [
       { id: "call_1", name: "workspace.write_file", argumentsJson: '{"path":"a.txt"}' },
     ]);
-    assert.deepEqual(finalChunk.usage, {
+    assert.equal(finalChunk.usage, null);
+    assert.deepEqual(collected[3]!.usage, {
       promptTokens: 10,
       completionTokens: 5,
       totalTokens: 15,

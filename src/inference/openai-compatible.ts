@@ -250,6 +250,9 @@ function buildChatCompletionsBody(request: InferenceStreamRequest): string {
         : {}),
     })),
   };
+  if (request.config.providerId === "openai") {
+    payload.stream_options = { include_usage: true };
+  }
   if (request.tools && request.tools.length > 0) {
     payload.tools = request.tools.map((t) => ({
       type: "function",

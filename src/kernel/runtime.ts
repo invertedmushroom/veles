@@ -529,6 +529,20 @@ export function validateWorkerCommand(input: unknown): WorkerCommand {
   throw new Error(`ERR_INVALID_WORKER_COMMAND: Unknown type ${String(cmd.type)}`);
 }
 
+function parseRecordedUsage(raw: unknown): TokenUsage | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const value = raw as Record<string, unknown>;
+  const counts = [value.promptTokens, value.completionTokens, value.totalTokens];
+  if (!counts.every((count) => typeof count === "number" && Number.isFinite(count) && count >= 0)) {
+    return null;
+  }
+  return {
+    promptTokens: value.promptTokens as number,
+    completionTokens: value.completionTokens as number,
+    totalTokens: value.totalTokens as number,
+  };
+}
+
 export class AgentKernelRuntime {
   private readonly store: WorkspaceKernelStore;
   private readonly inference: InferenceAdapter;
@@ -539,7 +553,6 @@ export class AgentKernelRuntime {
   private readonly listeners = new Set<(ev: WorkerRuntimeEvent) => void>();
   private readonly options: AgentKernelRuntimeOptions;
   private readonly router: VelesHarnessRouter;
-  private readonly runStartMs = new Map<RunId, number>();
   private readonly activeAborts = new Map<RunId, AbortController>();
   private eventCounter = 0;
 
@@ -729,7 +742,6 @@ export class AgentKernelRuntime {
     const isolatedConfig: ProviderModelConfig = { ...providerConfig };
     this.runConfigs.set(runId, isolatedConfig);
     this.runOptions.set(runId, { ...runOpts });
-    this.runStartMs.set(runId, Date.now());
     const abortController = new AbortController();
     this.activeAborts.set(runId, abortController);
 
@@ -745,7 +757,6 @@ export class AgentKernelRuntime {
       return await this.handleRunCycleFailure(runId, abortController.signal, err);
     } finally {
       this.activeAborts.delete(runId);
-      this.runStartMs.delete(runId);
     }
   }
 
@@ -1063,6 +1074,38 @@ export class AgentKernelRuntime {
     return ContextBuilder.buildMessages(journal, runId);
   }
 
+  private async commitInferenceUsage(runId: RunId, usage: TokenUsage | null): Promise<void> {
+    if (!usage) return;
+    await this.store.appendEvent({
+      eventId: this.nextEventId(runId, "inference-usage"),
+      runId,
+      type: "CheckpointCommitted",
+      nextState: "inferring",
+      payload: { inferenceUsage: { ...usage } },
+    });
+  }
+
+  private async buildRunTelemetry(
+    runId: RunId,
+    finalUsage: TokenUsage | null,
+  ): Promise<{ durationMs: number; usage?: TokenUsage }> {
+    const records = (await this.store.getJournal()).filter((r) => r.runId === runId);
+    const startedAt = records.find((r) => r.type === "RunCreated")?.timestampMs ?? Date.now();
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    const reports = records
+      .filter((r) => r.type === "CheckpointCommitted")
+      .map((r) => parseRecordedUsage(r.payload.inferenceUsage))
+      .filter((usage): usage is TokenUsage => usage !== null);
+    if (finalUsage) reports.push(finalUsage);
+    if (reports.length === 0) return { durationMs };
+    const usage = reports.reduce((sum, report) => ({
+      promptTokens: sum.promptTokens + report.promptTokens,
+      completionTokens: sum.completionTokens + report.completionTokens,
+      totalTokens: sum.totalTokens + report.totalTokens,
+    }), { promptTokens: 0, completionTokens: 0, totalTokens: 0 });
+    return { durationMs, usage };
+  }
+
   private async executeInferenceCycle(
     runId: RunId,
     config: ProviderModelConfig,
@@ -1084,8 +1127,7 @@ export class AgentKernelRuntime {
       );
 
       if (toolCalls.length === 0) {
-        const startedAt = this.runStartMs.get(runId) ?? Date.now();
-        const durationMs = Math.max(0, Date.now() - startedAt);
+        const telemetry = await this.buildRunTelemetry(runId, usage);
         await this.store.appendEvent({
           eventId: this.nextEventId(runId, "completed"),
           runId,
@@ -1095,8 +1137,7 @@ export class AgentKernelRuntime {
             assistantText,
             providerId: config.providerId,
             model: config.model,
-            durationMs,
-            ...(usage ? { usage } : {}),
+            ...telemetry,
             ...(resolvedOpts.sessionId ? { sessionId: resolvedOpts.sessionId } : {}),
           },
         });
@@ -1104,6 +1145,7 @@ export class AgentKernelRuntime {
         return "completed";
       }
 
+      await this.commitInferenceUsage(runId, usage);
       const nextState = await this.executeToolCallBatch(
         runId,
         toolCalls,

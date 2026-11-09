@@ -756,7 +756,10 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   const [persisted, setPersisted] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [autoRepairEnabled, setAutoRepairEnabled] = useState(false);
-  const lastAutoRepairedSeqRef = useRef<number>(-1);
+  const mountedPreviewRef = useRef<{
+    readonly generation: number;
+    readonly assetsSignature: string;
+  } | null>(null);
 
   const iframeHostContainerRef = useRef<HTMLDivElement | null>(null);
   const sandboxHostRef = useRef<PreviewSandboxHost | null>(null);
@@ -767,6 +770,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     setSelectedRecord(null);
     setDiagnostics([]);
     setPreviewGen(0);
+    mountedPreviewRef.current = null;
     if (!firstFile && iframeHostContainerRef.current) {
       iframeHostContainerRef.current.innerHTML = "";
     }
@@ -808,6 +812,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
       sandboxHostRef.current,
       candidateEntry,
     );
+    mountedPreviewRef.current = { generation: gen, assetsSignature: workspaceAssetsSignature };
     setPreviewGen(gen);
   };
 
@@ -824,6 +829,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     if (hasRenderableEntry && workspaceAssetsSignature) {
       mountPreviewNow();
     } else if (iframeHostContainerRef.current) {
+      mountedPreviewRef.current = null;
       iframeHostContainerRef.current.innerHTML = "";
     }
   }, [hasRenderableEntry, workspaceAssetsSignature, selectedFile]);
@@ -847,19 +853,20 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     ) {
       return;
     }
-    const matchesCurrentRev =
-      latestPreviewError.generation === previewGen &&
-      (latestPreviewError.workspaceSeq === undefined ||
-        latestPreviewError.workspaceSeq === snap.headSeq);
-    if (!matchesCurrentRev || lastAutoRepairedSeqRef.current === snap.headSeq) {
+    const mounted = mountedPreviewRef.current;
+    if (
+      latestPreviewError.generation !== mounted?.generation ||
+      mounted.assetsSignature !== workspaceAssetsSignature
+    ) {
       return;
     }
-    lastAutoRepairedSeqRef.current = snap.headSeq;
+    // Consume the activation before dispatch; failed repairs require a new opt-in.
+    setAutoRepairEnabled(false);
     void client.startRun(
       `run-autorepair-${Date.now()}`,
       `Delegate a preview-repair child agent via agent.delegate to inspect and fix this runtime error in the preview files: ${latestPreviewError.message}`,
     );
-  }, [autoRepairEnabled, isObserver, snap, latestPreviewError, previewGen, client]);
+  }, [autoRepairEnabled, isObserver, snap, latestPreviewError, workspaceAssetsSignature, client]);
 
   const handleRunPrompt = () => {
     if (isObserver) return;

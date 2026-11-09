@@ -21,8 +21,8 @@ its browser client adapter (`GatewayToolExecutionAdapter`), the Data-Coupled
 Worker `MessagePort` host, Worker entrypoint, and UI client (`KernelWorkerHost` +
 `bootBrowserKernelWorker` + `VelesAppClient`), and the 3-Pane Workbench UI
 (`WorkbenchLayout` + `VelesWorkbenchApp` + `main.tsx`).
-All six Node application test suites execute and pass (24 tests), alongside the
-Playwright Chromium E2E suite (`tests/browser/workbench.spec.ts`, 3 tests).
+All eight Node application test suites execute and pass (38 tests), alongside the
+Playwright Chromium E2E suite (`tests/browser/workbench.spec.ts`, 5 tests).
 
 ```sh
 rtk proxy uv run --locked python .autoresearch/prepare_and_eval.py --check-only
@@ -64,5 +64,8 @@ retains raw output. This harness flow is separate from application verification.
 - **SEC-INV-01:** Preview frames use `sandbox="allow-scripts"` without `allow-same-origin`.
 - **SEC-INV-02:** The gateway owns no durable workspace/conversation store.
 - **Data coupling:** UI accesses durable stores through typed kernel ports.
+- **Run telemetry:** Elapsed time starts at committed `RunCreated`; per-request usage checkpoints survive approval pauses and Worker restarts. Completion sums those checkpoints with the final request's usage.
+- **Preview repair:** Each checkbox activation permits one repair. The mounted generation and workspace file hashes identify the rendered revision independently of journal-only head advancement.
+- **Classifier deadline:** Routing falls back at its deadline even when the optional adapter ignores cancellation; late results cannot replace the selected fallback.
 
 See [the active plan](plan.md) for current milestone progress and acceptance scenarios.

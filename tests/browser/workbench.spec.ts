@@ -1,4 +1,45 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+
+async function installBrokenPreviewProvider(context: BrowserContext, approvalPath?: string) {
+  let repairAttempts = 0;
+  await context.route("https://api.openai.com/v1/chat/completions", async (route) => {
+    const body = route.request().postDataJSON();
+    const messages = body.messages as { role: string; content: string }[];
+    const userIndex = messages.map((m) => m.role).lastIndexOf("user");
+    const isRepair = messages[userIndex]!.content.includes("preview-repair child agent");
+    const hasResults = messages.slice(userIndex + 1).some((m) => m.role === "tool");
+    const calls: { id: string; type: string; function: { name: string; arguments: string } }[] = [];
+    const writeFile = (path: string, content: string) => calls.push({
+      id: `write-${calls.length}`, type: "function",
+      function: { name: "workspace__write_file", arguments: JSON.stringify({ path, content }) },
+    });
+    if (!hasResults) {
+      if (isRepair) repairAttempts += 1;
+      if (!isRepair) {
+        writeFile("index.html", '<html><head></head><body><script src="script.js"></script></body></html>');
+      }
+      // Bound the fixture even when the application regresses into a repair loop.
+      if (repairAttempts < 3) writeFile("script.js", `throw new Error("still broken ${repairAttempts}");`);
+      if (!isRepair && approvalPath) calls.push({
+        id: "delete-unused", type: "function",
+        function: { name: "workspace__delete_file", arguments: JSON.stringify({ path: approvalPath }) },
+      });
+    }
+    await route.fulfill({
+      contentType: "text/event-stream",
+      body: `data: ${JSON.stringify({ choices: [{ delta: { content: "Done.", tool_calls: calls }, finish_reason: calls.length ? "tool_calls" : "stop" }] })}\n\ndata: [DONE]\n\n`,
+    });
+  });
+  return () => repairAttempts;
+}
+
+async function startBrokenPreview(page: Page) {
+  await page.goto("/");
+  await page.locator("#provider-select").selectOption({ index: 1 });
+  await page.locator(".prompt-bar input[type='text']").fill("Build a broken preview for the regression fixture");
+  await page.getByRole("button", { name: "Run Prompt" }).click();
+  await expect(page.locator(".console-box")).toContainText("still broken 0");
+}
 
 test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB, OPFS, & Sandboxed Iframe)", () => {
   test("executes Counter App run, approval gate, sandboxed iframe postMessage, and persists across page.reload() (Scenarios 3 & 8)", async ({
@@ -121,6 +162,31 @@ test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB,
     ).toBeVisible();
   });
 
+  test("allows one automatic repair per activation and permits an explicit retry", async ({ page, context }) => {
+    const attempts = await installBrokenPreviewProvider(context);
+    await startBrokenPreview(page);
+    const toggle = page.getByRole("checkbox", { name: "Auto-Repair (1x)" });
+    await toggle.check();
+    await expect(toggle).not.toBeChecked();
+    await expect(page.locator(".console-box")).toContainText("still broken 1");
+    expect(attempts()).toBe(1);
+    await toggle.check();
+    await expect(toggle).not.toBeChecked();
+    await expect(page.locator(".console-box")).toContainText("still broken 2");
+    expect(attempts()).toBe(2);
+  });
+
+  test("repairs the mounted preview after approval advances only the journal", async ({ page, context }) => {
+    const attempts = await installBrokenPreviewProvider(context, "already-absent.txt");
+    await startBrokenPreview(page);
+    const approval = page.getByRole("region", { name: "Tool Approval Gate" });
+    await expect(approval).toBeVisible();
+    await page.getByRole("checkbox", { name: "Auto-Repair (1x)" }).check();
+    await approval.getByRole("button", { name: /Deny/i }).click();
+    await expect.poll(attempts).toBe(1);
+    await expect(page.locator(".console-box")).toContainText("still broken 1");
+  });
+
   test("executes live browser-only OpenAI SSE tool loop (workspace.write_file -> OPFS -> sandboxed iframe preview)", async ({
     page,
   }) => {
@@ -164,5 +230,16 @@ test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB,
     await expect(frame.locator("#live-openai")).toHaveText(
       "OpenAI OPFS Verified",
     );
+
+    // Inspect the durable records through the workbench's existing journal view.
+    await page.getByRole("button", { name: "Code / Journal" }).click();
+    const journalRecord = page.locator(".section-box").filter({ hasText: "Journal Record #" }).locator("pre");
+    await page.locator(".item-row", { hasText: "CheckpointCommitted" }).first().click();
+    const checkpoint = JSON.parse(await journalRecord.innerText());
+    expect(checkpoint.payload.inferenceUsage.totalTokens).toBeGreaterThan(0);
+    await page.locator(".item-row", { hasText: "RunCompleted" }).click();
+    const completed = JSON.parse(await journalRecord.innerText());
+    expect(completed.payload.durationMs).toBeGreaterThan(0);
+    expect(completed.payload.usage.totalTokens).toBeGreaterThan(checkpoint.payload.inferenceUsage.totalTokens);
   });
 });
