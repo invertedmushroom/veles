@@ -372,9 +372,10 @@ export type WorkerToUiMessage =
   | {
       readonly channel: "veles:worker-port";
       readonly kind: "EVENT";
-      readonly eventType: "STATE_CHANGED" | "STREAM_DELTA" | "RECOVERY_RESOLVED" | "ERROR";
+      readonly eventType: "STATE_CHANGED" | "STREAM_DELTA" | "RECOVERY_RESOLVED" | "ERROR" | "JOURNAL_COMMITTED";
       readonly runId: RunId | null;
       readonly state: RunState | null;
       readonly detail?: Record<string, unknown>;
       readonly snapshot?: WorkspaceStateSnapshot;
+      readonly record?: RunJournalRecord;
     };

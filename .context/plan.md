@@ -4,15 +4,16 @@
 ## Current frontier
 
 - **Objective:** Browser-owned durable agent state with ephemeral remote execution.
-- **Present baseline:** Protocol (`src/protocol/`), browser kernel + IndexedDB/OPFS storage adapters (`src/kernel/idb-storage.ts`, `src/kernel/opfs-blobs.ts`), Web Worker COMET runtime, 4-Layer Tiered `ContextBuilder`, `VelesHarnessRouter` (`src/kernel/harness-router.ts`, with 8 domain-separated specialist capsules and per-inference `harnessRouting` provenance checkpoints), multi-tool batch execution, OPFS `sha256` drift annotations, repeated-error loop guard (`recordRepeatedCallLoopGuard`), & integrated multi-agent session manager (`src/kernel/runtime.ts`, `src/kernel/agent-session.ts`, with explicit `unrestrictedTools` authority), OpenAI-compatible SSE streaming adapter (`src/inference/openai-compatible.ts`, including multimodal `ChatContentPart` `image_url` serialization), browser workspace tools (`src/kernel/tools.ts`, including `workspace.edit_file`, CSP-isolated `workspace.run_script`, proxy/DNS-validated `web.fetch_url`, `createSubagentTools` (`agent.delegate` + `agent.spawn`), `workspace.inspect_image`, `image.generate`, `image.transform`, and `registerGatewayToolSpecs`), interactive approval resolution (`resolveApproval`), origin-isolated multi-file preview sandbox (`src/ui/preview-sandbox.ts`, including CSS `url(...)` asset inlining, tombstone-aware `window.veles.kv` hydration, and `(generation, workspaceSeq)` diagnostic fencing), Ephemeral Execution Gateway + client adapter (`services/gateway/server.ts`, `src/kernel/gateway-client.ts`, including `/v1/capabilities` `toolDefinitions` discovery and safe Node startup-flag confinement), Data-Coupled Worker `MessagePort` host & UI client (`src/kernel/worker-host.ts`, `src/ui/app-client.ts`), and the Vite + 3-Pane Workbench UI & Worker entrypoint (`src/kernel/worker-entry.ts`, `src/ui/WorkbenchLayout.tsx`, `src/ui/VelesWorkbenchApp.tsx`, `src/ui/workbench.css`, `src/ui/main.tsx`) are implemented. Static validation, harness regressions (119 tests), all eight Node application suites (50/50 tests), and all ten Chromium Playwright E2E tests (`tests/browser/workbench.spec.ts` and `tests/browser/boundaries.spec.ts`, including live browser-only OpenAI `gpt-4o` SSE tool execution and TypeSafe System One specialist classification) pass.
+- **Present baseline:** Protocol (`src/protocol/`), browser kernel + IndexedDB/OPFS storage adapters (`src/kernel/idb-storage.ts`, `src/kernel/opfs-blobs.ts`), Web Worker COMET runtime, 4-Layer Tiered `ContextBuilder`, `VelesHarnessRouter` (`src/kernel/harness-router.ts`, with 8 domain-separated specialist capsules and per-inference `harnessRouting` provenance checkpoints), multi-tool batch execution, OPFS `sha256` drift annotations, repeated-error loop guard (`recordRepeatedCallLoopGuard`), & integrated multi-agent session manager (`src/kernel/runtime.ts`, `src/kernel/agent-session.ts`, with explicit `unrestrictedTools` authority), OpenAI-compatible SSE streaming adapter (`src/inference/openai-compatible.ts`, including multimodal `ChatContentPart` `image_url` serialization), browser workspace tools (`src/kernel/tools.ts`, including `workspace.edit_file`, CSP-isolated `workspace.run_script`, proxy/DNS-validated `web.fetch_url`, `createSubagentTools` (`agent.delegate` + `agent.spawn`), `workspace.inspect_image`, `image.generate`, `image.transform`, and `registerGatewayToolSpecs`), interactive approval resolution (`resolveApproval`), origin-isolated multi-file preview sandbox (`src/ui/preview-sandbox.ts`, including CSS `url(...)` asset inlining, tombstone-aware `window.veles.kv` hydration, and `(generation, workspaceSeq)` diagnostic fencing), Ephemeral Execution Gateway + client adapter (`services/gateway/server.ts`, `src/kernel/gateway-client.ts`, including `/v1/capabilities` `toolDefinitions` discovery and safe Node startup-flag confinement), Data-Coupled Worker `MessagePort` host & UI client (`src/kernel/worker-host.ts`, `src/ui/app-client.ts`), and the Vite chat-and-inspector workbench UI & Worker entrypoint (`src/kernel/worker-entry.ts`, `src/ui/WorkbenchLayout.tsx`, `src/ui/VelesWorkbenchApp.tsx`, `src/ui/workbench.css`, `src/ui/main.tsx`) are implemented. Static validation, harness regressions (119 tests), Node application suites plus run-control regressions (63/63 tests), and all 13 Chromium Playwright E2E tests (`tests/browser/workbench.spec.ts`, `tests/browser/workbench-ui.spec.ts`, and `tests/browser/boundaries.spec.ts`, including live browser-only OpenAI `gpt-4o` SSE tool execution and TypeSafe System One specialist classification) pass.
 - **Next tasks (Upcoming Roadmap):**
-  1. **Collapsible OPFS Folder Tree & Preview Entry Selector:** Render nested workspace paths (`preview/`, `assets/`, `src/`) as collapsible folders in the Left Pane with a dropdown in the Right Pane to select which `.html`/`.svg` entry file to mount.
-  2. **Rust Ephemeral Execution Gateway (`services/gateway-rs/`):** Optional replacement of the Node reference gateway with a single-binary Rust (`axum` + `tokio`) gateway enforcing OS-level sandbox confinement.
+  1. **Collapsible OPFS Folder Tree & Preview Entry Selector:** Render nested workspace paths (`preview/`, `assets/`, `src/`) as collapsible folders in the Files popover with a dropdown in the inspector to select which `.html`/`.svg` entry file to mount.
+  2. **Isolated interactive chat cards:** Deferred by user choice; keep a separate tool/lifetime and sandbox from the generated application preview.
+  3. **Rust Ephemeral Execution Gateway (`services/gateway-rs/`):** Optional replacement of the Node reference gateway with a single-binary Rust (`axum` + `tokio`) gateway enforcing OS-level sandbox confinement.
 
 ```sh
 rtk proxy uv run --locked python .autoresearch/prepare_and_eval.py --check-only
 rtk proxy uv run --locked python -m unittest discover -s tests -v
-rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-storage.test.ts tests/kernel-runtime.test.ts tests/kernel-tools-preview.test.ts tests/gateway.test.ts tests/worker-bridge-e2e.test.ts
+rtk npm test
 rtk proxy npm run test:browser
 ```
 
@@ -29,8 +30,8 @@ completion only after the corresponding check executes successfully.
 - `src/ui/preview-sandbox.ts`: Implements `PreviewSandboxHost` and `compileMultiFileSrcdoc` enforcing `<iframe sandbox="allow-scripts">` without `allow-same-origin` (`SEC-INV-01`), inlining relative workspace CSS/JS/SVG assets, injecting a runtime error bridge, validating opaque-origin `postMessage` diagnostics, and executing deterministic `dispose()` cleanup.
 - `services/gateway/server.ts` & `src/kernel/gateway-client.ts`: Implements `EphemeralExecutionGateway` (per-boot UUIDv4 `gatewayInstanceId`, bearer auth, `capabilityScope` enforcement, bounded subprocess execution in temp directories wiped in `finally`, `MAX_OPERATION_TTL_MS = 300_000` reaper, and secret redaction) and `GatewayToolExecutionAdapter` (SSE streaming with Stage-4 spoofing validation and `/v1/operations/:id` status reconciliation).
 - `src/kernel/worker-host.ts`, `src/kernel/worker-entry.ts`, & `src/ui/app-client.ts`: Implements `KernelWorkerHost`, `bootBrowserKernelWorker`, and `VelesAppClient` communicating exclusively over `WorkerPortLike` (`MessagePort`) with zero storage/kernel imports in `src/ui/**` (`!INVARIANT [Coupling_Cohesion_Law]`), supporting `resolveUncertainTool` and `simulateChaos`.
-- `src/ui/WorkbenchLayout.tsx`, `src/ui/VelesWorkbenchApp.tsx`, `src/ui/workbench.css`, & `src/ui/main.tsx`: Implements the 3-Pane Resizable Workbench UI + Top Authority Bar + Chaos Simulator (`WorkbenchLayout`, `VelesWorkbenchApp`, `mountVelesWorkbench`), dark-teal palette (`#101c25` / `#15242e`), pointer-captured pane dividers releasing on `blur`/`pagehide`/`visibilitychange`, 4-stage COMET tool execution stepper, interactive approval gate, `uncertain_tool_outcome` operator resolution banner, and SHA-256 content-addressed file inspector + sandboxed live preview.
-- `playwright.config.ts` & `tests/browser/workbench.spec.ts`: Implements the Chromium E2E verification suite (`npm run test:browser`, 5/5 passing) testing multi-tab `navigator.locks` contention (`ReadWrite_Leader` vs `ReadOnly_Observer`), real IndexedDB/OPFS persistence across `page.reload()`, `<iframe sandbox="allow-scripts">` opaque-origin `postMessage` telemetry, Chaos Simulator recovery UI, and live browser-only OpenAI `gpt-4o` SSE tool execution.
+- `src/ui/WorkbenchLayout.tsx`, `src/ui/VelesWorkbenchApp.tsx`, `src/ui/workbench.css`, & `src/ui/main.tsx`: Implements the responsive Chat/Inspector workbench with header Files/Journal browsers and pane fullscreen (`WorkbenchLayout`, `VelesWorkbenchApp`, `mountVelesWorkbench`), dark-teal palette (`#101c25` / `#15242e`), pointer-captured pane dividers releasing on `blur`/`pagehide`/`visibilitychange`, 4-stage COMET tool execution stepper, interactive approval gate, `uncertain_tool_outcome` operator resolution banner, and SHA-256 content-addressed file inspector + sandboxed live preview.
+- `playwright.config.ts` & `tests/browser/workbench.spec.ts`: Implements the Chromium E2E verification suite (`npm run test:browser`, 5/5 passing) testing multi-tab `navigator.locks` contention (`ReadWrite_Leader` vs `ReadOnly_Observer`), real IndexedDB/OPFS persistence across `page.reload()`, `<iframe sandbox="allow-scripts">` opaque-origin `postMessage` telemetry, Stop and session recovery controls, and live browser-only OpenAI `gpt-4o` SSE tool execution.
 
 ## Subsystem verification matrix
 
@@ -71,3 +72,25 @@ completion only after the corresponding check executes successfully.
 - Keep `src/protocol/`, `src/kernel/`, and `src/inference/` seams until a second consumer justifies more packages.
 - Preserve distinct `ToolIntentLogged` and `ToolDispatched` records for crash recovery.
 - Archive handling uses Web-standard Base64 and Crypto; `IndexedDbJournalBackend` and `OpfsBlobBackend` are verified both against injected browser API contracts in Node (`tests/kernel-storage.test.ts`) and in real Chromium (`tests/browser/workbench.spec.ts`).
+
+## Workbench interaction slice (2026-11-11)
+
+Implemented header Files/Journal browsers, exclusive file-or-record inspection,
+responsive two-pane layout, per-pane work-area fullscreen with Escape, and a
+journal-backed chronological chat with expandable tool/run details. Chaos remains
+available to kernel tests but has no UI controls. Workspace New/Delete/Export/Import
+actions sit beside the workspace selector; the header gear opens the single Services
+editor, including workspace telemetry. Browser startup selects OpenAI GPT-4o and
+TypeSafe/Jev using environment credentials, with Demo available explicitly.
+
+Submission appears immediately as an explicitly pending user turn, then is replaced
+by its committed RunCreated event. Stop covers inference, classifier, approval,
+tool execution and delegated children; late chunks/results cannot become new work.
+Non-idempotent effects already dispatched by a parent or child remain uncertain.
+Preview iframe identity survives tab/fullscreen changes. Interactive chat cards
+are deliberately deferred. Design decision: DL-0007.
+
+The preview fills the remaining inspector height with an independently collapsible
+console. Services floats above the workbench rather than shrinking the iframe.
+The 13 Chromium cases pass with the new control locations and real browser defaults;
+offline fixtures explicitly select Demo or a mocked provider and Tier-0 routing.

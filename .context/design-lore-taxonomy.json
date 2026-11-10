@@ -70,5 +70,17 @@
     "canonical_evidence": "tests/harness-slices.test.ts; tests/browser/workbench.spec.ts",
     "decision_status": "accepted",
     "verification_status": "50 Node tests and all 10 Chromium cases pass across offline/live runs, including live TypeSafe System One specialist selection and live OpenAI durable routing/usage checkpoints."
+  },
+  {
+    "lore_id": "DL-0007",
+    "subsystem": "SYS-UI / SYS-KERNEL / SYS-PROTO",
+    "quality_tradeoff": "Immediate conversation feedback and accessible inspection vs. permanent diagnostic panes and completion-only snapshots",
+    "context": "The workbench lacks a normal Stop control, delays submitted messages until run completion, and dedicates scarce mobile space to files, journal, and fault injection.",
+    "chosen_decision": "Use chat and an exclusive artifact/record inspector with header popovers and pane expansion. Stream committed journal records over the typed port, distinguish pending submissions from durable messages, and implement cancellation across inference, tool boundaries, and delegation with late-result fencing and honest side-effect uncertainty.",
+    "rejected_alternative": "Add a cosmetic Stop button, infer all tool stages as completed, insert untrusted HTML into the host DOM, or retain three vertically stacked primary panes on mobile.",
+    "failure_if_violated": "Users cannot tell a message was sent or stop queued work; late chunks/results can revive stopped runs, and diagnostic navigation requires repeated scrolling.",
+    "canonical_evidence": "tests/run-control.test.ts; tests/browser/workbench-ui.spec.ts",
+    "decision_status": "accepted",
+    "verification_status": "63 Node tests and 13 Chromium tests including live OpenAI/TypeSafe; production build and static architecture checks. Run-control and UI regression tests verify Stop, delegation, archive restore, mobile navigation and iframe preservation."
   }
 ]

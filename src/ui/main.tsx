@@ -6,6 +6,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import type { WorkerPortLike } from "../protocol/types.ts";
+import { DEFAULT_BROWSER_PROVIDER, DEFAULT_BROWSER_SERVICES } from "./service-presets.ts";
 import { VelesAppClient } from "./app-client.ts";
 import { VelesWorkbenchApp } from "./VelesWorkbenchApp.tsx";
 
@@ -14,11 +15,11 @@ const worker = new Worker(
   { type: "module" },
 );
 
-const client = new VelesAppClient(worker as unknown as WorkerPortLike, {
-  providerId: "veles-demo",
-  baseUrl: "local://demo-comet",
-  model: "comet-counter-v1",
-});
+const client = new VelesAppClient(
+  worker as unknown as WorkerPortLike,
+  DEFAULT_BROWSER_PROVIDER,
+  DEFAULT_BROWSER_SERVICES,
+);
 
 const rootEl = document.getElementById("root");
 if (rootEl) {

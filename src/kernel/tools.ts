@@ -1876,7 +1876,8 @@ export function createSubagentDelegationTool(
         required: ["task"],
       },
     },
-    async handler(args, store, _signal, context) {
+    async handler(args, store, signal, context) {
+      signal?.throwIfAborted();
       const task = nonEmptyString(args.task);
       if (!task) {
         throw new Error("ERR_DELEGATE_EMPTY_TASK: 'task' must be a non-empty string");
@@ -1914,6 +1915,7 @@ export function createSubagentDelegationTool(
           model: "gpt-4o-mini",
         };
 
+      signal?.throwIfAborted();
       await agentManager.createSession({
         id: childSessionId,
         parentSessionId: parentId,
@@ -1925,7 +1927,8 @@ export function createSubagentDelegationTool(
       });
 
       const framedPrompt = `[Subagent Role: ${role}]\nTask: ${task}`;
-      const outcome = await agentManager.runWithId(childSessionId, framedPrompt);
+      signal?.throwIfAborted();
+      const outcome = await agentManager.runWithId(childSessionId, framedPrompt, undefined, signal);
       return {
         outputText: JSON.stringify({
           childSessionId,

@@ -184,6 +184,13 @@ export class InMemoryJournalBackend implements JournalStorageBackend {
 }
 
 export class WorkspaceKernelStore {
+  private readonly commitListeners = new Set<(record: RunJournalRecord) => void>();
+
+  public onCommit(listener: (record: RunJournalRecord) => void): () => void {
+    this.commitListeners.add(listener);
+    return () => { this.commitListeners.delete(listener); };
+  }
+
   private readonly journalBackend: JournalStorageBackend;
   private readonly blobStore: ContentAddressedBlobStore;
   private readonly lockProvider?: LockProvider;
@@ -525,6 +532,10 @@ export class WorkspaceKernelStore {
 
     // Step 2: Commit metadata + journal record + updated file tree atomically
     await this.journalBackend.commitAtomic(wsId, nextMeta, record, tree);
+    for (const listener of this.commitListeners) {
+      // A detached view must never turn a successful durable commit into failure.
+      try { listener(record); } catch { /* The subscriber owns delivery failures. */ }
+    }
     return record;
   }
 

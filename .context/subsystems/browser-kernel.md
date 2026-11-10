@@ -20,8 +20,8 @@
 | `src/inference/openai-compatible.ts` | `OpenAICompatibleAdapter` (SSE chunk parser, `tool_calls` wire serialization, tool call delta accumulation, `AbortSignal`, provider/model snapshot isolation) |
 | `src/ui/app-client.ts` | `VelesAppClient` (zero-kernel-import `MessagePort` UI client for workspace init, model selection, `selectServiceConfig`, run execution, approval resolution, uncertain tool resolution, chaos simulation, `preview/index.html`-aware preview mounting, and bundle export/import) |
 | `src/ui/preview-sandbox.ts` | `PreviewSandboxHost` & `compileMultiFileSrcdoc` (`<iframe sandbox="allow-scripts">` without `allow-same-origin`, multi-file relative CSS/JS/SVG asset inlining including `scripts/` and basename fallback, `window.veles.kv`/`log`/`sensors` capability bridge, opt-in sensor forwarding, generation-fenced `postMessage` diagnostics, `dispose()` teardown) |
-| `src/ui/WorkbenchLayout.tsx` | `WorkbenchLayout` & `ResizablePaneDivider` (3-pane CSS-variable resizable shell with pointer capture and `blur`/`pagehide`/`visibilitychange` release) |
-| `src/ui/VelesWorkbenchApp.tsx` | `VelesWorkbenchApp` (Top Authority Bar + `ServiceConfigPanel`, Left OPFS File Tree + Monotonic Run Journal + Chaos Simulator, Center COMET Stream + 4-Stage Stepper + Approval/Uncertain-Outcome Gates, Right SHA-256 Code Inspector + Live Sandboxed Preview + `PreviewBridgeToolbar`) |
+| `src/ui/WorkbenchLayout.tsx` | `WorkbenchLayout` & `ResizablePaneDivider` (two-pane CSS-variable resizable shell with pane expansion, mobile stacking, keyboard resizing, with pointer capture and `blur`/`pagehide`/`visibilitychange` release) |
+| `src/ui/VelesWorkbenchApp.tsx` | `VelesWorkbenchApp` (workspace actions beside the selector, one Services editor with telemetry, Files/Journal popovers, chronological ChatTimeline with approval/uncertainty controls and Stop, exclusive file-or-record inspector, stable sandboxed preview) |
 | `src/ui/main.tsx` | `mountVelesWorkbench` (main-thread Vite entrypoint spawning `worker-entry.ts` as a `MessagePort` Worker) |
 | `tests/kernel-storage.test.ts` | Simulated reload, observer writes, quota rollback, corrupt archives, IndexedDB `tx.oncomplete` & OPFS staging rollback |
 | `tests/kernel-runtime.test.ts` | SSE streaming, COMET tool loop (`KERN-INV-01`), Scenarios 1–4 crash recovery (`KERN-INV-02`), Scenario 9 provider isolation, 4-Layer Tiered `ContextBuilder`, `AgentSession` & `AgentManager` isolation |
@@ -30,12 +30,12 @@
 | `tests/worker-bridge-e2e.test.ts` | Full `MessagePort` release journey (`VelesAppClient` <-> `KernelWorkerHost`), all 10 acceptance scenarios, and `bootBrowserKernelWorker` + Chaos Simulator verification |
 | `tests/multimodal-subagent.test.ts` | Multimodal `workspace.inspect_image` `image_url` wire serialization, `agent.delegate` / `agent.spawn` parent-to-child subagent spawning with custom model & recursion guard, `image.generate` / `image.transform` durable OPFS sprite generation, repeated-error loop guard (`LOOP_GUARD_TRIGGERED`), and `registerGatewayToolSpecs` merging |
 | `tests/harness-slices.test.ts` | Multi-tool batch execution (`executeToolCallBatch` + mid-batch approval pause/resume), OPFS `sha256` `[DRIFT NOTE]` annotations, `VelesHarnessRouter` Tier-0/Tier-1 `"undecided"` fallback + `harnessRouting` provenance checkpoints, `workspace.edit_file`, and `(generation, workspaceSeq)` preview diagnostic fencing |
-| `tests/browser/workbench.spec.ts` & `tests/browser/boundaries.spec.ts` | Playwright Chromium E2E suites verifying multi-tab `navigator.locks`, IndexedDB/OPFS persistence across `page.reload()`, `<iframe sandbox="allow-scripts">` isolation, Chaos Simulator UI, protected worker/proxy boundaries, and live OpenAI `gpt-4o` + TypeSafe System One execution |
+| `tests/browser/workbench.spec.ts` & `tests/browser/boundaries.spec.ts` | Playwright Chromium E2E suites verifying multi-tab `navigator.locks`, IndexedDB/OPFS persistence across `page.reload()`, `<iframe sandbox="allow-scripts">` isolation, immediate chat submission, Stop, mobile navigation and pane fullscreen, protected worker/proxy boundaries, and live OpenAI `gpt-4o` + TypeSafe System One execution |
 
 All fifty kernel, inference, session, tool, preview, multimodal, harness, gateway, and E2E `MessagePort` tests across
 `tests/protocol.test.ts` (5/5), `tests/kernel-storage.test.ts` (5/5), `tests/kernel-runtime.test.ts` (5/5),
 `tests/kernel-tools-preview.test.ts` (4/4), `tests/multimodal-subagent.test.ts` (5/5), `tests/harness-slices.test.ts` (16/16), `tests/gateway.test.ts` (4/4), and
-`tests/worker-bridge-e2e.test.ts` (6/6) pass (50/50), alongside all ten Chromium Playwright E2E tests in `tests/browser/workbench.spec.ts` (6/6) and `tests/browser/boundaries.spec.ts` (4/4).
+`tests/worker-bridge-e2e.test.ts` (6/6) and `tests/run-control.test.ts` (13/13) pass (63/63), alongside all 13 Chromium Playwright E2E tests in `tests/browser/workbench.spec.ts` (6/6), `tests/browser/workbench-ui.spec.ts` (3/3), and `tests/browser/boundaries.spec.ts` (4/4).
 
 ## Public seams
 
@@ -85,4 +85,69 @@ rtk proxy npm test
 rtk proxy npm run test:browser
 ```
 
-Verified: 50/50 Node application tests and 10/10 Chromium tests across `tests/browser/workbench.spec.ts` and `tests/browser/boundaries.spec.ts` (8 offline regressions plus live OpenAI SSE/tool/OPFS/preview and TypeSafe System One specialist classification), alongside `npm run build` and static architecture validation (`DL-0004`, `DL-0005`, `DL-0006`).
+Prior specialist-capsule milestone: 50/50 Node application tests and 10/10 Chromium tests across `tests/browser/workbench.spec.ts` and `tests/browser/boundaries.spec.ts` (8 offline regressions plus live OpenAI SSE/tool/OPFS/preview and TypeSafe System One specialist classification), alongside `npm run build` and static architecture validation (`DL-0004`, `DL-0005`, `DL-0006`).
+
+## Interaction and cancellation contract (DL-0007, 2026-11-11)
+
+- **Ownership:** Worker/store still own all durable state. `WorkspaceKernelStore.onCommit`
+  emits only after `commitAtomic` succeeds. `KernelWorkerHost` forwards typed
+  `JOURNAL_COMMITTED` records; UI listeners cannot turn a successful commit into a
+  storage failure. Disposal removes the subscription.
+- **Presentation:** `chat-timeline.ts` groups root turns by selected session,
+  includes descendant records in expandable details, and honors deleted-run
+  tombstones. `ChatTimeline.tsx` shows tools according to observed intent/dispatch/result
+  records, rather than claiming every acknowledgement stage is already complete.
+  `WorkspaceBrowsers.tsx` is a searchable, modeless Files/Journal popover with
+  outside-click/Escape dismissal and focus restoration. Selecting a file clears
+  journal selection; selecting a record replaces file contents in the inspector.
+- **Submission:** `VelesAppClient.pendingUserTurn` is ephemeral and visibly pending;
+  the committed RunCreated record replaces it. Failure keeps the text available
+  without inventing durable history. Active requests prevent overlapping submissions.
+  Live journal records do not replace the full file snapshot: later responses
+  hydrate files while retaining newer journal events. Explicit archive restore
+  resets this monotonic-response fence because restoring an older journal is valid.
+- **Stop:** `abort.ts::awaitWithAbort` settles local waits even for an adapter that
+  ignores abort and handles late rejection. The same signal reaches inference,
+  optional routing/classifier transport, tools and delegated child runs.
+  Guards before dispatch, subsequent batch calls, routing checkpoints and result
+  commit prevent late continuations from creating new work. Previously committed
+  files remain. A final transaction already committing when Stop arrives may win.
+- **External outcomes:** `run-cancellation.ts::uncertainRunIds` follows chronological
+  parent-session ownership within this turn. Dispatched non-idempotent parent or
+  descendant effects produce `RunInterrupted:uncertain_tool_outcome` with affected
+  run IDs. Resolution remains explicit. Stop cannot undo a remote side effect.
+- **Run identity:** Displayed run state comes from the selected session's own
+  journal tail, rather than `metadata.activeRunId` (which a child can overwrite).
+  Worker tracks active run requests; workspace switches, deletion and import
+  cancel and settle them before changing the store. Client view revisions reject
+  old run responses after navigation. Uncertainty resolution validates the target
+  run's journal tail, including when a child was the last metadata writer.
+- **Lifetime:** Fullscreen means filling the work area while retaining the global
+  header. Hidden panes and preview tabs remain mounted, preserving iframe state.
+  Interactive chat cards are deferred and must have independent sandbox lifetimes.
+
+Verification: `tests/run-control.test.ts` covers live MessagePort commits, failed
+submission, session/child projection, quota notification ordering, uncooperative
+inference/tools, classifier abort, delegated uncertainty, navigation and final-commit
+races. `tests/browser/workbench-ui.spec.ts` exercises immediate submission/Stop,
+approval cancellation, keyboard focus, mobile layout, exclusive inspection and
+iframe preservation. Existing browser/provider, recovery, permissions and
+storage tests remain in the release checks.
+
+### Header, service defaults and preview sizing
+
+`src/ui/service-presets.ts` owns browser provider presets and environment-derived
+credentials. `main.tsx` explicitly starts with OpenAI `gpt-4o` and TypeSafe
+`jev-1.14.0`; the protocol's non-UI defaults remain deterministic. Services has
+the only provider/model/key editor, including the optional offline Demo preset.
+Changing providers or router engines selects the corresponding service's credential
+rather than forwarding another provider's key.
+
+New/Delete/Export/Import are next to the workspace selector. The gear opens Services,
+which also owns workspace telemetry. The Services overlay does not resize the preview.
+The inspector's preview flex chain uses zero minimum height; the iframe fills its
+container, and the console is collapsed until opened. Toggling diagnostics changes
+available viewport size without remounting the iframe. Code/journal contents scroll
+inside their own view. Chromium checks exercise mobile iframe height, console
+expansion/state preservation, provider defaults, observer controls and workspace
+creation/deletion through their new header positions.

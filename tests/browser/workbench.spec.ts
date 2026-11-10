@@ -1,10 +1,14 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { configureOfflineRun, expectWorkspaceStatus } from "./workbench-helpers.ts";
 
 test("executes live browser-only TypeSafe specialist classification through the frontend proxy", async ({ page }) => {
   test.setTimeout(60_000);
   await page.goto("/");
-  await page.getByRole("button", { name: "⚙️ Services", exact: true }).click();
-  await page.locator("#svc-decision-mode").selectOption("typesafe");
+  await page.getByRole("button", { name: "Services", exact: true }).click();
+  await expect(page.locator("#svc-decision-mode")).toHaveValue("typesafe");
+  await expect(page.locator("#svc-decision-model")).toHaveValue("jev-1.14.0");
+  await expect(page.locator("#svc-chat-provider")).toHaveValue("openai");
+  await expect(page.locator("#svc-chat-model")).toHaveValue("gpt-4o");
   const configured = await page.locator("#svc-decision-key").evaluate(
     (input) => (input as HTMLInputElement).value.length > 10,
   );
@@ -89,25 +93,23 @@ async function installBrokenPreviewProvider(context: BrowserContext, approvalPat
 
 async function startBrokenPreview(page: Page) {
   await page.goto("/");
-  await page.locator("#provider-select").selectOption({ index: 1 });
+  await configureOfflineRun(page, "openai");
   await page.locator(".prompt-bar input[type='text']").fill("Build a broken preview for the regression fixture");
   await page.getByRole("button", { name: "Run Prompt" }).click();
   await expect(page.locator(".console-box")).toContainText("still broken 0");
 }
 
-test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB, OPFS, & Sandboxed Iframe)", () => {
+test.describe("Veles Browser Workbench E2E (Real Chromium Web Locks, IDB, OPFS, & Sandboxed Iframe)", () => {
   test("executes Counter App run, approval gate, sandboxed iframe postMessage, and persists across page.reload() (Scenarios 3 & 8)", async ({
     page,
   }) => {
     await page.goto("/");
 
-    // 1. Verify Top Authority Bar acquires Web Locks Leader Lease on fresh workspace
-    const toolbar = page.getByRole("banner", {
-      name: "System Authority and Telemetry Bar",
-    });
-    await expect(toolbar).toContainText("Workspace: Alpha");
-    await expect(toolbar).toContainText("ReadWrite_Leader");
-    await expect(toolbar).toContainText("Head Seq: #0");
+    // Workspace controls are always accessible; telemetry is grouped in Services.
+    await configureOfflineRun(page);
+    await expect(page.getByLabel("Switch Workspace")).toContainText("Alpha");
+    await expectWorkspaceStatus(page, "ReadWrite_Leader");
+    await expectWorkspaceStatus(page, "Head Seq: #0");
 
     // 2. Run built-in veles-demo Counter App flow; pauses at awaiting_approval for workspace.delete_file
     const promptBox = page.locator(".prompt-bar input[type='text']");
@@ -120,14 +122,18 @@ test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB,
     await expect(approvalGate).toContainText("obsolete.txt");
 
     // Both index.html and obsolete.txt are staged in OPFS before approval
+    await page.getByRole("button", { name: "Browse files", exact: true }).click();
     await expect(page.locator(".item-row", { hasText: "index.html" })).toBeVisible();
     await expect(page.locator(".item-row", { hasText: "obsolete.txt" })).toBeVisible();
+    await page.getByRole("button", { name: "Close browser" }).click();
 
     // 3. Approve deletion -> completes run, removes obsolete.txt, and mounts isolated preview
     await approvalGate.getByRole("button", { name: /Approve Execution/i }).click();
     await expect(approvalGate).toBeHidden();
     await expect(page.locator(".pane-header", { hasText: "State: completed" })).toBeVisible();
+    await page.getByRole("button", { name: "Browse files", exact: true }).click();
     await expect(page.locator(".item-row", { hasText: "obsolete.txt" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Close browser" }).click();
 
     // 4. Verify <iframe sandbox="allow-scripts"> isolation (SEC-INV-01) and opaque-origin postMessage
     const previewIframe = page.locator(".preview-frame-container iframe");
@@ -144,76 +150,58 @@ test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB,
       "Counter incremented to 43",
     );
 
+    await page.screenshot({ path: "node_modules/.cache/veles-desktop-workbench.png" });
+
     // 4b. Switch between Code / Journal and Live Preview -> verify live iframe stays visible & Remount Preview works
-    await page.getByRole("button", { name: "Code / Journal" }).click();
+    await page.getByRole("button", { name: "Code", exact: true }).click();
     await page.getByRole("button", { name: /Live Preview/i }).click();
     await expect(frame.locator("#count-val")).toHaveText("43");
     await page.getByRole("button", { name: "Remount Preview" }).click();
     await expect(frame.locator("#count-val")).toHaveText("42");
 
     // 4c. Create a second workspace, verify full isolation (0 files, Head Seq #0), and delete it to return to Alpha
+      await page.getByRole("button", { name: "New workspace", exact: true }).click();
     await page.getByLabel("New Workspace Name").fill("Sandbox Beta");
-    await page.getByRole("button", { name: "+ New Workspace" }).click();
-    await expect(toolbar).toContainText("Workspace: Sandbox Beta");
-    await expect(toolbar).toContainText("Head Seq: #0");
-    await expect(page.locator(".pane-header", { hasText: "0 files" })).toBeVisible();
-    await page.getByRole("button", { name: /Delete/i }).click();
-    await expect(toolbar).toContainText("Workspace: Alpha");
+    await page.getByRole("button", { name: "Create workspace", exact: true }).click();
+    await expect(page.getByLabel("Switch Workspace")).toContainText("Sandbox Beta");
+    await expectWorkspaceStatus(page, "Head Seq: #0");
+    await page.getByRole("button", { name: "Browse files", exact: true }).click();
+    await expect(page.getByRole("button", { name: "📁 Files (0)" })).toBeVisible();
+    await page.getByRole("button", { name: "Close browser" }).click();
+      await page.getByRole("button", { name: "Delete workspace", exact: true }).click();
+    await expect(page.getByLabel("Switch Workspace")).toContainText("Alpha");
 
     // 5. Scenario 3: Reload page and verify IndexedDB journal + OPFS index.html persist
     await page.reload();
-    await expect(toolbar).toContainText("ReadWrite_Leader");
-    await expect(toolbar).not.toContainText("Head Seq: #0");
+    await expectWorkspaceStatus(page, "ReadWrite_Leader");
+    await page.getByRole("button", { name: "Services", exact: true }).click();
+    await expect(page.getByLabel("Workspace status")).not.toContainText("Head Seq: #0");
+    await page.getByRole("button", { name: "✕ Close Services" }).click();
+    await page.getByRole("button", { name: "Browse files", exact: true }).click();
     await expect(page.locator(".item-row", { hasText: "index.html" })).toBeVisible();
+    await page.getByRole("button", { name: "Browse journal", exact: true }).click();
     await expect(page.locator(".item-row", { hasText: "RunCompleted" })).toBeVisible();
   });
 
-  test("enforces Multi-Tab Web Locks Lease Authority & Chaos Simulator recovery (Scenarios 1, 4, 5, 6)", async ({
+  test("enforces Multi-Tab Web Locks lease authority without exposing chaos controls", async ({
     context,
   }) => {
     const leaderPage = await context.newPage();
     await leaderPage.goto("/");
 
-    const leaderToolbar = leaderPage.getByRole("banner", {
-      name: "System Authority and Telemetry Bar",
-    });
-    await expect(leaderToolbar).toContainText("ReadWrite_Leader");
+    await expectWorkspaceStatus(leaderPage, "ReadWrite_Leader");
 
     // Open a second tab in the same BrowserContext -> navigator.locks demotes Tab 2 to ReadOnly_Observer
     const observerPage = await context.newPage();
     await observerPage.goto("/");
 
-    const observerToolbar = observerPage.getByRole("banner", {
-      name: "System Authority and Telemetry Bar",
-    });
-    await expect(observerToolbar).toContainText("ReadOnly_Observer");
+    await expectWorkspaceStatus(observerPage, "ReadOnly_Observer");
     await expect(
       observerPage.getByRole("button", { name: "Run Prompt" }),
     ).toBeDisabled();
     await observerPage.close();
 
-    // Trigger Scenario 6 Chaos: Quota Full alert banner without corrupting Head Seq
-    await leaderPage
-      .getByRole("button", { name: /Simulate Quota Full/i })
-      .click();
-    await expect(leaderPage.locator(".quota-error-banner")).toContainText(
-      "ERR_STORAGE_QUOTA_EXCEEDED",
-    );
-
-    // Trigger Scenario 4 Chaos: Gateway Restart Mid-Tool -> uncertain_tool_outcome banner
-    await leaderPage
-      .getByRole("button", { name: /Gateway Restart Mid-Tool/i })
-      .click();
-    const uncertainAlert = leaderPage.locator(".interrupt-banner", {
-      hasText: "uncertain_tool_outcome",
-    });
-    await expect(uncertainAlert).toBeVisible();
-
-    // Operator resolves uncertain tool outcome via Cancel Run -> transitions to cancelled
-    await uncertainAlert.getByRole("button", { name: "Cancel Run" }).click();
-    await expect(
-      leaderPage.locator(".pane-header", { hasText: "State: cancelled" }),
-    ).toBeVisible();
+    await expect(leaderPage.getByRole("button", { name: /Simulate Quota|Gateway Restart|Drop Stream/i })).toHaveCount(0);
   });
 
   test("allows one automatic repair per activation and permits an explicit retry", async ({ page, context }) => {
@@ -247,14 +235,14 @@ test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB,
     test.setTimeout(60_000);
     await page.goto("/");
 
-    // Select openai preset in the Top Authority Bar
-    const providerSelect = page.locator("#provider-select");
-    await providerSelect.selectOption({ index: 1 });
-
-    const apiKeyInput = page.getByLabel("Provider API Key");
-    await expect(apiKeyInput).toBeVisible();
-    const keyVal = await apiKeyInput.inputValue();
-    expect(keyVal.length).toBeGreaterThan(10);
+    // Verify the production defaults and environment credentials in the one service editor.
+    await page.getByRole("button", { name: "Services", exact: true }).click();
+    await expect(page.locator("#svc-chat-provider")).toHaveValue("openai");
+    await expect(page.locator("#svc-chat-model")).toHaveValue("gpt-4o");
+    await expect(page.locator("#svc-decision-mode")).toHaveValue("typesafe");
+    const apiKeyInput = page.locator("#svc-chat-key");
+    expect((await apiKeyInput.inputValue()).length).toBeGreaterThan(10);
+    await page.getByRole("button", { name: "✕ Close Services" }).click();
 
     // Send a deterministic prompt to OpenAI instructing it to write index.html in the workspace
     const promptInput = page.locator(".prompt-bar input[type='text']");
@@ -269,15 +257,19 @@ test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB,
     ).toBeVisible({ timeout: 45_000 });
 
     // Verify OPFS file tree and IndexedDB journal records
+    await page.getByRole("button", { name: "Browse files", exact: true }).click();
     await expect(
       page.locator(".item-row", { hasText: "index.html" }),
     ).toBeVisible();
+    await page.getByRole("button", { name: "Browse journal", exact: true }).click();
     await expect(
       page.locator(".item-row", { hasText: "ToolResultCommitted" }),
     ).toBeVisible();
     await expect(
       page.locator(".item-row", { hasText: "RunCompleted" }),
     ).toBeVisible();
+
+    await page.getByRole("button", { name: "Close browser" }).click();
 
     // Verify live sandboxed iframe rendered the HTML written by OpenAI
     const frame = page.frameLocator(".preview-frame-container iframe");
@@ -286,24 +278,30 @@ test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB,
     );
 
     // Inspect the durable records through the workbench's existing journal view.
-    await page.getByRole("button", { name: "Code / Journal" }).click();
+    await page.getByRole("button", { name: "Code", exact: true }).click();
     const journalRecord = page.locator(".section-box").filter({ hasText: "Journal Record #" }).locator("pre");
+    await page.getByRole("button", { name: "Browse journal", exact: true }).click();
     const checkpoints = page.locator(".item-row", { hasText: "CheckpointCommitted" });
+    const checkpointCount = await checkpoints.count();
     let requestTokens = 0;
     let routingSeen = false;
-    for (let index = 0; index < await checkpoints.count(); index += 1) {
+    for (let index = 0; index < checkpointCount; index += 1) {
+      if (index > 0) await page.getByRole("button", { name: "Browse journal", exact: true }).click();
       await checkpoints.nth(index).click();
       const checkpoint = JSON.parse(await journalRecord.innerText());
       if (checkpoint.payload.inferenceUsage) requestTokens = checkpoint.payload.inferenceUsage.totalTokens;
       if (checkpoint.payload.harnessRouting) {
-        expect(checkpoint.payload.harnessRouting.source).toBe("tier0_deterministic");
-        expect(checkpoint.payload.harnessRouting.configuredMode).toBe("tier0-only");
-        expect(checkpoint.payload.harnessRouting.fallbackReason).toBe("tier0_only");
+        const routing = checkpoint.payload.harnessRouting;
+        expect(routing.configuredMode).toBe("typesafe");
+        expect(["tier0_deterministic", "tier1_classifier"]).toContain(routing.source);
+        if (routing.source === "tier1_classifier") expect(routing.specialistIds.length).toBeGreaterThan(0);
+        else expect(routing.fallbackReason).toBeTruthy();
         routingSeen = true;
       }
     }
     expect(requestTokens).toBeGreaterThan(0);
     expect(routingSeen).toBe(true);
+    await page.getByRole("button", { name: "Browse journal", exact: true }).click();
     await page.locator(".item-row", { hasText: "RunCompleted" }).click();
     const completed = JSON.parse(await journalRecord.innerText());
     expect(completed.payload.durationMs).toBeGreaterThan(0);

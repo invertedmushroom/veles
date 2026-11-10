@@ -1,15 +1,14 @@
 /**
  * @module SYS-UI/VelesWorkbenchApp
- * 3-Pane Browser Workbench + Top Authority Bar + Chaos Simulator.
+ * Chat workbench with floating workspace browsers and isolated preview.
  * Communicates with the Web Worker Kernel strictly via `VelesAppClient` (`MessagePort`)
  * and renders generated HTML/JS inside `PreviewSandboxHost` (`<iframe sandbox="allow-scripts">`).
  * Zero imports from `src/kernel/**`, `IndexedDB`, or `OPFS` (`!INVARIANT [Coupling_Cohesion_Law]`).
  * Cyclomatic complexity V(G) <= 10 per function.
  */
-import { useEffect, useRef, useState } from "react";
-import { TYPESAFE_SYSTEM_ONE_ENDPOINT } from "../protocol/types.ts";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { DECISION_MODE_PRESETS, PROVIDER_PRESETS } from "./service-presets.ts";
 import type {
-  ChatTurnMessage,
   DecisionServiceConfigSpec,
   DecisionServiceMode,
   ImageServiceMode,
@@ -29,86 +28,11 @@ import {
   type SandboxEnvironmentLike,
   type SandboxIframeLike,
 } from "./preview-sandbox.ts";
-import { ThreePaneWorkbench } from "./WorkbenchLayout.tsx";
+import { WorkbenchLayout, type ExpandedPane } from "./WorkbenchLayout.tsx";
+import { ChatTimeline } from "./ChatTimeline.tsx";
+import { WorkspaceBrowser, type BrowserPanel } from "./WorkspaceBrowsers.tsx";
+import { isActiveRun, type PendingUserTurn } from "./app-client.ts";
 import "./workbench.css";
-
-declare const __VELES_OPENAI_KEY__: string | undefined;
-declare const __VELES_OPENROUTER_KEY__: string | undefined;
-declare const __VELES_TYPESAFE_KEY__: string | undefined;
-declare const __VELES_LAYA_URL__: string | undefined;
-
-const ENV_OPENAI_KEY =
-  typeof __VELES_OPENAI_KEY__ === "string" && __VELES_OPENAI_KEY__.length > 0
-    ? __VELES_OPENAI_KEY__
-    : undefined;
-
-const ENV_OPENROUTER_KEY =
-  typeof __VELES_OPENROUTER_KEY__ === "string" &&
-  __VELES_OPENROUTER_KEY__.length > 0
-    ? __VELES_OPENROUTER_KEY__
-    : undefined;
-
-const ENV_TYPESAFE_KEY =
-  typeof __VELES_TYPESAFE_KEY__ === "string" &&
-  __VELES_TYPESAFE_KEY__.length > 0
-    ? __VELES_TYPESAFE_KEY__
-    : undefined;
-
-const ENV_LAYA_URL =
-  typeof __VELES_LAYA_URL__ === "string" && __VELES_LAYA_URL__.length > 0
-    ? __VELES_LAYA_URL__
-    : "http://127.0.0.1:11434/v1/decisions";
-
-const DECISION_MODE_PRESETS: Record<
-  DecisionServiceMode,
-  { readonly label: string; readonly endpointUrl: string; readonly model: string }
-> = {
-  "tier0-only": {
-    label: "Tier-0 Deterministic Rules (0ms, $0)",
-    endpointUrl: "local://tier0-deterministic",
-    model: "deterministic-rules",
-  },
-  typesafe: {
-    label: "TypeSafe / Jev Decision API (jev-1.14.0)",
-    endpointUrl: TYPESAFE_SYSTEM_ONE_ENDPOINT,
-    model: "jev-1.14.0",
-  },
-  "openai-decisions": {
-    label: "OpenAI Decisions API (gpt-6-luna)",
-    endpointUrl: "https://api.openai.com/v1/decisions",
-    model: "gpt-6-luna",
-  },
-  "local-laya": {
-    label: "Local Laya Decision Server (laya-latest)",
-    endpointUrl: ENV_LAYA_URL,
-    model: "laya-latest",
-  },
-};
-
-const PROVIDER_PRESETS: readonly ProviderModelConfigSpec[] = [
-  {
-    providerId: "veles-demo",
-    baseUrl: "local://demo-comet",
-    model: "comet-counter-v1",
-  },
-  {
-    providerId: "openai",
-    baseUrl: "https://api.openai.com/v1",
-    model: "gpt-4o",
-    apiKey: ENV_OPENAI_KEY,
-  },
-  {
-    providerId: "openrouter",
-    baseUrl: "https://openrouter.ai/api/v1",
-    model: "anthropic/claude-3.7-sonnet",
-    apiKey: ENV_OPENROUTER_KEY,
-  },
-  {
-    providerId: "ollama",
-    baseUrl: "http://localhost:11434/v1",
-    model: "qwen2.5-coder:7b",
-  },
-];
 
 function createDomSandboxEnvironment(
   getContainer: () => HTMLElement | null,
@@ -158,25 +82,6 @@ function createDomSandboxEnvironment(
   };
 }
 
-function classifyFolderGroup(relPath: string): string {
-  if (relPath.startsWith("preview/") || relPath.endsWith(".html")) {
-    return "🎨 preview/";
-  }
-  if (
-    relPath.startsWith("assets/") ||
-    /\.(svg|png|jpg|jpeg|webp|gif|css)$/i.test(relPath)
-  ) {
-    return "🖼️ assets/";
-  }
-  if (relPath.startsWith("scripts/") || /\.(js|ts|mjs)$/i.test(relPath)) {
-    return "⚙️ scripts/";
-  }
-  if (relPath.startsWith("notes/") || /\.(md|txt|json)$/i.test(relPath)) {
-    return "📋 notes/";
-  }
-  return "📁 workspace/";
-}
-
 function ChatServiceCard({
   provider,
   isObserver,
@@ -191,6 +96,18 @@ function ChatServiceCard({
       <div className="service-card-title">
         <span>🧠 1. Chat / Reasoning LLM</span>
         <span className="hash-badge">{provider.providerId}</span>
+      </div>
+      <div className="service-field-row">
+        <label className="service-label" htmlFor="svc-chat-provider">Provider</label>
+        <select id="svc-chat-provider" className="service-input" disabled={isObserver} value={provider.providerId}
+          onChange={(event) => {
+            const preset = PROVIDER_PRESETS.find((entry) => entry.providerId === event.target.value);
+            if (preset) onChangeProvider({ ...preset });
+          }}>
+          {PROVIDER_PRESETS.map((preset) => <option key={preset.providerId} value={preset.providerId}>
+            {preset.providerId === "veles-demo" ? "Demo (offline)" : preset.providerId}
+          </option>)}
+        </select>
       </div>
       <div className="service-field-row">
         <label className="service-label" htmlFor="svc-chat-base-url">
@@ -253,8 +170,7 @@ function DecisionServiceCard({
 }) {
   const handleModeChange = (mode: DecisionServiceMode) => {
     const preset = DECISION_MODE_PRESETS[mode];
-    const nextKey =
-      mode === "typesafe" ? decision.apiKey || ENV_TYPESAFE_KEY : decision.apiKey;
+    const nextKey = preset.apiKey;
     onChangeDecision({
       ...decision,
       mode,
@@ -464,7 +380,7 @@ function MediaAndSearchServiceCard({
 }
 
 function ServiceConfigPanel({
-  provider,
+  provider, snap, persisted,
   serviceConfig,
   isObserver,
   onChangeProvider,
@@ -472,14 +388,32 @@ function ServiceConfigPanel({
   onClose,
 }: {
   readonly provider: ProviderModelConfigSpec;
+  readonly snap: WorkspaceStateSnapshot | null;
+  readonly persisted: boolean;
   readonly serviceConfig: ServiceCapabilitiesConfigSpec;
   readonly isObserver: boolean;
   readonly onChangeProvider: (next: ProviderModelConfigSpec) => void;
   readonly onChangeServiceConfig: (next: ServiceCapabilitiesConfigSpec) => void;
   readonly onClose: () => void;
 }) {
+  const panel = useRef<HTMLElement>(null);
+  const previousFocus = useRef(document.activeElement);
+  useEffect(() => {
+    panel.current?.querySelector("select")?.focus();
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); onClose(); }
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      if (previousFocus.current instanceof HTMLElement && previousFocus.current.isConnected) previousFocus.current.focus();
+    };
+  }, [onClose]);
+  const isLeader = snap?.leaseMode !== "ReadOnly_Observer";
   return (
     <section
+      id="service-config-panel"
+      ref={panel}
       className="service-config-drawer"
       aria-label="Veles Service Configuration Panel"
     >
@@ -508,6 +442,12 @@ function ServiceConfigPanel({
             onChangeServiceConfig({ ...serviceConfig, decision })
           }
         />
+        <div className="service-card" aria-label="Workspace status">
+          <div className="service-card-title">Workspace status · {snap?.title ?? "Initializing…"}</div>
+          <span className={`telemetry-pill ${isLeader ? "leader" : "observer"}`}>{isLeader ? "ReadWrite_Leader" : "ReadOnly_Observer (Locked by other tab)"}</span>
+          <span className="telemetry-pill">Head Seq: <strong>#{snap?.headSeq ?? 0}</strong> · {persisted ? "Persisted" : "Best-Effort"}</span>
+          <span className="telemetry-pill gateway">Gateway: <code>{(snap?.gatewayInstanceId ?? "browser-local-v1").slice(0, 18)}</code></span>
+        </div>
         <MediaAndSearchServiceCard
           serviceConfig={serviceConfig}
           isObserver={isObserver}
@@ -518,117 +458,17 @@ function ServiceConfigPanel({
   );
 }
 
-function TopAuthorityProviderActions({
-  provider,
-  isLeader,
-  showServicesPanel,
-  onSelectPreset,
-  onToggleServicesPanel,
-  onExport,
-  onImportJson,
-}: {
-  readonly provider: ProviderModelConfigSpec;
-  readonly isLeader: boolean;
-  readonly showServicesPanel: boolean;
-  readonly onSelectPreset: (preset: ProviderModelConfigSpec) => void;
-  readonly onToggleServicesPanel: () => void;
-  readonly onExport: () => void;
-  readonly onImportJson: () => void;
-}) {
-  return (
-    <div className="workspace-tool-actions">
-      <label htmlFor="provider-select" style={{ color: "#90a8a0" }}>
-        Provider/Model:
-      </label>
-      <select
-        id="provider-select"
-        value={`${provider.providerId}:${provider.model}`}
-        onChange={(ev) => {
-          const found = PROVIDER_PRESETS.find(
-            (p) => `${p.providerId}:${p.model}` === ev.target.value,
-          );
-          if (found) {
-            onSelectPreset({
-              ...found,
-              apiKey: found.apiKey ?? provider.apiKey,
-            });
-          }
-        }}
-      >
-        {PROVIDER_PRESETS.map((p) => (
-          <option
-            key={`${p.providerId}:${p.model}`}
-            value={`${p.providerId}:${p.model}`}
-          >
-            {p.providerId} / {p.model}
-          </option>
-        ))}
-      </select>
-      {provider.providerId !== "veles-demo" && (
-        <input
-          type="password"
-          aria-label="Provider API Key"
-          placeholder={
-            provider.providerId === "ollama"
-              ? "API Key (optional)"
-              : "API Key (sk-...)"
-          }
-          value={provider.apiKey ?? ""}
-          onChange={(ev) =>
-            onSelectPreset({ ...provider, apiKey: ev.target.value })
-          }
-          style={{
-            background: "#101c25",
-            color: "#dbe5e4",
-            border: "1px solid #30434b",
-            borderRadius: "4px",
-            padding: "4px 8px",
-            fontSize: "12px",
-            width: "145px",
-          }}
-        />
-      )}
-      <button
-        type="button"
-        className="wb-btn"
-        onClick={onToggleServicesPanel}
-        aria-expanded={showServicesPanel}
-        title="Configure Chat LLM, Decision API (TypeSafe / OpenAI / Laya), Image Service, and Web Search"
-      >
-        ⚙️ Services
-      </button>
-      <button type="button" onClick={onExport}>
-        Export Bundle (.json)
-      </button>
-      <button type="button" onClick={onImportJson} disabled={!isLeader}>
-        Import Bundle
-      </button>
-    </div>
-  );
-}
-
 function TopAuthorityBar({
-  snap,
-  provider,
-  persisted,
-  newWorkspaceName,
-  showServicesPanel,
-  onChangeNewWorkspaceName,
-  onSelectPreset,
-  onToggleServicesPanel,
-  onSwitchWorkspace,
-  onCreateWorkspace,
-  onDeleteWorkspace,
-  onExport,
-  onImportJson,
+  snap, newWorkspaceName, showServicesPanel, browserPanel,
+  onToggleBrowser, onChangeNewWorkspaceName, onToggleServicesPanel,
+  onSwitchWorkspace, onCreateWorkspace, onDeleteWorkspace, onExport, onImportJson,
 }: {
   readonly snap: WorkspaceStateSnapshot | null;
-  readonly provider: ProviderModelConfigSpec;
-  readonly persisted: boolean;
   readonly newWorkspaceName: string;
   readonly showServicesPanel: boolean;
+  readonly browserPanel: BrowserPanel | null;
+  readonly onToggleBrowser: (panel: BrowserPanel) => void;
   readonly onChangeNewWorkspaceName: (val: string) => void;
-  readonly onSelectPreset: (preset: ProviderModelConfigSpec) => void;
   readonly onToggleServicesPanel: () => void;
   readonly onSwitchWorkspace: (workspaceId: string, title?: string) => void;
   readonly onCreateWorkspace: () => void;
@@ -637,285 +477,58 @@ function TopAuthorityBar({
   readonly onImportJson: () => void;
 }) {
   const isLeader = snap?.leaseMode !== "ReadOnly_Observer";
-  const gwId = snap?.gatewayInstanceId ?? "browser-local-v1";
   const workspaces = snap?.workspaces ?? [];
+  const menu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const closeOutside = (event: PointerEvent) => {
+      if (menu.current && event.target instanceof Node && !menu.current.contains(event.target)) menu.current.open = false;
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && menu.current?.open) { menu.current.open = false; menu.current.querySelector("summary")?.focus(); }
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => { document.removeEventListener("pointerdown", closeOutside); document.removeEventListener("keydown", closeOnEscape); };
+  }, []);
 
-  return (
-    <header className="workspace-toolbar" aria-label="System Authority and Telemetry Bar">
-      <span className="workspace-brand">VELES</span>
-      <span className="telemetry-pill" title="Active User Workspace">
-        Workspace: <strong>{snap?.title ?? "Initializing..."}</strong>
-      </span>
-      <select
-        aria-label="Switch Workspace"
-        value={snap?.workspaceId ?? "ws-alpha"}
-        disabled={!isLeader}
-        onChange={(ev) => {
-          const found = workspaces.find((w) => w.workspaceId === ev.target.value);
-          onSwitchWorkspace(ev.target.value, found?.title);
-        }}
-        style={{
-          background: "#101c25",
-          color: "#dbe5e4",
-          border: "1px solid #30434b",
-          borderRadius: "4px",
-          padding: "3px 6px",
-          fontSize: "12px",
-        }}
-      >
-        {workspaces.length === 0 && (
-          <option value={snap?.workspaceId ?? "ws-alpha"}>
-            {snap?.title ?? "Alpha"}
-          </option>
-        )}
-        {workspaces.map((w) => (
-          <option key={w.workspaceId} value={w.workspaceId}>
-            {w.title}
-          </option>
-        ))}
-      </select>
-      <input
-        type="text"
-        aria-label="New Workspace Name"
-        placeholder="New workspace name..."
-        value={newWorkspaceName}
-        disabled={!isLeader}
-        onChange={(ev) => onChangeNewWorkspaceName(ev.target.value)}
-        onKeyDown={(ev) => {
-          if (ev.key === "Enter") {
-            ev.preventDefault();
-            onCreateWorkspace();
-          }
-        }}
-        style={{
-          background: "#101c25",
-          color: "#dbe5e4",
-          border: "1px solid #30434b",
-          borderRadius: "4px",
-          padding: "3px 6px",
-          fontSize: "12px",
-          width: "130px",
-        }}
-      />
-      <button
-        type="button"
-        className="wb-btn"
-        disabled={!isLeader}
-        onClick={onCreateWorkspace}
-        title="Create a brand-new isolated user workspace"
-      >
-        + New Workspace
-      </button>
-      <button
-        type="button"
-        className="wb-btn"
-        disabled={!isLeader}
-        onClick={onDeleteWorkspace}
-        title="Delete current workspace"
-      >
-        🗑 Delete
-      </button>
-      <span
-        className={`telemetry-pill ${isLeader ? "leader" : "observer"}`}
-        title="Web Locks Multi-Tab Authority (Scenario 5)"
-      >
-        {isLeader ? "🟢 ReadWrite_Leader" : "🟠 ReadOnly_Observer (Locked by other tab)"}
-      </span>
-      <span className="telemetry-pill" title="Monotonic IndexedDB Journal Sequence">
-        Head Seq: <strong>#{snap?.headSeq ?? 0}</strong> · {persisted ? "Persisted" : "Best-Effort"}
-      </span>
-      <span className="telemetry-pill gateway" title="Ephemeral Gateway Boot Identity">
-        Gateway: <code>{gwId.slice(0, 18)}</code>
-      </span>
-      <TopAuthorityProviderActions
-        provider={provider}
-        isLeader={isLeader}
-        showServicesPanel={showServicesPanel}
-        onSelectPreset={onSelectPreset}
-        onToggleServicesPanel={onToggleServicesPanel}
-        onExport={onExport}
-        onImportJson={onImportJson}
-      />
-    </header>
-  );
-}
-
-function LeftWorkspaceAndJournalPane({
-  snap,
-  selectedFile,
-  selectedRecord,
-  isObserver,
-  onSelectFile,
-  onSelectRecord,
-  onUploadFile,
-  onTriggerChaos,
-}: {
-  readonly snap: WorkspaceStateSnapshot | null;
-  readonly selectedFile: string | null;
-  readonly selectedRecord: RunJournalRecord | null;
-  readonly isObserver: boolean;
-  readonly onSelectFile: (path: string) => void;
-  readonly onSelectRecord: (rec: RunJournalRecord) => void;
-  readonly onUploadFile: (path: string, content: string | Uint8Array) => void;
-  readonly onTriggerChaos: (
-    scenario: "quota_exceeded" | "drop_stream_mid_inference" | "uncertain_tool_outcome",
-  ) => void;
-}) {
-  const filePaths = Object.keys(snap?.files ?? {}).sort();
-  const journal = [...(snap?.journal ?? [])].reverse();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  return (
-    <>
-      <div className="pane-header">
-        <span>1. WORKSPACE (OPFS) &amp; RUN JOURNAL (IDB)</span>
-        <span>{filePaths.length} files</span>
-      </div>
-      <div className="pane-body">
-        <div className="section-box">
-          <div className="section-title">
-            <span>📁 Content-Addressed Files (OPFS)</span>
-            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              <input
-                ref={fileInputRef}
-                type="file"
-                style={{ display: "none" }}
-                onChange={(ev) => {
-                  const file = ev.target.files?.[0];
-                  if (!file) return;
-                  const targetPath = `assets/${file.name}`;
-                  if (/\.(png|jpe?g|webp|gif|ico|woff2?|wasm|bin)$/i.test(file.name)) {
-                    void file.arrayBuffer().then((buf) => {
-                      onUploadFile(targetPath, new Uint8Array(buf));
-                    });
-                  } else {
-                    void file.text().then((txt) => {
-                      onUploadFile(targetPath, txt);
-                    });
-                  }
-                  ev.target.value = "";
-                }}
-              />
-              <button
-                type="button"
-                className="wb-btn"
-                disabled={isObserver}
-                onClick={() => fileInputRef.current?.click()}
-                style={{ padding: "2px 6px", fontSize: "11px" }}
-              >
-                + Upload File
-              </button>
-              <span>SHA-256</span>
-            </div>
-          </div>
-          <ul className="item-list">
-            {filePaths.length === 0 && (
-              <li className="item-row" style={{ color: "#7f9992" }}>
-                No committed files yet
-              </li>
-            )}
-            {filePaths.map((path) => {
-              const hash = snap?.fileHashes[path] ?? "";
-              const groupBadge = classifyFolderGroup(path);
-              return (
-                <li
-                  key={path}
-                  className={`item-row${selectedFile === path ? " active" : ""}`}
-                  onClick={() => onSelectFile(path)}
-                >
-                  <span>
-                    <small style={{ color: "#7f9992", marginRight: 6 }}>
-                      {groupBadge}
-                    </small>
-                    {path}
-                  </span>
-                  <span className="hash-badge">{hash.slice(0, 8)}…</span>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-
-        <div className="section-box" style={{ flex: 1, minHeight: 140 }}>
-          <div className="section-title">
-            <span>📜 Monotonic Run Journal (IndexedDB)</span>
-            <span>KERN-INV-01</span>
-          </div>
-          <ul className="item-list" style={{ maxHeight: 260 }}>
-            {journal.map((rec) => (
-              <li
-                key={rec.eventId}
-                className={`item-row${selectedRecord?.eventId === rec.eventId ? " active" : ""}`}
-                onClick={() => onSelectRecord(rec)}
-              >
-                <span>
-                  <strong>#{rec.seq}</strong> {rec.type}
-                </span>
-                <span className="hash-badge">{rec.committedState}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className="section-box">
-          <div className="section-title">
-            <span>💥 Chaos &amp; Resilience Simulator</span>
-            <span>Scenarios 1–6</span>
-          </div>
-          <div className="chaos-grid">
-            <button
-              type="button"
-              className="wb-btn"
-              disabled={isObserver}
-              onClick={() => onTriggerChaos("quota_exceeded")}
-            >
-              Simulate Quota Full (Scenario 6)
-            </button>
-            <button
-              type="button"
-              className="wb-btn"
-              disabled={isObserver}
-              onClick={() => onTriggerChaos("drop_stream_mid_inference")}
-            >
-              Drop Stream Mid-Inference (Scenarios 1 &amp; 3)
-            </button>
-            <button
-              type="button"
-              className="wb-btn"
-              disabled={isObserver}
-              onClick={() => onTriggerChaos("uncertain_tool_outcome")}
-            >
-              Gateway Restart Mid-Tool (Scenario 4)
-            </button>
-          </div>
-        </div>
-      </div>
-    </>
-  );
-}
-
-function ToolCallFourStageCard({
-  msg,
-}: {
-  readonly msg: ChatTurnMessage;
-}) {
-  return (
-    <div>
-      {msg.toolCalls?.map((tc) => (
-        <div key={tc.id} style={{ marginTop: 6 }}>
-          <div>
-            🔧 <strong>{tc.name}</strong> <code>{tc.argumentsJson}</code>
-          </div>
-          <div className="stage-stepper" aria-label="4-Stage Acknowledgement Progress">
-            <span className="stage-pip">1: ACCEPTED</span>
-            <span className="stage-pip">2: STARTED</span>
-            <span className="stage-pip">3: COMPLETED</span>
-            <span className="stage-pip">4: 💾 COMMITTED_BY_BROWSER</span>
-          </div>
-        </div>
-      ))}
+  return <header className="workspace-toolbar" aria-label="Workspace toolbar">
+    <span className="workspace-brand">VELES</span>
+    <div className="workspace-controls">
+    <select aria-label="Switch Workspace" value={snap?.workspaceId ?? "ws-alpha"} disabled={!isLeader}
+      onChange={(event) => {
+        const found = workspaces.find((workspace) => workspace.workspaceId === event.target.value);
+        onSwitchWorkspace(event.target.value, found?.title);
+      }}>
+      {workspaces.length === 0 && <option value={snap?.workspaceId ?? "ws-alpha"}>{snap?.title ?? "Alpha"}</option>}
+      {workspaces.map((workspace) => <option key={workspace.workspaceId} value={workspace.workspaceId}>{workspace.title}</option>)}
+    </select>
+      <details ref={menu} className="workspace-create" onToggle={(event) => {
+        if (event.currentTarget.open) event.currentTarget.querySelector("input")?.focus();
+      }}>
+        <summary className="wb-btn workspace-action" role="button" aria-label="New workspace" title="New workspace"
+          aria-disabled={!isLeader} onClick={(event) => { if (!isLeader) event.preventDefault(); }}>
+          <span aria-hidden="true">＋</span><span className="action-label">New</span>
+        </summary>
+        <form className="workspace-create-form" onSubmit={(event) => {
+          event.preventDefault(); onCreateWorkspace(); if (menu.current) menu.current.open = false;
+        }}>
+          <label htmlFor="new-workspace-name">Workspace name</label>
+          <input id="new-workspace-name" aria-label="New Workspace Name" placeholder="New workspace name…" value={newWorkspaceName} disabled={!isLeader}
+            onChange={(event) => onChangeNewWorkspaceName(event.target.value)} />
+          <button type="submit" disabled={!isLeader}>Create workspace</button>
+        </form>
+      </details>
+      <button type="button" className="workspace-action" aria-label="Delete workspace" title="Delete workspace" disabled={!isLeader} onClick={onDeleteWorkspace}><span aria-hidden="true">🗑</span><span className="action-label">Delete</span></button>
+      <button type="button" className="workspace-action" aria-label="Export workspace" title="Export workspace" onClick={onExport}><span aria-hidden="true">↥</span><span className="action-label">Export</span></button>
+      <button type="button" className="workspace-action" aria-label="Import workspace" title="Import workspace" disabled={!isLeader} onClick={onImportJson}><span aria-hidden="true">↧</span><span className="action-label">Import</span></button>
     </div>
-  );
+    <div className="browser-toggles">
+      <button type="button" data-browser-toggle aria-label="Browse files" title="Files" aria-expanded={browserPanel === "files"} onClick={() => onToggleBrowser("files")}>📁</button>
+      <button type="button" data-browser-toggle aria-label="Browse journal" title="Run journal" aria-expanded={browserPanel === "journal"} onClick={() => onToggleBrowser("journal")}>📜</button>
+    </div>
+    <button type="button" className="services-toggle" aria-label="Services" title="Services and workspace status"
+      aria-expanded={showServicesPanel} aria-controls="service-config-panel" onClick={onToggleServicesPanel}>⚙️</button>
+  </header>;
 }
 
 function ChatSessionSelectorBar({
@@ -986,9 +599,17 @@ function CenterRunStreamPane({
   onCreateChat,
   onDeleteRun,
   onApprove,
-  onResolveUncertain,
+  onResolveUncertain, pending, isBusy, isStopping, expanded, onExpand, onStop, onInspect, onRetry,
 }: {
   readonly snap: WorkspaceStateSnapshot | null;
+  readonly pending: PendingUserTurn | null;
+  readonly isBusy: boolean;
+  readonly isStopping: boolean;
+  readonly expanded: boolean;
+  readonly onExpand: () => void;
+  readonly onStop: () => void;
+  readonly onInspect: (record: RunJournalRecord) => void;
+  readonly onRetry: () => void;
   readonly draftText: string;
   readonly promptInput: string;
   readonly isObserver: boolean;
@@ -1002,7 +623,12 @@ function CenterRunStreamPane({
     res: "mark_succeeded" | "retry_anyway" | "cancel_run",
   ) => void;
 }) {
-  const messages = snap?.messages ?? [];
+  const scroll = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useEffect(() => {
+    if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+  }, [snap?.headSeq, draftText, pending, snap?.pendingApproval]);
+  useEffect(() => { follow.current = true; }, [snap?.activeSessionId]);
   const pendingApproval = snap?.pendingApproval ?? null;
   const isUncertain =
     snap?.runState === "interrupted" &&
@@ -1013,63 +639,26 @@ function CenterRunStreamPane({
   return (
     <>
       <div className="pane-header">
-        <span>2. COMET AGENT RUN &amp; 4-STAGE STREAM</span>
+        <span>Chat</span>
         <ChatSessionSelectorBar
           snap={snap}
-          isObserver={isObserver}
+          isObserver={isObserver || isBusy}
           onSwitchChat={onSwitchChat}
           onCreateChat={onCreateChat}
         />
+        <button type="button" className="wb-btn pane-expand" aria-label={expanded ? "Exit chat fullscreen" : "Fullscreen chat"} aria-pressed={expanded} onClick={onExpand}>{expanded ? "⤡" : "⤢"}</button>
       </div>
-      <div className="pane-body">
-        {messages.map((m, idx) => (
-          <div key={idx} className={`msg-card ${m.role}`}>
-            <div className="msg-meta">
-              <span>{m.role.toUpperCase()} · Committed in IndexedDB</span>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                {m.toolCallId && <code>{m.toolCallId}</code>}
-                {m.role === "user" && m.runId && (
-                  <button
-                    type="button"
-                    className="wb-btn"
-                    disabled={isObserver}
-                    onClick={() => m.runId && onDeleteRun(m.runId)}
-                    style={{ padding: "1px 5px", fontSize: "10px" }}
-                    title="Delete this user message and its assistant response/tool calls (keeps workspace files untouched)"
-                  >
-                    ✕ Delete Turn
-                  </button>
-                )}
-              </div>
-            </div>
-            <div>{m.content}</div>
-            {m.imageDataUrls && m.imageDataUrls.length > 0 && (
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-                {m.imageDataUrls.map((url, imgIdx) => (
-                  <img
-                    key={imgIdx}
-                    src={url}
-                    alt={`Attached image ${imgIdx + 1}`}
-                    style={{
-                      maxWidth: 260,
-                      maxHeight: 200,
-                      objectFit: "contain",
-                      borderRadius: 6,
-                      border: "1px solid #2b414c",
-                      background: "#0d171f",
-                    }}
-                  />
-                ))}
-              </div>
-            )}
-            {m.toolCalls && m.toolCalls.length > 0 && <ToolCallFourStageCard msg={m} />}
-          </div>
-        ))}
+      <div className="pane-body chat-scroll" ref={scroll} onScroll={() => {
+        const element = scroll.current;
+        if (element) follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+      }}>
+        <ChatTimeline journal={snap?.journal ?? []} sessionId={snap?.activeSessionId ?? "session-main"}
+          pending={pending} isBusy={isObserver || isBusy} onDelete={onDeleteRun} onInspect={onInspect} />
 
         {draftText && (
           <div className="msg-card uncommitted">
             <div className="msg-meta">
-              <span>⚡ UNCOMMITTED STREAM DELTA (Dropped on reload — Scenario 3)</span>
+              <span>VELES · Writing…</span>
             </div>
             <div>{draftText}</div>
           </div>
@@ -1109,11 +698,11 @@ function CenterRunStreamPane({
         {isUncertain && snap?.activeRunId && (
           <div className="interrupt-banner" role="alert">
             <strong>
-              ⚠️ Interrupted: <code>uncertain_tool_outcome</code> (Scenario 4 · KERN-INV-02)
+              ⚠️ Tool outcome needs review
             </strong>
             <p style={{ margin: "6px 0" }}>
-              Gateway restarted while a <code>non_idempotent</code> tool was in flight.
-              Automatic replay is strictly blocked to prevent duplicate side effects.
+              The run stopped while a tool with external effects was in flight.
+              It may have finished outside the browser. Check the outcome before retrying.
             </p>
             <div style={{ display: "flex", gap: 8 }}>
               <button
@@ -1162,7 +751,7 @@ function CenterRunStreamPane({
               type="button"
               className="wb-btn"
               disabled={isObserver}
-              onClick={onSubmitPrompt}
+              onClick={onRetry}
             >
               Resume / Retry Run
             </button>
@@ -1174,23 +763,24 @@ function CenterRunStreamPane({
         className="prompt-bar"
         onSubmit={(ev) => {
           ev.preventDefault();
-          onSubmitPrompt();
+          if (!isBusy) onSubmitPrompt();
         }}
       >
         <input
           type="text"
+          aria-label="Message Veles"
           value={promptInput}
           disabled={isObserver}
           onChange={(ev) => onChangePrompt(ev.target.value)}
           placeholder={
             isObserver
               ? "Read-only observer tab (locked by leader)"
-              : "Ask Veles (or click Run Demo to build & preview Counter App)..."
+              : "Ask Veles…"
           }
         />
-        <button type="submit" className="wb-btn" disabled={isObserver}>
-          Run Prompt
-        </button>
+        {isBusy ? <button type="button" className="wb-btn stop-button" disabled={isObserver || isStopping} onClick={onStop}>
+          {isStopping ? "Stopping…" : "Stop"}
+        </button> : <button type="submit" className="wb-btn" disabled={isObserver || !promptInput.trim()}>Run Prompt</button>}
       </form>
     </>
   );
@@ -1206,18 +796,8 @@ function PreviewBridgeToolbar({
   readonly onMountPreviewNow: () => void;
 }) {
   return (
-    <div
-      style={{
-        display: "flex",
-        justifyContent: "space-between",
-        alignItems: "center",
-        gap: 6,
-        flexWrap: "wrap",
-      }}
-    >
-      <span className="telemetry-pill leader">
-        🔒 Origin: null (&lt;iframe sandbox=&quot;allow-scripts&quot;&gt; · IndexedDB/OPFS Blocked)
-      </span>
+    <div className="preview-toolbar">
+      <span className="preview-isolation" title="Sandboxed iframe with an isolated origin">🔒 Isolated preview</span>
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
         <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11 }}>
           <input
@@ -1273,7 +853,7 @@ function usePreviewSensorBridge(
 }
 
 function RightArtifactAndPreviewPane({
-  rightTab,
+  rightTab, expanded, onExpand,
   previewGen,
   activeFilePath,
   activeFileHash,
@@ -1289,8 +869,10 @@ function RightArtifactAndPreviewPane({
   onMountPreviewNow,
   onToggleSensors,
   onToggleAutoRepair,
-  onFixPreviewError,
+  onFixPreviewError, runBusy,
 }: {
+  readonly expanded: boolean;
+  readonly onExpand: () => void;
   readonly rightTab: "code" | "preview";
   readonly previewGen: number;
   readonly activeFilePath: string | null;
@@ -1298,6 +880,7 @@ function RightArtifactAndPreviewPane({
   readonly activeFileContent: string | null | undefined;
   readonly selectedRecord: RunJournalRecord | null;
   readonly isObserver: boolean;
+  readonly runBusy: boolean;
   readonly autoRepairEnabled: boolean;
   readonly sensorsEnabled: boolean;
   readonly latestPreviewError: PreviewRuntimeDiagnostic | undefined;
@@ -1309,37 +892,34 @@ function RightArtifactAndPreviewPane({
   readonly onToggleAutoRepair: (enabled: boolean) => void;
   readonly onFixPreviewError: () => void;
 }) {
+  const [consoleOpen, setConsoleOpen] = useState(false);
   return (
     <>
       <div className="pane-header">
-        <span>3. ARTIFACT INSPECTOR &amp; ISOLATED PREVIEW (SEC-INV-01)</span>
+        <span>Inspector</span>
         <div style={{ display: "flex", gap: 6 }}>
           <button
             type="button"
             className="wb-btn"
+            aria-pressed={rightTab === "code"}
             onClick={() => onSelectRightTab("code")}
           >
-            Code / Journal
+            {selectedRecord ? "Journal" : "Code"}
           </button>
           <button
             type="button"
             className="wb-btn"
+            aria-pressed={rightTab === "preview"}
             onClick={() => onSelectRightTab("preview")}
           >
-            Live Preview 🔒 (Gen #{previewGen})
+            Live Preview
           </button>
+          <button type="button" className="wb-btn pane-expand" aria-label={expanded ? "Exit inspector fullscreen" : "Fullscreen inspector"} aria-pressed={expanded} onClick={onExpand}>{expanded ? "⤡" : "⤢"}</button>
         </div>
       </div>
-      <div className="pane-body">
-        <div
-          style={{
-            display: rightTab === "code" ? "flex" : "none",
-            flexDirection: "column",
-            gap: 10,
-            flex: 1,
-          }}
-        >
-          <div className="section-box">
+      <div className="pane-body inspector-body">
+        <div className="inspector-code" style={{ display: rightTab === "code" ? "flex" : "none" }}>
+          {!selectedRecord && <div className="section-box">
             <div className="section-title">
               <span>File: {activeFilePath ?? "(none)"}</span>
               <span className="hash-badge">
@@ -1372,7 +952,7 @@ function RightArtifactAndPreviewPane({
             <pre className="code-pre">
               {activeFileContent ?? "// Run prompt to generate OPFS files"}
             </pre>
-          </div>
+          </div>}
           {selectedRecord && (
             <div className="section-box">
               <div className="section-title">
@@ -1387,23 +967,18 @@ function RightArtifactAndPreviewPane({
             </div>
           )}
         </div>
-        <div
-          style={{
-            display: rightTab === "preview" ? "flex" : "none",
-            flexDirection: "column",
-            gap: 10,
-            flex: 1,
-          }}
-        >
+        <div className="preview-pane" style={{ display: rightTab === "preview" ? "flex" : "none" }}>
           <PreviewBridgeToolbar
             sensorsEnabled={sensorsEnabled}
             onToggleSensors={onToggleSensors}
             onMountPreviewNow={onMountPreviewNow}
           />
           <div ref={iframeHostContainerRef} className="preview-frame-container" />
-          <div className="section-box">
-            <div className="section-title">
-              <span>Preview postMessage Console (veles:preview)</span>
+          <div className="preview-footer">
+            <div className="preview-controls">
+              <button type="button" className="wb-btn" aria-expanded={consoleOpen} aria-controls="preview-console" onClick={() => setConsoleOpen((open) => !open)}>
+                Console ({diagnostics.length})
+              </button>
               <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                 <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10 }}>
                   <input
@@ -1418,7 +993,7 @@ function RightArtifactAndPreviewPane({
                   <button
                     type="button"
                     className="wb-btn"
-                    disabled={isObserver}
+                    disabled={isObserver || runBusy}
                     onClick={onFixPreviewError}
                     style={{ padding: "2px 6px", fontSize: "11px" }}
                   >
@@ -1428,7 +1003,7 @@ function RightArtifactAndPreviewPane({
                 <span>Generation #{previewGen}</span>
               </div>
             </div>
-            <div className="console-box">
+            <div id="preview-console" className="console-box" hidden={!consoleOpen}>
               {diagnostics.length === 0 && (
                 <div>Waiting for opaque-origin postMessage diagnostics...</div>
               )}
@@ -1487,6 +1062,19 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   const [view, setView] = useState<AppClientStateView>(() => client.getStateView());
   const [selectedFile, setSelectedFile] = useState<string | null>("index.html");
   const [selectedRecord, setSelectedRecord] = useState<RunJournalRecord | null>(null);
+  const [browserPanel, setBrowserPanel] = useState<BrowserPanel | null>(null);
+  const [showServicesPanel, setShowServicesPanel] = useState(false);
+  const closeServices = useCallback(() => setShowServicesPanel(false), []);
+
+  const [expandedPane, setExpandedPane] = useState<ExpandedPane>(null);
+  const closeBrowser = useCallback(() => setBrowserPanel(null), []);
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !browserPanel && !showServicesPanel) setExpandedPane(null);
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [browserPanel, showServicesPanel]);
   const [rightTab, setRightTab] = useState<"code" | "preview">("preview");
   const [promptInput, setPromptInput] = useState(
     "Build a sandboxed Counter App in index.html and clean up obsolete.txt",
@@ -1496,7 +1084,6 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   const [persisted, setPersisted] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [autoRepairEnabled, setAutoRepairEnabled] = useState(false);
-  const [showServicesPanel, setShowServicesPanel] = useState(false);
   const [sensorsEnabled, setSensorsEnabled] = useState(false);
   const mountedPreviewRef = useRef<{
     readonly generation: number;
@@ -1623,6 +1210,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   useEffect(() => {
     if (
       !autoRepairEnabled ||
+      Boolean(view.inFlightRunId) ||
       isObserver ||
       !snap ||
       snap.runState !== "completed" ||
@@ -1642,19 +1230,28 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     void client.startRun(
       `run-autorepair-${Date.now()}`,
       `Delegate a preview-repair child agent via agent.delegate to inspect and fix this runtime error in the preview files: ${latestPreviewError.message}`,
-    );
-  }, [autoRepairEnabled, isObserver, snap, latestPreviewError, workspaceAssetsSignature, client]);
+    ).catch(() => {});
+  }, [view.inFlightRunId, autoRepairEnabled, isObserver, snap, latestPreviewError, workspaceAssetsSignature, client]);
 
-  const handleRunPrompt = () => {
-    if (isObserver) return;
-    const trimmed = promptInput.trim();
-    const fallbackPrompt =
-      [...(snap?.messages ?? [])].reverse().find((m) => m.role === "user")
-        ?.content ?? "";
-    const effectivePrompt = trimmed || fallbackPrompt;
-    if (!effectivePrompt) return;
+  const isBusy = Boolean(view.inFlightRunId || view.stoppingRunId) || isActiveRun(snap?.runState);
+  const submitPrompt = (prompt: string) => {
+    if (isObserver || isBusy || !prompt.trim()) return;
     setPromptInput("");
-    void client.startRun(`run-${Date.now()}`, effectivePrompt);
+    void client.startRun(`run-${crypto.randomUUID()}`, prompt.trim()).catch(() => setPromptInput(prompt));
+  };
+  const handleRunPrompt = () => submitPrompt(promptInput);
+  const inspectRecord = (record: RunJournalRecord) => {
+    setSelectedRecord(record);
+    setRightTab("code");
+    setBrowserPanel(null);
+    setExpandedPane((pane) => pane === "chat" || window.matchMedia("(max-width: 760px)").matches ? "inspector" : pane);
+  };
+  const inspectFile = (path: string) => {
+    setSelectedFile(path);
+    setSelectedRecord(null);
+    setRightTab("code");
+    setBrowserPanel(null);
+    setExpandedPane((pane) => pane === "chat" || window.matchMedia("(max-width: 760px)").matches ? "inspector" : pane);
   };
 
   const handleCreateWorkspace = () => {
@@ -1719,24 +1316,24 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     if (!raw) return;
     try {
       const parsed: unknown = JSON.parse(raw);
-      void client.importWorkspace(parsed).catch(() => {});
+      void client.importWorkspace(parsed).then(resetLocalWorkspaceView).catch(() => {});
     } catch (err) {
       window.alert(err instanceof Error ? err.message : String(err));
     }
   };
 
   return (
-    <ThreePaneWorkbench
+    <WorkbenchLayout
+      expandedPane={expandedPane}
       topBar={
         <TopAuthorityBar
           snap={snap}
-          provider={view.selectedProvider}
-          persisted={persisted}
+          browserPanel={browserPanel}
+          onToggleBrowser={(panel) => { setShowServicesPanel(false); setBrowserPanel((current) => current === panel ? null : panel); }}
           newWorkspaceName={newWorkspaceName}
           showServicesPanel={showServicesPanel}
           onChangeNewWorkspaceName={setNewWorkspaceName}
-          onSelectPreset={(p) => client.selectProviderModel(p)}
-          onToggleServicesPanel={() => setShowServicesPanel((prev) => !prev)}
+          onToggleServicesPanel={() => { setBrowserPanel(null); setShowServicesPanel((prev) => !prev); }}
           onSwitchWorkspace={handleSwitchWorkspace}
           onCreateWorkspace={handleCreateWorkspace}
           onDeleteWorkspace={handleDeleteWorkspace}
@@ -1748,12 +1345,14 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
         <>
           {showServicesPanel && (
             <ServiceConfigPanel
+              snap={snap}
+              persisted={persisted}
               provider={view.selectedProvider}
               serviceConfig={view.serviceConfig}
               isObserver={Boolean(isObserver)}
               onChangeProvider={(p) => client.selectProviderModel(p)}
               onChangeServiceConfig={(cfg) => client.selectServiceConfig(cfg)}
-              onClose={() => setShowServicesPanel(false)}
+              onClose={closeServices}
             />
           )}
           {view.lastError && (
@@ -1763,31 +1362,21 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           )}
         </>
       }
-      leftPane={
-        <LeftWorkspaceAndJournalPane
-          snap={snap}
-          selectedFile={activeFilePath}
-          selectedRecord={selectedRecord}
-          isObserver={isObserver}
-          onSelectFile={(path) => {
-            setSelectedFile(path);
-            setRightTab("code");
-          }}
-          onSelectRecord={(rec) => {
-            setSelectedRecord(rec);
-            setRightTab("code");
-          }}
-          onUploadFile={(path, content) => {
-            void client.uploadWorkspaceFile(path, content).catch(() => {});
-          }}
-          onTriggerChaos={(scenario) => {
-            void client.simulateChaos(scenario).catch(() => {});
-          }}
-        />
-      }
-      centerPane={
+      overlay={browserPanel && <WorkspaceBrowser panel={browserPanel} snapshot={snap} selectedFile={activeFilePath}
+        selectedRecord={selectedRecord} onClose={closeBrowser} onChangePanel={setBrowserPanel}
+        onSelectFile={inspectFile} onSelectRecord={inspectRecord}
+        onUpload={(path, content) => { void client.uploadWorkspaceFile(path, content).catch(() => {}); }} />}
+      chatPane={
         <CenterRunStreamPane
           snap={snap}
+          pending={view.pendingUserTurn}
+          isBusy={isBusy}
+          isStopping={Boolean(view.stoppingRunId)}
+          expanded={expandedPane === "chat"}
+          onExpand={() => setExpandedPane((pane) => pane === "chat" ? null : "chat")}
+          onInspect={inspectRecord}
+          onStop={() => { if (snap?.activeRunId) void client.cancelRun(snap.activeRunId).catch(() => {}); }}
+          onRetry={() => submitPrompt([...(snap?.messages ?? [])].reverse().find((message) => message.role === "user")?.content ?? "")}
           draftText={view.streamingDraftText}
           promptInput={promptInput}
           isObserver={isObserver}
@@ -1821,8 +1410,10 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           }}
         />
       }
-      rightPane={
+      inspectorPane={
         <RightArtifactAndPreviewPane
+          expanded={expandedPane === "inspector"}
+          onExpand={() => setExpandedPane((pane) => pane === "inspector" ? null : "inspector")}
           rightTab={rightTab}
           previewGen={previewGen}
           activeFilePath={activeFilePath}
@@ -1830,6 +1421,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           activeFileContent={activeFileContent}
           selectedRecord={selectedRecord}
           isObserver={Boolean(isObserver)}
+          runBusy={isBusy}
           autoRepairEnabled={autoRepairEnabled}
           sensorsEnabled={sensorsEnabled}
           latestPreviewError={latestPreviewError}
@@ -1847,7 +1439,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
               void client.startRun(
                 `run-fix-${Date.now()}`,
                 `Delegate a preview-repair child agent via agent.delegate to inspect and fix this runtime error in the preview files: ${latestPreviewError.message}`,
-              );
+              ).catch(() => {});
             }
           }}
         />

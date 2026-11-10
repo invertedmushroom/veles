@@ -97,14 +97,24 @@ function extractInterruptReason(
   return (tail.payload.interruptReason as InterruptReason | undefined) ?? null;
 }
 
+function visibleSessionRun(journal: readonly RunJournalRecord[], sessionId: string): RunJournalRecord | undefined {
+  const created = [...journal].reverse().find((record) =>
+    record.type === "RunCreated" && (record.payload.sessionId ?? "session-main") === sessionId);
+  if (!created) return undefined;
+  if (journal.some((record) => record.payload.deletedRunId === created.runId)) return undefined;
+  return [...journal].reverse().find((record) => record.runId === created.runId && !record.eventId.startsWith("upload-"));
+}
+
 export class KernelWorkerHost {
   private readonly store: WorkspaceKernelStore;
   private readonly runtime: AgentKernelRuntime;
   public readonly agentManager: AgentManager;
   private readonly port: WorkerPortLike;
   private activeSessionId = "session-main";
+  private readonly activeRequests = new Map<string, Promise<unknown>>();
   private detachPort: (() => void) | null = null;
   private unsubscribeRuntime: (() => void) | null = null;
+  private unsubscribeJournal: (() => void) | null = null;
   private disposed = false;
 
   constructor(
@@ -117,6 +127,12 @@ export class KernelWorkerHost {
     this.runtime = runtime;
     this.agentManager = agentManager ?? new AgentManager(store, runtime);
     this.port = port;
+    this.unsubscribeJournal = this.store.onCommit((record) => {
+      if (!this.disposed) this.port.postMessage({
+        channel: "veles:worker-port", kind: "EVENT", eventType: "JOURNAL_COMMITTED",
+        runId: record.runId, state: record.committedState, record,
+      } satisfies WorkerToUiMessage);
+    });
 
     this.unsubscribeRuntime = this.runtime.onEvent((ev) => {
       this.forwardRuntimeEvent(ev);
@@ -200,16 +216,17 @@ export class KernelWorkerHost {
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "START_RUN") {
-      await this.handleStartRunRequest(req);
+      await this.trackRunRequest(req.runId, () => this.handleStartRunRequest(req));
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "CANCEL_RUN") {
       await this.runtime.cancelActiveRun(req.runId);
+      await this.activeRequests.get(req.runId);
       await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "RESOLVE_APPROVAL") {
-      await this.runtime.resolveApproval(req.runId, req.approved);
+      await this.trackRunRequest(req.runId, () => this.runtime.resolveApproval(req.runId, req.approved));
       await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }
@@ -246,7 +263,7 @@ export class KernelWorkerHost {
       };
     }
     if (req.type === "RESOLVE_UNCERTAIN_TOOL") {
-      await this.runtime.resolveUncertainTool(req.runId, req.resolution);
+      await this.trackRunRequest(req.runId, () => this.runtime.resolveUncertainTool(req.runId, req.resolution));
       await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }
@@ -256,6 +273,7 @@ export class KernelWorkerHost {
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "IMPORT_BUNDLE") {
+      await this.cancelInFlightRunBeforeWorkspaceChange();
       await this.store.importWorkspaceBundle(req.bundle);
       await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
@@ -348,19 +366,25 @@ export class KernelWorkerHost {
     }
   }
 
+  private async trackRunRequest(runId: string, operation: () => Promise<unknown>): Promise<void> {
+    if (this.activeRequests.has(runId)) throw new Error("ERR_RUN_ALREADY_ACTIVE");
+    const pending = Promise.resolve().then(operation);
+    this.activeRequests.set(runId, pending);
+    try { await pending; }
+    finally { this.activeRequests.delete(runId); }
+  }
+
   private async cancelInFlightRunBeforeWorkspaceChange(): Promise<void> {
-    const meta = await this.store.getMetadata();
-    const state = meta?.runState;
-    if (
-      meta?.activeRunId &&
-      state &&
-      state !== "completed" &&
-      state !== "failed" &&
-      state !== "cancelled" &&
-      state !== "interrupted"
-    ) {
-      await this.runtime.cancelActiveRun(meta.activeRunId);
+    const tails = new Map<string, RunJournalRecord>();
+    for (const record of await this.store.getJournal()) {
+      if (!record.eventId.startsWith("upload-")) tails.set(record.runId, record);
     }
+    const runIds = new Set(this.activeRequests.keys());
+    for (const record of tails.values()) {
+      if (["created", "preparing", "inferring", "awaiting_approval", "awaiting_tool", "executing_tool"].includes(record.committedState)) runIds.add(record.runId);
+    }
+    await Promise.all([...runIds].map((runId) => this.runtime.cancelActiveRun(runId)));
+    await Promise.allSettled([...this.activeRequests.values()]);
   }
 
   private async okSnapshotResponse(requestId: string): Promise<WorkerToUiMessage> {
@@ -499,6 +523,7 @@ export class KernelWorkerHost {
       throw new Error("ERR_WORKSPACE_NOT_INITIALIZED");
     }
     const journal = await this.store.getJournal();
+    const visible = visibleSessionRun(journal, this.activeSessionId);
     const fileHashes = await this.store.getFileTree();
     const filePaths = Object.keys(fileHashes).sort();
     const files: Record<string, string> = {};
@@ -511,13 +536,13 @@ export class KernelWorkerHost {
     });
     const pendingApproval = extractPendingApproval(
       journal,
-      meta.activeRunId,
-      meta.runState,
+      visible?.runId ?? null,
+      visible?.committedState ?? null,
     );
     const interruptReason = extractInterruptReason(
       journal,
-      meta.activeRunId,
-      meta.runState,
+      visible?.runId ?? null,
+      visible?.committedState ?? null,
     );
     const allWorkspaces = await this.store.listWorkspaces();
     const workspaces = allWorkspaces.map((w) => ({
@@ -530,8 +555,8 @@ export class KernelWorkerHost {
       workspaceId: meta.workspaceId,
       title: meta.title,
       headSeq: meta.headSeq,
-      activeRunId: meta.activeRunId,
-      runState: meta.runState,
+      activeRunId: visible?.runId ?? null,
+      runState: visible?.committedState ?? null,
       updatedAtMs: meta.updatedAtMs,
       leaseMode: this.store.getLeaseMode(),
       gatewayInstanceId: this.runtime.currentGatewayInstanceId,
@@ -549,6 +574,8 @@ export class KernelWorkerHost {
   }
 
   public dispose(): void {
+    this.unsubscribeJournal?.();
+    this.unsubscribeJournal = null;
     if (this.disposed) return;
     this.disposed = true;
     this.detachPort?.();

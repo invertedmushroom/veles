@@ -7,6 +7,7 @@
  *   so Veles never depends on a second service to function.
  * Cyclomatic complexity V(G) <= 10 per function.
  */
+import { awaitWithAbort } from "./abort.ts";
 import type { DecisionServiceConfigSpec } from "../protocol/types.ts";
 import { TYPESAFE_SYSTEM_ONE_ENDPOINT } from "../protocol/types.ts";
 
@@ -421,7 +422,7 @@ export function createDecisionClassifierAdapter(
                 ? { status: "matched", specialistIds: matchedIds }
                 : { status: "undecided", reason: "below_threshold" };
         } catch {
-            unreachableEndpoints.add(targetUrl);
+            if (!signal.aborted) unreachableEndpoints.add(targetUrl);
             return { status: "undecided", reason: "network_error" };
         }
     };
@@ -460,10 +461,14 @@ export class VelesHarnessRouter {
     private async classifyWithinDeadline(
         prompt: string,
         filePaths: readonly string[],
+        signal?: AbortSignal,
     ): Promise<ClassifierDecision> {
+        signal?.throwIfAborted();
         const classifier = this.classifier;
         if (!classifier) return { status: "undecided", reason: "not_configured" };
         const ctrl = new AbortController();
+        const abort = () => ctrl.abort(signal?.reason);
+        signal?.addEventListener("abort", abort, { once: true });
         let timer: ReturnType<typeof setTimeout> | undefined;
         const deadline = new Promise<ClassifierDecision>((resolve) => {
             timer = setTimeout(() => {
@@ -473,21 +478,24 @@ export class VelesHarnessRouter {
         });
         try {
             return await Promise.race([
-                classifier(prompt, filePaths, this.profiles, ctrl.signal),
+                awaitWithAbort(classifier(prompt, filePaths, this.profiles, ctrl.signal), ctrl.signal),
                 deadline,
             ]);
         } catch {
+            signal?.throwIfAborted();
             return { status: "undecided", reason: "classifier_error" };
         } finally {
             clearTimeout(timer);
+            signal?.removeEventListener("abort", abort);
         }
     }
 
     public async routeWithOptionalClassifier(
         prompt: string,
         filePaths: readonly string[],
+        signal?: AbortSignal,
     ): Promise<SpecialistRoutingResult> {
-        const res = await this.classifyWithinDeadline(prompt, filePaths);
+        const res = await this.classifyWithinDeadline(prompt, filePaths, signal);
         if (res.status === "matched") {
             const picked = this.profiles.filter((p) => res.specialistIds.includes(p.id));
             if (picked.length > 0) {

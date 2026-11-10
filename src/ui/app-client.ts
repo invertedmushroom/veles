@@ -18,6 +18,7 @@ import {
   type ProviderModelConfigSpec,
   type RunId,
   type RunState,
+  type RunJournalRecord,
   type ServiceCapabilitiesConfigSpec,
   type UiToWorkerMessage,
   type UiToWorkerRequestPayload,
@@ -33,6 +34,20 @@ export interface AppClientStateView {
   readonly serviceConfig: ServiceCapabilitiesConfigSpec;
   readonly streamingDraftText: string;
   readonly lastError: string | null;
+  readonly pendingUserTurn: PendingUserTurn | null;
+  readonly inFlightRunId: RunId | null;
+  readonly stoppingRunId: RunId | null;
+}
+
+export interface PendingUserTurn {
+  readonly runId: RunId;
+  readonly sessionId: string;
+  readonly prompt: string;
+  readonly status: "sending" | "failed";
+}
+
+export function isActiveRun(state: RunState | null | undefined): boolean {
+  return state != null && ["created", "preparing", "inferring", "awaiting_approval", "awaiting_tool", "executing_tool"].includes(state);
 }
 
 interface PendingRpc {
@@ -83,6 +98,10 @@ export class VelesAppClient {
   private streamingDraftText = "";
   private lastError: string | null = null;
   private inFlightRunId: RunId | null = null;
+  private stoppingRunId: RunId | null = null;
+  private pendingUserTurn: PendingUserTurn | null = null;
+  private viewRevision = 0;
+  private materializedHeadSeq = -1;
   private rpcCounter = 0;
   private disposed = false;
 
@@ -120,6 +139,9 @@ export class VelesAppClient {
       },
       streamingDraftText: this.streamingDraftText,
       lastError: this.lastError,
+      pendingUserTurn: this.pendingUserTurn,
+      inFlightRunId: this.inFlightRunId,
+      stoppingRunId: this.stoppingRunId,
     };
   }
 
@@ -198,6 +220,11 @@ export class VelesAppClient {
     overrideConfig?: ProviderModelConfigSpec,
     sessionId?: string,
   ): Promise<WorkspaceStateSnapshot> {
+    if (this.inFlightRunId || isActiveRun(this.snapshot?.runState)) throw new Error("ERR_RUN_ALREADY_ACTIVE: Stop the current run before sending another message");
+    const revision = this.viewRevision;
+    const previousSnapshot = this.snapshot;
+    const effectiveSessionId = sessionId ?? this.snapshot?.activeSessionId ?? "session-main";
+    this.pendingUserTurn = { runId, sessionId: effectiveSessionId, prompt, status: "sending" };
     this.streamingDraftText = "";
     this.lastError = null;
     this.inFlightRunId = runId;
@@ -213,8 +240,6 @@ export class VelesAppClient {
     const providerConfig = overrideConfig
       ? { ...overrideConfig }
       : { ...this.selectedProvider };
-    const effectiveSessionId =
-      sessionId ?? this.snapshot?.activeSessionId ?? "session-main";
     try {
       const res = await this.sendRequest({
         type: "START_RUN",
@@ -227,10 +252,19 @@ export class VelesAppClient {
           decision: { ...this.serviceConfig.decision },
         },
       });
+      if (revision !== this.viewRevision) return this.snapshot!;
       this.streamingDraftText = "";
+      this.pendingUserTurn = null;
       return this.applySnapshotFromResponse(res);
+    } catch (error) {
+      if (revision === this.viewRevision && this.pendingUserTurn?.runId === runId) {
+        this.pendingUserTurn = { ...this.pendingUserTurn, status: "failed" };
+        this.snapshot = previousSnapshot;
+      }
+      throw error;
     } finally {
-      this.inFlightRunId = null;
+      if (this.inFlightRunId === runId) this.inFlightRunId = null;
+      this.notifyListeners();
     }
   }
 
@@ -238,6 +272,8 @@ export class VelesAppClient {
     sessionId: string,
     title?: string,
   ): Promise<WorkspaceStateSnapshot> {
+    this.viewRevision += 1;
+    this.pendingUserTurn = null;
     this.streamingDraftText = "";
     this.lastError = null;
     const res = await this.sendRequest({
@@ -259,15 +295,25 @@ export class VelesAppClient {
   }
 
   public async cancelRun(runId: RunId): Promise<WorkspaceStateSnapshot> {
-    const res = await this.sendRequest({ type: "CANCEL_RUN", runId });
+    const revision = this.viewRevision;
+    this.stoppingRunId = runId;
     this.streamingDraftText = "";
-    return this.applySnapshotFromResponse(res);
+    this.notifyListeners();
+    try {
+      const res = await this.sendRequest({ type: "CANCEL_RUN", runId });
+      if (revision !== this.viewRevision) return this.snapshot!;
+      return this.applySnapshotFromResponse(res);
+    } finally {
+      if (this.stoppingRunId === runId) this.stoppingRunId = null;
+      this.notifyListeners();
+    }
   }
 
   public async resolveApproval(
     runId: RunId,
     approved: boolean,
   ): Promise<WorkspaceStateSnapshot> {
+    const revision = this.viewRevision;
     this.lastError = null;
     this.inFlightRunId = runId;
     if (this.snapshot) {
@@ -285,11 +331,13 @@ export class VelesAppClient {
         approved,
       });
       this.streamingDraftText = "";
+      if (revision !== this.viewRevision) return this.snapshot!;
       return this.applySnapshotFromResponse(res);
     } finally {
       if (this.inFlightRunId === runId) {
         this.inFlightRunId = null;
       }
+      this.notifyListeners();
     }
   }
 
@@ -297,6 +345,7 @@ export class VelesAppClient {
     runId: RunId,
     resolution: "mark_succeeded" | "retry_anyway" | "cancel_run",
   ): Promise<WorkspaceStateSnapshot> {
+    const revision = this.viewRevision;
     this.lastError = null;
     this.inFlightRunId = runId;
     if (this.snapshot) {
@@ -314,11 +363,13 @@ export class VelesAppClient {
         resolution,
       });
       this.streamingDraftText = "";
+      if (revision !== this.viewRevision) return this.snapshot!;
       return this.applySnapshotFromResponse(res);
     } finally {
       if (this.inFlightRunId === runId) {
         this.inFlightRunId = null;
       }
+      this.notifyListeners();
     }
   }
 
@@ -365,7 +416,13 @@ export class VelesAppClient {
   }
 
   public async importWorkspace(bundle: unknown): Promise<WorkspaceStateSnapshot> {
+    this.viewRevision += 1;
+    this.pendingUserTurn = null;
+    this.streamingDraftText = "";
     const res = await this.sendRequest({ type: "IMPORT_BUNDLE", bundle });
+    // An explicit restore can intentionally replace this workspace with an older journal.
+    this.materializedHeadSeq = -1;
+    this.snapshot = null;
     return this.applySnapshotFromResponse(res);
   }
 
@@ -373,6 +430,8 @@ export class VelesAppClient {
     workspaceId: string,
     title?: string,
   ): Promise<WorkspaceStateSnapshot> {
+    this.viewRevision += 1;
+    this.pendingUserTurn = null;
     this.streamingDraftText = "";
     this.lastError = null;
     const res = await this.sendRequest({
@@ -386,6 +445,8 @@ export class VelesAppClient {
   public async deleteWorkspace(
     workspaceId: string,
   ): Promise<WorkspaceStateSnapshot> {
+    this.viewRevision += 1;
+    this.pendingUserTurn = null;
     this.streamingDraftText = "";
     this.lastError = null;
     const res = await this.sendRequest({
@@ -448,9 +509,20 @@ export class VelesAppClient {
     if (!res.snapshot) {
       throw new Error("ERR_MISSING_SNAPSHOT_IN_WORKER_RESPONSE");
     }
-    this.snapshot = res.snapshot;
+    const current = this.snapshot;
+    const next = res.snapshot;
+    const sameWorkspace = current?.workspaceId === next.workspaceId;
+    if (sameWorkspace && next.headSeq < this.materializedHeadSeq) return current;
+    this.materializedHeadSeq = next.headSeq;
+    const tail = sameWorkspace ? current.journal.filter((record) => record.seq > next.headSeq) : [];
+    this.snapshot = tail.length ? {
+      ...next, journal: [...next.journal, ...tail], headSeq: tail.at(-1)!.seq,
+      ...(next.activeRunId === current?.activeRunId ? {
+        runState: current.runState, interruptReason: current.interruptReason,
+      } : {}),
+    } : next;
     this.notifyListeners();
-    return res.snapshot;
+    return this.snapshot;
   }
 
   private sendRequest(
@@ -495,7 +567,12 @@ export class VelesAppClient {
   private applyWorkerEvent(
     raw: Extract<WorkerToUiMessage, { kind: "EVENT" }>,
   ): void {
+    if (raw.eventType === "JOURNAL_COMMITTED" && raw.record) {
+      this.applyCommittedRecord(raw.record);
+      return;
+    }
     if (raw.eventType === "STREAM_DELTA") {
+      if (raw.runId !== this.inFlightRunId || this.stoppingRunId === raw.runId || !isActiveRun(this.snapshot?.runState)) return;
       const delta =
         typeof raw.detail?.deltaText === "string" ? raw.detail.deltaText : "";
       this.streamingDraftText += delta;
@@ -505,7 +582,8 @@ export class VelesAppClient {
       const targetRunId = this.inFlightRunId ?? this.snapshot.activeRunId;
       if (
         (raw.runId && targetRunId && raw.runId !== targetRunId) ||
-        (this.inFlightRunId !== null && raw.state === "completed")
+        (this.inFlightRunId !== null && raw.state === "completed") ||
+        (!isActiveRun(this.snapshot.runState) && isActiveRun(raw.state))
       ) {
         return;
       }
@@ -515,6 +593,24 @@ export class VelesAppClient {
         ...(raw.state !== "awaiting_approval" ? { pendingApproval: null } : {}),
       };
     }
+  }
+
+  private applyCommittedRecord(record: RunJournalRecord): void {
+    const snap = this.snapshot;
+    if (!snap || record.workspaceId !== snap.workspaceId || record.seq <= snap.headSeq) return;
+    const targetRunId = this.inFlightRunId ?? snap.activeRunId;
+    const isCurrent = record.runId === targetRunId;
+    if (record.type === "RunCreated" && this.pendingUserTurn?.runId === record.runId) this.pendingUserTurn = null;
+    if (isCurrent && ["ToolIntentLogged", "ApprovalRequested", "RunCompleted", "RunCancelled", "RunInterrupted"].includes(record.type)) this.streamingDraftText = "";
+    const reason = record.payload.interruptReason;
+    const interruptReason = reason === "uncertain_tool_outcome" || reason === "user_reload_or_tab_close" || reason === "gateway_disconnected_safe_to_retry" ? reason : null;
+    this.snapshot = {
+      ...snap, journal: [...snap.journal, record], headSeq: record.seq, updatedAtMs: record.timestampMs,
+      ...(isCurrent ? {
+        runState: record.committedState, interruptReason,
+        ...(record.committedState !== "awaiting_approval" ? { pendingApproval: null } : {}),
+      } : {}),
+    };
   }
 
   private assertNotDisposed(): void {

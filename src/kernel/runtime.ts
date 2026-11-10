@@ -6,6 +6,8 @@
  * Enforces !INVARIANT [KERN-INV-01], [KERN-INV-02], and Scenarios 1, 2, 3, 4, 9.
  * Cyclomatic complexity V(G) <= 10 per function.
  */
+import { awaitWithAbort } from "./abort.ts";
+import { uncertainRunIds } from "./run-cancellation.ts";
 import {
   type ChatMessage,
   type InferenceAdapter,
@@ -629,6 +631,7 @@ export class AgentKernelRuntime {
   private readonly options: AgentKernelRuntimeOptions;
   private readonly router: VelesHarnessRouter;
   private readonly activeAborts = new Map<RunId, AbortController>();
+  private readonly stopCommits = new Map<RunId, Promise<void>>();
   private serviceConfig: ServiceCapabilitiesConfigSpec =
     DEFAULT_SERVICE_CAPABILITIES_CONFIG;
   private eventCounter = 0;
@@ -820,24 +823,38 @@ export class AgentKernelRuntime {
   }
 
   public async cancelActiveRun(runId: RunId): Promise<void> {
-    const abortCtrl = this.activeAborts.get(runId);
-    if (abortCtrl) {
-      abortCtrl.abort();
-      this.activeAborts.delete(runId);
-    }
+    const existing = this.stopCommits.get(runId);
+    if (existing) return existing;
+    const commit = this.commitStoppedRun(runId);
+    this.stopCommits.set(runId, commit);
+    this.activeAborts.get(runId)?.abort();
+    try { await commit; }
+    finally { this.stopCommits.delete(runId); }
+  }
+
+  private async commitStoppedRun(runId: RunId): Promise<void> {
     const journal = await this.store.getJournal();
     const lastForRun = [...journal]
       .reverse()
       .find((r) => r.runId === runId && !r.eventId.startsWith("upload-"));
     if (lastForRun && isNonTerminalState(lastForRun.committedState)) {
-      await this.store.appendEvent({
-        eventId: this.nextEventId(runId, "cancel"),
-        runId,
-        type: "RunCancelled",
-        nextState: "cancelled",
-        payload: { reason: "user_cancelled" },
-      });
-      this.emit({ type: "STATE_CHANGED", runId, state: "cancelled" });
+      const uncertainRuns = uncertainRunIds(journal, runId);
+      const uncertain = uncertainRuns.length > 0;
+      try {
+        await this.store.appendEvent({
+          eventId: this.nextEventId(runId, "cancel"),
+          runId,
+          type: uncertain ? "RunInterrupted" : "RunCancelled",
+          nextState: uncertain ? "interrupted" : "cancelled",
+          payload: { reason: "user_cancelled", ...(uncertain ? { interruptReason: "uncertain_tool_outcome", uncertainRunIds: uncertainRuns } : {}) },
+        });
+      } catch (error) {
+        const tail = (await this.store.getJournal()).filter((record) => record.runId === runId && !record.eventId.startsWith("upload-")).at(-1);
+        // A final commit already queued before Stop may win. Its durable state stands.
+        if (tail && !isNonTerminalState(tail.committedState)) return;
+        throw error;
+      }
+      this.emit({ type: "STATE_CHANGED", runId, state: uncertain ? "interrupted" : "cancelled" });
     }
   }
 
@@ -846,11 +863,15 @@ export class AgentKernelRuntime {
     prompt: string,
     providerConfig: ProviderModelConfig,
     runOpts: StartRunOptions = {},
+    parentSignal?: AbortSignal,
   ): Promise<RunState> {
+    parentSignal?.throwIfAborted();
     const isolatedConfig: ProviderModelConfig = { ...providerConfig };
     this.runConfigs.set(runId, isolatedConfig);
     this.runOptions.set(runId, { ...runOpts });
     const abortController = new AbortController();
+    const abortFromParent = () => abortController.abort(parentSignal?.reason);
+    parentSignal?.addEventListener("abort", abortFromParent, { once: true });
     this.activeAborts.set(runId, abortController);
 
     try {
@@ -864,6 +885,7 @@ export class AgentKernelRuntime {
     } catch (err) {
       return await this.handleRunCycleFailure(runId, abortController.signal, err);
     } finally {
+      parentSignal?.removeEventListener("abort", abortFromParent);
       this.activeAborts.delete(runId);
     }
   }
@@ -976,8 +998,9 @@ export class AgentKernelRuntime {
     runId: RunId,
     resolution: "mark_succeeded" | "retry_anyway" | "cancel_run",
   ): Promise<RunState> {
-    const meta = await this.store.getMetadata();
-    if (!meta || meta.activeRunId !== runId || meta.runState !== "interrupted") {
+    const journal = await this.store.getJournal();
+    const runRecords = journal.filter((record) => record.runId === runId && !record.eventId.startsWith("upload-"));
+    if (runRecords.at(-1)?.committedState !== "interrupted") {
       throw new Error(`ERR_NOT_INTERRUPTED: Run ${runId} is not in interrupted state`);
     }
     if (resolution === "cancel_run") {
@@ -992,8 +1015,6 @@ export class AgentKernelRuntime {
       return "cancelled";
     }
 
-    const journal = await this.store.getJournal();
-    const runRecords = journal.filter((r) => r.runId === runId);
     const config = this.reconstructProviderConfig(runId, runRecords);
     const runOpts = this.reconstructRunOptions(runId, runRecords);
     const abortController = new AbortController();
@@ -1174,6 +1195,7 @@ export class AgentKernelRuntime {
   private async buildRoundMessages(
     runId: RunId,
     resolvedOpts: StartRunOptions,
+    signal: AbortSignal,
   ): Promise<ChatMessage[]> {
     const journal = await this.store.getJournal();
     if (resolvedOpts.sessionId !== undefined || this.options.multiTurnWorkspaceContext) {
@@ -1187,7 +1209,9 @@ export class AgentKernelRuntime {
       const routed = await this.router.routeWithOptionalClassifier(
         String(latestPrompt),
         Object.keys(fileTree),
+        signal,
       );
+      signal.throwIfAborted();
       await this.store.appendEvent({
         eventId: this.nextEventId(runId, "harness-routing"),
         runId,
@@ -1256,7 +1280,9 @@ export class AgentKernelRuntime {
     const seenCallSignatures = new Map<string, number>();
 
     for (let round = 0; round < maxToolRounds; round++) {
-      const messages = await this.buildRoundMessages(runId, resolvedOpts);
+      signal.throwIfAborted();
+      const messages = await awaitWithAbort(this.buildRoundMessages(runId, resolvedOpts, signal), signal);
+      signal.throwIfAborted();
       const { assistantText, toolCalls, usage } = await this.consumeInferenceStream(
         runId,
         config,
@@ -1314,6 +1340,7 @@ export class AgentKernelRuntime {
     seenCallSignatures: Map<string, number>,
   ): Promise<RunState> {
     for (let i = 0; i < toolCalls.length; i++) {
+      signal.throwIfAborted();
       const call = toolCalls[i]!;
       const textForCall = i === 0 ? assistantText : "";
       const callSig = `${call.name}:${call.argumentsJson.trim()}`;
@@ -1403,22 +1430,32 @@ export class AgentKernelRuntime {
       signal,
     });
 
-    for await (const chunk of stream) {
-      if (chunk.deltaText) {
-        assistantText += chunk.deltaText;
-        this.emit({
-          type: "STREAM_DELTA",
-          runId,
-          state: "inferring",
-          detail: { deltaText: chunk.deltaText },
-        });
+    const iterator = stream[Symbol.asyncIterator]();
+    try {
+      while (true) {
+        signal.throwIfAborted();
+        const next = await awaitWithAbort(iterator.next(), signal);
+        signal.throwIfAborted();
+        if (next.done) break;
+        const chunk = next.value;
+        if (chunk.deltaText) {
+          assistantText += chunk.deltaText;
+          this.emit({
+            type: "STREAM_DELTA",
+            runId,
+            state: "inferring",
+            detail: { deltaText: chunk.deltaText },
+          });
+        }
+        if (chunk.toolCalls.length > 0) {
+          latestToolCalls = [...chunk.toolCalls];
+        }
+        if (chunk.usage) {
+          latestUsage = chunk.usage;
+        }
       }
-      if (chunk.toolCalls.length > 0) {
-        latestToolCalls = [...chunk.toolCalls];
-      }
-      if (chunk.usage) {
-        latestUsage = chunk.usage;
-      }
+    } finally {
+      if (signal.aborted) void iterator.return?.().catch(() => {});
     }
     return { assistantText, toolCalls: latestToolCalls, usage: latestUsage };
   }
@@ -1486,6 +1523,7 @@ export class AgentKernelRuntime {
     signal: AbortSignal,
   ): Promise<RunState> {
     // KERN-INV-01: Commit ToolIntentLogged BEFORE dispatching effect
+    signal.throwIfAborted();
     await this.store.appendEvent({
       eventId: this.nextEventId(runId, "intent"),
       runId,
@@ -1502,6 +1540,7 @@ export class AgentKernelRuntime {
     });
 
     // KERN-INV-01: Commit ToolDispatched BEFORE invoking external/OPFS adapter
+    signal.throwIfAborted();
     await this.store.appendEvent({
       eventId: this.nextEventId(runId, "dispatched"),
       runId,
@@ -1517,16 +1556,18 @@ export class AgentKernelRuntime {
     });
     this.emit({ type: "STATE_CHANGED", runId, state: "executing_tool" });
 
-    const outcome = await this.executeToolWithSafeFallback({
+    signal.throwIfAborted();
+    const outcome = await awaitWithAbort(this.executeToolWithSafeFallback({
       runId,
       operationId,
       toolName,
       effectClass,
       args,
       signal,
-    });
+    }), signal);
 
     const observedFileHashes = await this.captureObservedFileHashes(args, outcome);
+    signal.throwIfAborted();
     await this.store.appendEvent({
       eventId: this.nextEventId(runId, "result"),
       runId,
@@ -1593,6 +1634,7 @@ export class AgentKernelRuntime {
     signal: AbortSignal,
     err: unknown,
   ): Promise<RunState> {
+    await this.stopCommits.get(runId);
     const journal = await this.store.getJournal();
     const lastForRun = [...journal]
       .reverse()
@@ -1604,14 +1646,9 @@ export class AgentKernelRuntime {
       return lastForRun.committedState;
     }
     if (signal.aborted) {
-      await this.store.appendEvent({
-        eventId: this.nextEventId(runId, "cancelled"),
-        runId,
-        type: "RunCancelled",
-        nextState: "cancelled",
-        payload: { reason: "aborted" },
-      });
-      return "cancelled";
+      await this.cancelActiveRun(runId);
+      const stopped = (await this.store.getJournal()).filter((r) => r.runId === runId).at(-1);
+      return stopped?.committedState ?? "cancelled";
     }
     const reason =
       lastForRun.committedState === "executing_tool"
@@ -1638,7 +1675,8 @@ export class AgentKernelRuntime {
     }
     if (cmd.type === "CANCEL_RUN") {
       await this.cancelActiveRun(cmd.runId);
-      return "cancelled";
+      const tail = (await this.store.getJournal()).filter((record) => record.runId === cmd.runId && !record.eventId.startsWith("upload-")).at(-1);
+      return tail?.committedState ?? null;
     }
     if (cmd.type === "RESOLVE_APPROVAL") {
       return this.resolveApproval(cmd.runId, cmd.approved);

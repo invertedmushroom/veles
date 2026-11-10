@@ -190,12 +190,13 @@ export class AgentManager implements AgentManagerContract {
     sessionId: string,
     prompt: string,
     explicitRunId?: RunId,
+    signal?: AbortSignal,
   ): Promise<{ readonly runId: RunId; readonly state: RunState; readonly assistantText: string }> {
     if (!this.sessions.has(sessionId)) {
       throw new Error(`ERR_SESSION_NOT_FOUND: ${sessionId}`);
     }
     return this.enqueueSessionExclusive(sessionId, () =>
-      this.executeSessionRun(sessionId, prompt, explicitRunId),
+      this.executeSessionRun(sessionId, prompt, explicitRunId, signal),
     );
   }
 
@@ -203,7 +204,9 @@ export class AgentManager implements AgentManagerContract {
     sessionId: string,
     prompt: string,
     explicitRunId?: RunId,
+    signal?: AbortSignal,
   ): Promise<{ readonly runId: RunId; readonly state: RunState; readonly assistantText: string }> {
+    signal?.throwIfAborted();
     const session = this.sessions.get(sessionId);
     if (!session) {
       throw new Error(`ERR_SESSION_NOT_FOUND: ${sessionId}`);
@@ -229,6 +232,7 @@ export class AgentManager implements AgentManagerContract {
           delegatableTools: session.delegatableTools,
           unrestrictedTools: session.unrestrictedTools,
         },
+        signal,
       );
 
       const nextStatus = mapRunStateToSessionStatus(finalState);

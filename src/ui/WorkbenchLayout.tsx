@@ -1,6 +1,6 @@
 /**
  * @module SYS-UI/WorkbenchLayout
- * Resizable 3-Pane Workbench Grid adapted from `local-ai`'s `WorkspaceLayout.tsx`.
+ * Resizable chat and inspector workbench adapted from `local-ai`'s `WorkspaceLayout.tsx`.
  * Releases pointer capture on `blur`, `pagehide`, and `visibilitychange` per
  * `.context/references/typescript-browser-apps/browser-runtime.md#suspend-and-capabilities`.
  * Cyclomatic complexity V(G) <= 10 per function.
@@ -57,10 +57,15 @@ export function ResizablePaneDivider({
       tabIndex={0}
       aria-label={label}
       aria-orientation="vertical"
-      aria-valuemin={15}
+      aria-valuemin={30}
       aria-valuemax={70}
       aria-valuenow={Math.round(ratio * 100)}
       className={`pane-divider${dragging ? " is-interacting" : ""}`}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        onDeltaPx(event.key === "ArrowLeft" ? -24 : 24);
+      }}
       onPointerDown={(ev) => {
         if (ev.button !== 0 || !ev.isPrimary) return;
         ev.preventDefault();
@@ -84,68 +89,40 @@ export function ResizablePaneDivider({
   );
 }
 
-export interface ThreePaneWorkbenchProps {
+export type ExpandedPane = "chat" | "inspector" | null;
+
+export function WorkbenchLayout({ topBar, banner, overlay, chatPane, inspectorPane, expandedPane }: {
   readonly topBar: ReactNode;
   readonly banner?: ReactNode;
-  readonly leftPane: ReactNode;
-  readonly centerPane: ReactNode;
-  readonly rightPane: ReactNode;
-}
-
-export function ThreePaneWorkbench({
-  topBar,
-  banner,
-  leftPane,
-  centerPane,
-  rightPane,
-}: ThreePaneWorkbenchProps) {
-  const [leftPct, setLeftPct] = useState(25);
-  const [centerPct, setCenterPct] = useState(39);
-  const rightPct = Math.max(20, 100 - leftPct - centerPct);
-
-  const adjustLeft = (deltaPx: number) => {
-    const deltaPct = (deltaPx / Math.max(window.innerWidth, 800)) * 100;
-    setLeftPct((prev) => Math.min(40, Math.max(18, prev + deltaPct)));
+  readonly overlay?: ReactNode;
+  readonly chatPane: ReactNode;
+  readonly inspectorPane: ReactNode;
+  readonly expandedPane: ExpandedPane;
+}) {
+  const [chatPct, setChatPct] = useState(46);
+  const grid = useRef<HTMLDivElement>(null);
+  const adjustChat = (deltaPx: number) => {
+    const width = grid.current?.clientWidth ?? window.innerWidth;
+    setChatPct((previous) => Math.min(70, Math.max(30, previous + deltaPx / width * 100)));
   };
-
-  const adjustCenter = (deltaPx: number) => {
-    const deltaPct = (deltaPx / Math.max(window.innerWidth, 800)) * 100;
-    setCenterPct((prev) => Math.min(55, Math.max(24, prev + deltaPct)));
-  };
-
   const gridStyle = {
-    "--left-size": `${leftPct}%`,
-    "--center-size": `${centerPct}%`,
-    "--right-size": `${rightPct}%`,
+    "--chat-size": `${chatPct}fr`,
+    "--inspector-size": `${100 - chatPct}fr`,
   } as CSSProperties;
-
-  return (
-    <div className="workspace-ui">
-      {topBar}
-      {banner}
-      <div className="workspace-stage">
-        <div className="workspace-grid" style={gridStyle}>
-          <section className="workspace-pane" aria-label="Workspace and Run Journal">
-            {leftPane}
-          </section>
-          <ResizablePaneDivider
-            label="Resize Workspace and Agent Run panes"
-            ratio={leftPct / 100}
-            onDeltaPx={adjustLeft}
-          />
-          <section className="workspace-pane" aria-label="Agent Run Stream">
-            {centerPane}
-          </section>
-          <ResizablePaneDivider
-            label="Resize Agent Run and Artifact Inspector panes"
-            ratio={centerPct / 100}
-            onDeltaPx={adjustCenter}
-          />
-          <section className="workspace-pane" aria-label="Artifact Inspector and Sandboxed Preview">
-            {rightPane}
-          </section>
-        </div>
+  return <div className="workspace-ui">
+    {topBar}
+    {banner}
+    {overlay}
+    <main className="workspace-stage">
+      <div ref={grid} className={`workspace-grid${expandedPane ? ` expanded-${expandedPane}` : ""}`} style={gridStyle}>
+        <section className="workspace-pane chat-pane" aria-label="Agent Run Stream" hidden={expandedPane === "inspector"}>
+          {chatPane}
+        </section>
+        <ResizablePaneDivider label="Resize Chat and Inspector panes" ratio={chatPct / 100} onDeltaPx={adjustChat} />
+        <section className="workspace-pane inspector-pane" aria-label="Artifact Inspector and Sandboxed Preview" hidden={expandedPane === "chat"}>
+          {inspectorPane}
+        </section>
       </div>
-    </div>
-  );
+    </main>
+  </div>;
 }
