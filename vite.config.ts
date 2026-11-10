@@ -4,6 +4,8 @@ import react from "@vitejs/plugin-react";
 import {
   buildIsolatedWorkerBootstrapSource,
   isBlockedPrivateHost,
+  PUBLIC_FETCH_PROXY_HEADER,
+  PUBLIC_FETCH_PROXY_VERSION,
 } from "./src/kernel/tools.ts";
 
 async function assertPublicProxyDestination(parsed: URL): Promise<void> {
@@ -73,6 +75,7 @@ function registerVelesMiddlewares(middlewares: {
     res.end(buildIsolatedWorkerBootstrapSource());
   });
   middlewares.use("/api/proxy/fetch", async (req, res) => {
+    res.setHeader(PUBLIC_FETCH_PROXY_HEADER, PUBLIC_FETCH_PROXY_VERSION);
     try {
       const reqUrl = new URL(req.url ?? "", "http://127.0.0.1");
       const targetRaw = reqUrl.searchParams.get("url") ?? "";
@@ -149,7 +152,7 @@ export default defineConfig(({ mode }) => {
         "/api/proxy/typesafe": {
           target: "https://api.typesafe.ai",
           changeOrigin: true,
-          rewrite: () => "/v1/jev/decide",
+          rewrite: () => "/v1/systemone",
         },
         "/api/proxy/laya": {
           target: "http://127.0.0.1:11434",

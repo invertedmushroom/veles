@@ -8,6 +8,7 @@
  * Cyclomatic complexity V(G) <= 10 per function.
  */
 import type { DecisionServiceConfigSpec } from "../protocol/types.ts";
+import { TYPESAFE_SYSTEM_ONE_ENDPOINT } from "../protocol/types.ts";
 
 export interface InBrowserSpecialistProfile {
     readonly id: string;
@@ -192,15 +193,17 @@ function buildDecisionRequestPayload(
     profiles: readonly InBrowserSpecialistProfile[],
 ): Record<string, unknown> {
     if (decision.mode === "typesafe") {
-        const predicates: Record<string, string> = {};
+        const questions: Record<string, { type: "noul"; instructions: string }> = {};
         for (const p of profiles) {
-            predicates[p.id] = `${p.title}: ${p.keywords.join(", ")}`;
+            questions[p.id] = {
+                type: "noul",
+                instructions: `Does this task need ${p.title} expertise? Relevant topics: ${p.keywords.join(", ")}.`,
+            };
         }
         return {
             model: decision.model || "jev-1.14.0",
-            mode: "multi_predicate",
-            context: contextText,
-            predicates,
+            state: contextText,
+            questions,
         };
     }
     return {
@@ -216,24 +219,38 @@ function buildDecisionRequestPayload(
     };
 }
 
-function parseDecisionScoresMap(raw: unknown): Record<string, number> {
-    if (typeof raw !== "object" || raw === null) return {};
-    const obj = raw as {
-        probabilities?: Record<string, unknown>;
-        answers?: Array<{ type?: string; name?: string; probability?: unknown }>;
-    };
-    const scores: Record<string, number> = {};
-    if (obj.probabilities && typeof obj.probabilities === "object") {
-        for (const [k, v] of Object.entries(obj.probabilities)) {
-            const num = Number(v);
-            if (Number.isFinite(num)) scores[k] = num;
-        }
+function decisionRecord(raw: unknown): Record<string, unknown> | null {
+    return typeof raw === "object" && raw !== null && !Array.isArray(raw)
+        ? raw as Record<string, unknown>
+        : null;
+}
+
+function addDecisionProbability(scores: Record<string, number>, name: string, value: unknown): void {
+    const probability = typeof value === "string" && value.trim() ? Number(value) : value;
+    if (typeof probability === "number" && Number.isFinite(probability) && probability >= 0 && probability <= 1) {
+        scores[name] = probability;
     }
-    for (const ans of obj.answers ?? []) {
-        const num = Number(ans.probability);
-        if (typeof ans.name === "string" && Number.isFinite(num)) {
-            scores[ans.name] = num;
+}
+
+function parseDecisionScoresMap(raw: unknown): Record<string, number> {
+    const obj = decisionRecord(raw);
+    if (!obj) return {};
+    const scores: Record<string, number> = {};
+    for (const [name, value] of Object.entries(decisionRecord(obj.probabilities) ?? {})) {
+        addDecisionProbability(scores, name, value);
+    }
+    if (Array.isArray(obj.answers)) {
+        for (const answer of obj.answers) {
+            const entry = decisionRecord(answer);
+            if (typeof entry?.name === "string") {
+                addDecisionProbability(scores, entry.name, entry.probability);
+            }
         }
+        return scores;
+    }
+    for (const [name, answer] of Object.entries(decisionRecord(obj.answers) ?? {})) {
+        const entry = decisionRecord(answer);
+        addDecisionProbability(scores, name, entry?.noul);
     }
     return scores;
 }
@@ -268,12 +285,14 @@ function resolveDecisionRequestCredentials(
 }
 
 function resolveDecisionEndpointUrl(rawUrl: string): string {
-    const trimmed = rawUrl.trim();
+    const raw = rawUrl.trim();
+    const trimmed = raw === "https://api.typesafe.ai/v1/jev/decide"
+        ? TYPESAFE_SYSTEM_ONE_ENDPOINT : raw;
     const origin = (globalThis as { location?: { origin?: string } }).location?.origin;
     if (
         typeof origin === "string" &&
         origin.startsWith("http") &&
-        trimmed === "https://api.typesafe.ai/v1/jev/decide"
+        trimmed === TYPESAFE_SYSTEM_ONE_ENDPOINT
     ) {
         return `${origin}/api/proxy/typesafe`;
     }

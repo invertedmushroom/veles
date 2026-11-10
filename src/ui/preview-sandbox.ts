@@ -224,6 +224,7 @@ function buildErrorBridgeScript(
   var _wnPrefix = ${wsPrefixJson};
   var _kv = Object.assign(Object.create(null), ${kvJson});
   var _hasPersistedWn = false;
+  var _kvTouched = Object.create(null);
   try {
     if (typeof window.name === "string" && window.name.indexOf(_wnPrefix) === 0) {
       _kv = Object.assign(Object.create(null), JSON.parse(window.name.slice(_wnPrefix.length)));
@@ -263,12 +264,14 @@ function buildErrorBridgeScript(
   var _latestSensor = { tiltX: 0, tiltY: 0, accelX: 0, accelY: 0, accelZ: 0, pointerX: 0, pointerY: 0, timestampMs: 0 };
   function _kvGet(k) { return _kv[String(k)] !== undefined ? _kv[String(k)] : null; }
   function _kvSet(k, v) {
+    _kvTouched[String(k)] = true;
     _kv[String(k)] = v;
     try { window.name = _wnPrefix + JSON.stringify(_kv); } catch (_e) {}
     parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "kv_set", key: String(k), value: v }, "*");
     return Promise.resolve();
   }
   function _kvRemove(k) {
+    _kvTouched[String(k)] = true;
     delete _kv[String(k)];
     try { window.name = _wnPrefix + JSON.stringify(_kv); } catch (_e) {}
     parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "kv_set", key: String(k), value: null, removed: true }, "*");
@@ -304,7 +307,12 @@ function buildErrorBridgeScript(
     if (!d || typeof d !== "object" || d.generation !== ${generation}) return;
     if (d.channel === "veles:host-init") {
       if (!_hasPersistedWn && d.kv && typeof d.kv === "object") {
-        _kv = Object.assign(Object.create(null), d.kv);
+        var hydratedKv = Object.assign(Object.create(null), d.kv);
+        Object.keys(_kvTouched).forEach(function(k) {
+          if (Object.prototype.hasOwnProperty.call(_kv, k)) hydratedKv[k] = _kv[k];
+          else delete hydratedKv[k];
+        });
+        _kv = hydratedKv;
       }
       if (d.files && typeof d.files === "object") Object.assign(_files, d.files);
     }

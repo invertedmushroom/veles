@@ -23,6 +23,10 @@ Use `npm test` (or `node --experimental-strip-types --test ...`) for zero-depend
 
 ## Checks
 
+Browser script execution and public fetching use the protected worker and stateless
+validation proxy supplied by Vite dev and preview. Serving only `dist/` requires
+equivalent endpoints; missing services produce explicit tool errors.
+
 Run from this repository's root. Python checks use the standard library. The
 application command uses Node's built-in TypeScript stripping.
 

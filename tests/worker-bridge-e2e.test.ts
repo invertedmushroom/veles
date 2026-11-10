@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { EphemeralExecutionGateway } from "../services/gateway/server.ts";
 import type { InferenceAdapter } from "../src/inference/openai-compatible.ts";
+import { AgentManager } from "../src/kernel/agent-session.ts";
 import {
   ContentAddressedBlobStore,
   InMemoryBlobBackend,
@@ -128,6 +129,85 @@ function createGatewayFetch(gateway: EphemeralExecutionGateway) {
 }
 
 describe("SYS-UI & SYS-KERNEL Worker MessagePort Bridge, Release Journey, & All 10 Scenarios", () => {
+  it("preserves explicit restricted and unrestricted policies through the port and journal recovery", async () => {
+    const locks = new InMemoryLockProvider();
+    const lease = await locks.acquireWorkspaceLease("ws-explicit-policy", "policy-test");
+    const store = new WorkspaceKernelStore(
+      new InMemoryJournalBackend(),
+      new ContentAddressedBlobStore(new InMemoryBlobBackend()),
+      lease,
+    );
+    const requests: string[][] = [];
+    const inference: InferenceAdapter = {
+      async *streamChat(req) {
+        requests.push((req.tools ?? []).map((tool) => tool.name));
+        const toolCalls = req.messages.some((message) => message.role === "tool")
+          ? []
+          : [{
+              id: "write-policy-marker",
+              name: "workspace.write_file",
+              argumentsJson: JSON.stringify({ path: "permitted.txt", content: "authorized" }),
+            }];
+        yield {
+          providerId: req.config.providerId, model: req.config.model,
+          deltaText: "done", toolCalls, usage: null,
+          finishReason: toolCalls.length ? "tool_calls" : "stop",
+        };
+      },
+    };
+    const tools = new BrowserToolRegistry(store);
+    const runtime = new AgentKernelRuntime(store, inference, tools, tools.getToolDefinitions());
+    const manager = new AgentManager(store, runtime);
+    const channel = new MessageChannel();
+    const host = new KernelWorkerHost(store, runtime, channel.port1, manager);
+    const client = new VelesAppClient(channel.port2);
+    const model = { providerId: "dummy", baseUrl: "https://dummy.invalid", model: "policy" };
+    try {
+      await client.initWorkspace("Policy Regression");
+      await client.createSession({
+        id: "session-main", workspaceId: "ws-explicit-policy", model,
+        allowedTools: [], unrestrictedTools: false, status: "idle",
+      });
+      await manager.recoverSessionsFromJournal();
+      assert.equal(manager.getSession("session-main")?.unrestrictedTools, false);
+      await assert.rejects(client.createSession({
+        id: "session-main", workspaceId: "ws-explicit-policy", model,
+        allowedTools: [], unrestrictedTools: "false" as unknown as boolean, status: "idle",
+      }), /ERR_INVALID_SESSION_POLICY/);
+      assert.equal(manager.getSession("session-main")?.unrestrictedTools, false);
+      await client.startRun("restricted-run", "Attempt a write", model);
+      assert.deepEqual(requests[0], []);
+      assert.deepEqual(await store.listFiles(), []);
+      assert.equal(manager.getSession("session-main")?.unrestrictedTools, false);
+      await manager.recoverSessionsFromJournal();
+      const restricted = manager.getSession("session-main")!;
+      assert.equal(restricted.unrestrictedTools, false);
+      // A routine update that omits authority must retain the saved denial.
+      manager.upsertSessionInMemory({ ...restricted, unrestrictedTools: undefined });
+      assert.equal(manager.getSession("session-main")?.unrestrictedTools, false);
+      const restrictedRun = (await store.getJournal()).find(
+        (record) => record.type === "RunCreated" && record.runId === "restricted-run",
+      );
+      assert.equal(restrictedRun?.payload.unrestrictedTools, false);
+
+      await client.createSession({
+        id: "coordinator", workspaceId: "ws-explicit-policy", model,
+        allowedTools: [], unrestrictedTools: true, status: "idle",
+      });
+      const allowed = await client.startRun("authorized-run", "Write a marker", model, "coordinator");
+      assert.equal(allowed.files["permitted.txt"], "authorized");
+      assert.equal(allowed.sessions?.find((session) => session.id === "coordinator")?.unrestrictedTools, true);
+      await manager.recoverSessionsFromJournal();
+      assert.equal(manager.getSession("coordinator")?.unrestrictedTools, true);
+      const authorizedRun = (await store.getJournal()).find(
+        (record) => record.type === "RunCreated" && record.runId === "authorized-run",
+      );
+      assert.equal(authorizedRun?.payload.unrestrictedTools, true);
+    } finally {
+      client.dispose(); host.dispose(); channel.port1.close(); channel.port2.close();
+    }
+  });
+
   it("executes the First Useful Release Flow over MessagePort: init -> select model -> prompt -> approve -> preview -> export/import", async () => {
     const locks = new InMemoryLockProvider();
     const lease = await locks.acquireWorkspaceLease("ws-m5-journey", "tab-leader");

@@ -48,6 +48,12 @@ function mapRunStateToSessionStatus(state: RunState): AgentSessionStatus {
   return "running";
 }
 
+function assertDeclaredToolAuthority(value: unknown): void {
+  if (value !== undefined && typeof value !== "boolean") {
+    throw new Error("ERR_INVALID_SESSION_POLICY: unrestrictedTools must be a boolean");
+  }
+}
+
 export class AgentManager implements AgentManagerContract {
   private readonly store: WorkspaceKernelStore;
   private readonly runtime: AgentKernelRuntime;
@@ -78,19 +84,20 @@ export class AgentManager implements AgentManagerContract {
   }
 
   public upsertSessionInMemory(config: AgentSession): AgentSession {
+    assertDeclaredToolAuthority(config.unrestrictedTools);
     const cleanId = config.id.trim();
     if (!cleanId) {
       throw new Error("ERR_INVALID_SESSION_ID: Session ID must be non-empty");
     }
-    const unrestrictedTools =
-      config.unrestrictedTools !== undefined
-        ? Boolean(config.unrestrictedTools && !config.parentSessionId)
-        : Boolean(
-            !config.parentSessionId &&
-              cleanId === "session-main" &&
-              config.allowedTools.length === 0 &&
-              config.delegatableTools === undefined,
-          );
+    const declaredAuthority =
+      config.unrestrictedTools ?? this.sessions.get(cleanId)?.unrestrictedTools;
+    const unrestrictedTools = Boolean(
+      !config.parentSessionId &&
+        (declaredAuthority ??
+          (cleanId === "session-main" &&
+            config.allowedTools.length === 0 &&
+            config.delegatableTools === undefined)),
+    );
     const normalized: AgentSession = {
       id: cleanId,
       title: config.title,
@@ -220,6 +227,7 @@ export class AgentManager implements AgentManagerContract {
           parentSessionId: session.parentSessionId,
           allowedTools: effectiveAllowedTools,
           delegatableTools: session.delegatableTools,
+          unrestrictedTools: session.unrestrictedTools,
         },
       );
 

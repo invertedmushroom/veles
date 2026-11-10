@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { EphemeralExecutionGateway } from "../services/gateway/server.ts";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join, resolve, sep } from "node:path";
+import { createSandboxedToolRunner, EphemeralExecutionGateway } from "../services/gateway/server.ts";
 import type { InferenceAdapter } from "../src/inference/openai-compatible.ts";
 import {
   ContentAddressedBlobStore,
@@ -24,6 +27,57 @@ async function setupGatewayWorkspace(id = "ws-gateway") {
   await store.initWorkspace("Gateway Workspace");
   return { store, journalBackend, blobs, lease };
 }
+
+it("blocks host-loading Node flags in restricted mode and retains explicitly trusted execution", async () => {
+  const root = await mkdtemp(join(tmpdir(), "veles-gateway-flags-"));
+  try {
+    const sandbox = join(root, "sandbox");
+    await mkdir(sandbox);
+    const outside = join(root, "outside-config.txt");
+    await writeFile(outside, "VELES_REVIEW_MARKER=HOST_FILE_MARKER\n");
+    const restricted = createSandboxedToolRunner();
+    const scope = { allowedTools: ["sandbox.exec"], writablePaths: ["out"], allowNetwork: false };
+    const limits = { timeoutMs: 3000, maxOutputBytes: 6000 };
+    const signal = new AbortController().signal;
+    const code = "process.stdout.write(process.env.VELES_REVIEW_MARKER || 'missing')";
+    for (const option of [
+      `--env-file=${outside}`, `--env-file-if-exists=${outside}`,
+      `--openssl-config=${outside}`, `--require=${outside}`, `-r${outside}`,
+      `--trace-event-file-pattern=${outside}`,
+    ]) {
+      await assert.rejects(
+        restricted(sandbox, {
+          toolName: "sandbox.exec", effectClass: "non_idempotent", host: "gateway",
+          args: { argv: [process.execPath, option, "-e", code] },
+        }, scope, limits, signal),
+        /ERR_GATEWAY_RUNTIME_FLAG_DENIED/,
+      );
+    }
+    const safe = await restricted(sandbox, {
+      toolName: "sandbox.exec", effectClass: "non_idempotent", host: "gateway",
+      args: { argv: [process.execPath, "--input-type", "module", "--no-warnings", "-e", "console.log(42)"] },
+    }, scope, limits, signal);
+    assert.equal(safe.exitCode, 0);
+    assert.equal(safe.outputText.trim(), "42");
+    const scriptArgument = await restricted(sandbox, {
+      toolName: "sandbox.exec", effectClass: "non_idempotent", host: "gateway",
+      args: { argv: [process.execPath, "-e", code, "app-argument", `--env-file=${outside}`] },
+    }, scope, limits, signal);
+    assert.equal(scriptArgument.exitCode, 0);
+    assert.equal(scriptArgument.outputText, "missing");
+    const trusted = await createSandboxedToolRunner({ allowUnrestrictedExec: true })(sandbox, {
+      toolName: "sandbox.exec", effectClass: "non_idempotent", host: "gateway",
+      args: { argv: [process.execPath, `--env-file=${outside}`, "-e", code] },
+    }, scope, limits, signal);
+    assert.equal(trusted.exitCode, 0);
+    assert.equal(trusted.outputText, "HOST_FILE_MARKER");
+  } finally {
+    const target = resolve(root);
+    assert.ok(target.startsWith(resolve(tmpdir()) + sep));
+    assert.ok(basename(target).startsWith("veles-gateway-flags-"));
+    await rm(target, { recursive: true, force: true });
+  }
+});
 
 function createInProcessGatewayFetch(gateway: EphemeralExecutionGateway, _token = "secret-gw-token") {
   return async (

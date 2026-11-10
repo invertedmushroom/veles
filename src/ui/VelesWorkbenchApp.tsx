@@ -7,6 +7,7 @@
  * Cyclomatic complexity V(G) <= 10 per function.
  */
 import { useEffect, useRef, useState } from "react";
+import { TYPESAFE_SYSTEM_ONE_ENDPOINT } from "../protocol/types.ts";
 import type {
   ChatTurnMessage,
   DecisionServiceConfigSpec,
@@ -69,7 +70,7 @@ const DECISION_MODE_PRESETS: Record<
   },
   typesafe: {
     label: "TypeSafe / Jev Decision API (jev-1.14.0)",
-    endpointUrl: "https://api.typesafe.ai/v1/jev/decide",
+    endpointUrl: TYPESAFE_SYSTEM_ONE_ENDPOINT,
     model: "jev-1.14.0",
   },
   "openai-decisions": {

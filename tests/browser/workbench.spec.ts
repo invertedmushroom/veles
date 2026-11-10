@@ -1,5 +1,45 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
+test("executes live browser-only TypeSafe specialist classification through the frontend proxy", async ({ page }) => {
+  test.setTimeout(30_000);
+  await page.goto("/");
+  await page.getByRole("button", { name: "⚙️ Services", exact: true }).click();
+  await page.locator("#svc-decision-mode").selectOption("typesafe");
+  const configured = await page.locator("#svc-decision-key").evaluate(
+    (input) => (input as HTMLInputElement).value.length > 10,
+  );
+  test.skip(!configured, "VITE_TYPESAFE_API_KEY is not configured");
+  const responsePromise = page.waitForResponse((response) =>
+    response.url().includes("/api/proxy/typesafe") && response.request().method() === "POST",
+  );
+  const result = await page.evaluate(async () => {
+    const read = (id: string) => (document.getElementById(id) as HTMLInputElement).value;
+    const { createDecisionClassifierAdapter, DEFAULT_BROWSER_SPECIALISTS } =
+      await import(location.origin + "/src/kernel/harness-router.ts");
+    const classifier = createDecisionClassifierAdapter(() => ({ decision: {
+      mode: "typesafe", endpointUrl: read("svc-decision-url"), model: read("svc-decision-model"),
+      apiKey: read("svc-decision-key"), threshold: 0.75,
+    } }));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      return await classifier(
+        "Compute the mean and median from assets/data.csv and render a histogram scatter plot.",
+        ["assets/data.csv"], DEFAULT_BROWSER_SPECIALISTS, controller.signal,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+  const response = await responsePromise;
+  expect(response.status()).toBe(200);
+  expect(result.status).toBe("matched");
+  expect(result.specialistIds).toContain("data-script-compute");
+  const body = response.request().postDataJSON();
+  expect(body.state).toContain("Compute the mean");
+  expect(body.questions["data-script-compute"].type).toBe("noul");
+});
+
 async function installBrokenPreviewProvider(context: BrowserContext, approvalPath?: string) {
   let repairAttempts = 0;
   await context.route("https://api.openai.com/v1/chat/completions", async (route) => {
@@ -166,11 +206,11 @@ test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB,
     const attempts = await installBrokenPreviewProvider(context);
     await startBrokenPreview(page);
     const toggle = page.getByRole("checkbox", { name: "Auto-Repair (1x)" });
-    await toggle.check();
+    await toggle.click();
     await expect(toggle).not.toBeChecked();
     await expect(page.locator(".console-box")).toContainText("still broken 1");
     expect(attempts()).toBe(1);
-    await toggle.check();
+    await toggle.click();
     await expect(toggle).not.toBeChecked();
     await expect(page.locator(".console-box")).toContainText("still broken 2");
     expect(attempts()).toBe(2);

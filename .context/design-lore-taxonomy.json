@@ -46,5 +46,17 @@
     "canonical_evidence": "tests/harness-slices.test.ts; tests/browser/workbench.spec.ts",
     "decision_status": "accepted",
     "verification_status": "Verified by 38 Node tests, 5 Chromium tests including live OpenAI cumulative usage, production build, static architecture checks, and 119 Python harness regressions."
+  },
+  {
+    "lore_id": "DL-0005",
+    "subsystem": "SYS-KERNEL / SYS-PROTO / SYS-GATEWAY / SYS-UI",
+    "quality_tradeoff": "Enforced authority and network boundaries vs. silent fallback availability and unrestricted startup options",
+    "context": "Review reproduced lost explicit authority, unprotected browser fallbacks, host-file loading through Node startup flags, and stale preview KV hydration.",
+    "chosen_decision": "Preserve explicit authority through typed ports and journal recovery. Require the protected browser worker and versioned validating fetch proxy. Restrict Node startup options in the default runner while retaining explicit trusted-host execution. Merge delayed KV hydration with local writes and deletion tombstones.",
+    "rejected_alternative": "Infer authority anew on each update, retry missing browser services through unprotected execution/direct fetching, accept arbitrary Node startup flags, or replace newer KV with a stale initialization snapshot.",
+    "failure_if_violated": "A no-tool session can gain all tools, scripts can transmit workspace data, public-fetch policy can be bypassed, gateway execution can read host files, and preview state can lose startup changes.",
+    "canonical_evidence": "tests/worker-bridge-e2e.test.ts; tests/gateway.test.ts; tests/browser/boundaries.spec.ts",
+    "decision_status": "accepted",
+    "verification_status": "48 Node tests, 8 offline Chromium tests plus live OpenAI SSE/tool/OPFS/preview and TypeSafe frontend classification, production build/type-check, and static architecture validation pass."
   }
 ]

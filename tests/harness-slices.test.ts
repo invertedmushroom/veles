@@ -527,12 +527,16 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             const url = String(input);
             const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
             capturedRequests.push({ url, body });
-            if (url.includes("/jev/decide")) {
+            if (url.includes("/systemone")) {
                 return {
                     ok: true,
                     status: 200,
                     json: async () => ({
-                        probabilities: { "svg-multimodal-designer": 0.94, "preview-debugger": 0.1 },
+                        answers: {
+                            "svg-multimodal-designer": { type: "noul", noul: 0.94 },
+                            "preview-debugger": { type: "noul", noul: 0.1 },
+                            "data-script-compute": { type: "noul", noul: 99 },
+                        },
                     }),
                 } as Response;
             }
@@ -542,7 +546,7 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
                     status: 200,
                     json: async () => ({
                         answers: [
-                            { type: "predicate", name: "preview-debugger", probability: 0.91 },
+                            { type: "predicate", name: "preview-debugger", probability: "0.91" },
                         ],
                     }),
                 } as Response;
@@ -566,7 +570,7 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             assert.equal(resTier0.status, "undecided");
             assert.equal(capturedRequests.length, 0);
 
-            // 2. typesafe Jev multi_predicate
+            // 2. TypeSafe System One; migrate saved legacy endpoint configurations.
             activeServiceCfg = {
                 ...activeServiceCfg,
                 decision: {
@@ -587,7 +591,12 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
                 status: "matched",
                 specialistIds: ["svg-multimodal-designer"],
             });
-            assert.equal(capturedRequests[0]?.body.mode, "multi_predicate");
+            assert.equal(capturedRequests[0]?.url, "https://api.typesafe.ai/v1/systemone");
+            assert.match(String(capturedRequests[0]?.body.state), /create a sprite/);
+            const questions = capturedRequests[0]?.body.questions as Record<string, { type: string; instructions: string }>;
+            assert.equal(questions["svg-multimodal-designer"]?.type, "noul");
+            assert.ok(questions["svg-multimodal-designer"]?.instructions.includes("SVG"));
+            assert.equal(capturedRequests[0]?.body.predicates, undefined);
 
             // 3. openai-decisions using fallback chatApiKey
             activeServiceCfg = {

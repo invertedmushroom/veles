@@ -113,6 +113,7 @@ export interface StartRunOptions {
   readonly parentSessionId?: string;
   readonly allowedTools?: readonly string[];
   readonly delegatableTools?: readonly string[];
+  readonly unrestrictedTools?: boolean;
 }
 
 export interface AgentKernelRuntimeOptions {
@@ -1117,6 +1118,9 @@ export class AgentKernelRuntime {
             ),
           }
         : {}),
+      ...(typeof p.unrestrictedTools === "boolean"
+        ? { unrestrictedTools: p.unrestrictedTools }
+        : {}),
     };
     this.runOptions.set(runId, opts);
     return opts;
@@ -1143,6 +1147,9 @@ export class AgentKernelRuntime {
         ...(runOpts.allowedTools ? { allowedTools: [...runOpts.allowedTools] } : {}),
         ...(runOpts.delegatableTools !== undefined
           ? { delegatableTools: [...runOpts.delegatableTools] }
+          : {}),
+        ...(runOpts.unrestrictedTools !== undefined
+          ? { unrestrictedTools: runOpts.unrestrictedTools }
           : {}),
       },
     });

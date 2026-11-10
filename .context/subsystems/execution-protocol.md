@@ -41,11 +41,12 @@ to the kernel.
 - `ToolDispatched`, same non-null gateway instance: `AgentKernelRuntime.recoverUnfinishedRun` queries `toolAdapter.queryOperationStatus(operationId, currentGatewayInstanceId)`; if completed, commits `ToolResultCommitted` and resumes `inferring` without re-executing the effect.
 - `ToolDispatched`, lost/restarted gateway (`currentGatewayInstanceId !== dispatchedGatewayInstanceId`), non-idempotent effect: interrupt with `uncertain_tool_outcome`; disable automatic retry.
 - `EphemeralExecutionGateway` independently enforces `capabilityScope.allowedTools`, `capabilityScope.writablePaths` (confining resolved paths strictly inside the temporary sandbox directory), `limits.timeoutMs`, and `limits.maxOutputBytes`.
+- Restricted Node execution accepts file entrypoints, eval/print code, module/commonjs input, type stripping/transformation, and warning suppression. Other Node startup flags (including host-loading `--env-file`, preload, and OpenSSL configuration flags) require the explicit `allowUnrestrictedExec` option. Node options are checked until the entrypoint or `--`; subsequent application arguments retain their normal meaning. The existing authorized networking policy remains independent.
 - Every sandbox directory (`mkdtemp`) is deleted unconditionally in `finally`, and buffered operation metadata is purged by `reapExpiredOperations()` after at most 300,000 ms (`SEC-INV-02`, Scenario 10).
 
 ```sh
 rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/gateway.test.ts
 ```
 
-The command passes all eight protocol and gateway tests. Upcoming tasks are tracked in
+The command passes all nine protocol and gateway tests, including startup-flag denial, ordinary eval execution, application argument handling, and explicit trusted-host execution. Upcoming tasks are tracked in
 [the active plan](../plan.md).

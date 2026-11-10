@@ -73,9 +73,9 @@ completion only after the corresponding check executes successfully.
 
 
 
-## Open review gaps (2026-11-10)
+## Historical review gaps (2026-11-10)
 
-`[KNOWLEDGE_GAP_DETECTED]` Review of `5eb1adb..b50872e`; these are verified open defects, not implemented guarantees or completed fixes. Preserve explicit coordinator delegation policy, public fetching, local computation, and authorized gateway networking when addressing them.
+`[KNOWLEDGE_GAP_DETECTED]` Historical review of `5eb1adb..b50872e`. These observations describe that baseline; follow-up fixes and current contracts are recorded in `subsystems/browser-kernel.md` and `symptom-cause-fix.md`.
 
 | Boundary | Reproduced behavior | Required correction |
 | :--- | :--- | :--- |
@@ -88,3 +88,9 @@ completion only after the corresponding check executes successfully.
 | Preview KV reload (`ui/preview-sandbox.ts`) | Chromium reproduced `OLD_VALUE -> remove() -> null -> location.reload() -> OLD_VALUE`. Reload merges saved `window.name` values into the original inline KV snapshot, so absent/deleted keys survive from that snapshot. | Restore a complete saved snapshot or explicit tombstones instead of merging away deletion information. |
 
 Review checks: 46/46 Node tests, 4/4 offline Chromium tests, production build/type-check, and diff whitespace validation passed. Live-provider tests were not run in this review. Boundary probes used dummy data and local services; no application code was changed.
+
+## Latest hardening verification (2026-11-10)
+
+The five findings against `2dfee1e` are fixed: explicit authority survives Worker updates/recovery, protected browser services have no unvalidated fallback, restricted Node startup options cannot load host files, and preview KV hydration preserves new writes/deletions. Explicit coordinator policy, authorized networking, and trusted-host execution remain available. Browser script/public-fetch hosting requires the supplied Vite dev/preview services or equivalent protected endpoints.
+
+Verified: 48 Node tests, eight offline Chromium tests, live OpenAI SSE/tool/OPFS/preview and TypeSafe frontend classifier tests, production build/type-check, and static architecture validation. The live TypeSafe probe exposed an obsolete application endpoint/wire contract; the corrected System One integration and legacy-configuration migration pass. Auto-repair activation tests now use clicks to avoid asserting a transient checked state. See `DL-0005` and the browser-kernel contract for the regression cases.

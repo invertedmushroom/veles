@@ -125,6 +125,38 @@ function isNodeExecutable(bin: string): boolean {
   return /^(node|nodejs)(\.exe)?$/i.test(base);
 }
 
+const SAFE_NODE_SWITCHES: ReadonlySet<string> = new Set([
+  "--experimental-strip-types", "--experimental-transform-types", "--no-warnings",
+]);
+const NODE_CODE_OPTIONS: ReadonlySet<string> = new Set(["-e", "--eval", "-p", "--print"]);
+
+function isSafeNodeRuntimeOption(arg: string): boolean {
+  return SAFE_NODE_SWITCHES.has(arg) ||
+    /^--(?:eval|print)=/.test(arg) ||
+    /^--input-type=(?:module|commonjs)$/.test(arg);
+}
+
+function assertConfinedNodeOptions(argv: readonly string[]): void {
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i]!;
+    // Node stops parsing runtime options at the entrypoint or explicit separator.
+    if (arg === "--" || !arg.startsWith("-")) return;
+    if (NODE_CODE_OPTIONS.has(arg)) {
+      i += 1;
+      continue;
+    }
+    if (arg === "--input-type" && /^(module|commonjs)$/.test(argv[i + 1] ?? "")) {
+      i += 1;
+      continue;
+    }
+    if (!isSafeNodeRuntimeOption(arg)) {
+      throw new Error(
+        `ERR_GATEWAY_RUNTIME_FLAG_DENIED: '${arg}' requires explicit allowUnrestrictedExec mode`,
+      );
+    }
+  }
+}
+
 let cachedSupportsAllowNet: boolean | null = null;
 
 function supportsNodeAllowNetFlag(): boolean {
@@ -174,6 +206,7 @@ async function buildConfinedExecArgv(
       `ERR_GATEWAY_SANDBOX_ESCAPE: Binary '${cleanArgv[0]}' requires explicit allowUnrestrictedExec mode`,
     );
   }
+  assertConfinedNodeOptions(cleanArgv);
   const absSandbox = resolvePath(sandboxDir);
   const permFlags: string[] = [
     "--permission",

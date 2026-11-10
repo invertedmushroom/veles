@@ -1222,47 +1222,45 @@ async function fetchDirectFollowingSafeRedirects(
   throw new Error("ERR_FETCH_TOO_MANY_REDIRECTS");
 }
 
-async function fetchWithCorsFallback(
+export const PUBLIC_FETCH_PROXY_HEADER = "X-Veles-Fetch-Proxy";
+export const PUBLIC_FETCH_PROXY_VERSION = "1";
+
+async function fetchFromPublicProxy(
+  safeUrl: string,
+  browserOrigin: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const proxyUrl = `${browserOrigin}/api/proxy/fetch?url=${encodeURIComponent(safeUrl)}`;
+  const response = await globalThis.fetch(proxyUrl, {
+    method: "GET",
+    redirect: "error",
+    signal,
+  });
+  if (response.headers.get(PUBLIC_FETCH_PROXY_HEADER) !== PUBLIC_FETCH_PROXY_VERSION) {
+    throw new Error(
+      "ERR_FETCH_PROXY_UNAVAILABLE: Public fetching requires the Veles /api/proxy/fetch service (Vite dev or preview).",
+    );
+  }
+  if (response.status === 403 || response.status === 502) {
+    const message = (await response.text()).trim();
+    if (message.startsWith("ERR_FETCH_")) throw new Error(message);
+  }
+  return response;
+}
+
+async function fetchPublicResource(
   safeUrl: string,
   signal?: AbortSignal,
 ): Promise<Response> {
   const isNodeEnv =
     typeof process !== "undefined" && Boolean(process.versions?.node);
+  if (isNodeEnv) return fetchDirectFollowingSafeRedirects(safeUrl, signal);
   const browserOrigin = (globalThis as { location?: { origin?: string } })
     .location?.origin;
-  if (
-    !isNodeEnv &&
-    browserOrigin &&
-    /^https?:\/\//i.test(browserOrigin) &&
-    globalThis.fetch === INITIAL_GLOBAL_FETCH
-  ) {
-    const proxyUrl = `${browserOrigin}/api/proxy/fetch?url=${encodeURIComponent(safeUrl)}`;
-    const proxyResp = await globalThis.fetch(proxyUrl, { method: "GET", signal });
-    if (proxyResp.status === 403 || proxyResp.status === 502) {
-      const errBody = await proxyResp.text();
-      if (errBody.includes("ERR_FETCH_")) {
-        throw new Error(errBody.trim());
-      }
-    }
-    if (proxyResp.status !== 404) {
-      return proxyResp;
-    }
+  if (!browserOrigin || !/^https?:\/\//i.test(browserOrigin)) {
+    throw new Error("ERR_FETCH_PROXY_UNAVAILABLE: Public fetching requires a Veles HTTP origin.");
   }
-  try {
-    return await fetchDirectFollowingSafeRedirects(safeUrl, signal);
-  } catch (err) {
-    if (
-      err instanceof Error &&
-      err.message.startsWith("ERR_FETCH_")
-    ) {
-      throw err;
-    }
-    if (!browserOrigin || signal?.aborted) {
-      throw err;
-    }
-    const proxyUrl = `${browserOrigin}/api/proxy/fetch?url=${encodeURIComponent(safeUrl)}`;
-    return globalThis.fetch(proxyUrl, { method: "GET", signal });
-  }
+  return fetchFromPublicProxy(safeUrl, browserOrigin, signal);
 }
 
 const BINARY_EXT_RE =
@@ -1340,7 +1338,7 @@ const fetchUrlWorkspaceTool: RegisteredBrowserTool = {
     const safeUrl = normalizePublicFetchUrl(args.url);
     const saveToRaw = nonEmptyString(args.saveToPath);
     const targetPath = saveToRaw ? assertSafeWorkspacePath(saveToRaw) : null;
-    const resp = await fetchWithCorsFallback(safeUrl, signal);
+    const resp = await fetchPublicResource(safeUrl, signal);
     if (!resp.ok) {
       throw new Error(`ERR_FETCH_HTTP_${resp.status}: Failed to fetch ${safeUrl}`);
     }
@@ -1533,47 +1531,61 @@ __postToHost({ ready: true });
 `;
 }
 
+function decodeScriptWorkerResult(raw: unknown): IsolatedScriptExecutionResult {
+  const data = raw as Record<string, unknown> | null;
+  if (!data?.ok) {
+    throw new Error(String(data?.error ?? "ERR_SCRIPT_FAILED"));
+  }
+  const hasResult = data.hasResult === true;
+  const result = !hasResult
+    ? undefined
+    : typeof data.resultString === "string"
+      ? data.resultString
+      : typeof data.resultJson === "string"
+        ? JSON.parse(data.resultJson)
+        : undefined;
+  return {
+    logs: Array.isArray(data.logs) ? data.logs.map(String) : [],
+    hasResult,
+    result,
+    stagedUpdates: (data.stagedUpdates as Record<string, string>) ?? {},
+  };
+}
+
+function createProtectedScriptWorker(): Worker {
+  const browserOrigin = (globalThis as { location?: { origin?: string } })
+    .location?.origin;
+  if (!browserOrigin || !/^https?:\/\//i.test(browserOrigin)) {
+    throw new Error("ERR_SCRIPT_SANDBOX_UNAVAILABLE: Scripts require a Veles HTTP origin.");
+  }
+  return new Worker(`${browserOrigin}/api/sandbox/worker.js`);
+}
+
 async function runScriptInBrowserWorker(
   code: string,
   initialFiles: Record<string, string>,
   signal?: AbortSignal,
-  forceBlobFallback = false,
 ): Promise<IsolatedScriptExecutionResult> {
-  const browserOrigin = (globalThis as { location?: { origin?: string } })
-    .location?.origin;
-  const useCspEndpoint =
-    !forceBlobFallback &&
-    Boolean(browserOrigin && /^https?:\/\//i.test(browserOrigin));
-  let blobUrl: string | null = null;
-  const worker = useCspEndpoint
-    ? new Worker(`${browserOrigin}/api/sandbox/worker.js`)
-    : (() => {
-        const blob = new Blob([buildIsolatedWorkerBootstrapSource()], {
-          type: "application/javascript",
-        });
-        blobUrl = URL.createObjectURL(blob);
-        return new Worker(blobUrl);
-      })();
-
+  if (signal?.aborted) throw new Error("ERR_TOOL_ABORTED: Script execution cancelled");
+  const worker = createProtectedScriptWorker();
   return new Promise<IsolatedScriptExecutionResult>((resolve, reject) => {
     let workerReady = false;
     const cleanup = () => {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      worker.onmessage = null;
+      worker.onerror = null;
       worker.terminate();
-      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new Error("ERR_TOOL_ABORTED: Script execution cancelled"));
     };
     const timer = setTimeout(() => {
       cleanup();
       reject(new Error("ERR_SCRIPT_TIMEOUT: Script execution timed out"));
     }, 5_000);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        cleanup();
-        reject(new Error("ERR_TOOL_ABORTED: Script execution cancelled"));
-      },
-      { once: true },
-    );
+    signal?.addEventListener("abort", onAbort, { once: true });
     worker.onmessage = (ev: MessageEvent) => {
       const data = ev.data as Record<string, unknown>;
       if (data?.ready === true) {
@@ -1581,35 +1593,17 @@ async function runScriptInBrowserWorker(
         return;
       }
       cleanup();
-      if (!data?.ok) {
-        reject(new Error(String(data?.error ?? "ERR_SCRIPT_FAILED")));
-        return;
+      try {
+        resolve(decodeScriptWorkerResult(data));
+      } catch (err) {
+        reject(err);
       }
-      const hasResult = Boolean(data.hasResult);
-      const result = !hasResult
-        ? undefined
-        : typeof data.resultString === "string"
-          ? data.resultString
-          : typeof data.resultJson === "string"
-            ? JSON.parse(data.resultJson)
-            : undefined;
-      resolve({
-        logs: Array.isArray(data.logs) ? data.logs.map(String) : [],
-        hasResult,
-        result,
-        stagedUpdates: (data.stagedUpdates as Record<string, string>) ?? {},
-      });
     };
     worker.onerror = (err) => {
       cleanup();
-      if (useCspEndpoint && !workerReady) {
-        runScriptInBrowserWorker(code, initialFiles, signal, true).then(
-          resolve,
-          reject,
-        );
-        return;
-      }
-      reject(new Error(err.message || "ERR_SCRIPT_WORKER_ERROR"));
+      reject(new Error(workerReady
+        ? err.message || "ERR_SCRIPT_WORKER_ERROR"
+        : "ERR_SCRIPT_SANDBOX_UNAVAILABLE: The protected /api/sandbox/worker.js service is required (Vite dev or preview)."));
     };
     worker.postMessage({
       code,
@@ -1681,15 +1675,9 @@ async function executeIsolatedWorkspaceScript(
   assertNoDynamicImportSyntax(code);
   const isNodeEnv =
     typeof process !== "undefined" && Boolean(process.versions?.node);
-  if (
-    !isNodeEnv &&
-    typeof Worker === "function" &&
-    typeof Blob === "function" &&
-    typeof URL?.createObjectURL === "function"
-  ) {
-    return runScriptInBrowserWorker(code, initialFiles, signal);
-  }
-  return runScriptInNodeVm(code, initialFiles);
+  if (isNodeEnv) return runScriptInNodeVm(code, initialFiles);
+  if (typeof Worker === "function") return runScriptInBrowserWorker(code, initialFiles, signal);
+  throw new Error("ERR_SCRIPT_SANDBOX_UNAVAILABLE: Browser Workers are required.");
 }
 
 const runWorkspaceScriptTool: RegisteredBrowserTool = {

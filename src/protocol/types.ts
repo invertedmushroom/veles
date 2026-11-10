@@ -177,10 +177,12 @@ export interface ServiceCapabilitiesConfigSpec {
   readonly searxngUrl?: string;
 }
 
+export const TYPESAFE_SYSTEM_ONE_ENDPOINT = "https://api.typesafe.ai/v1/systemone";
+
 export const DEFAULT_SERVICE_CAPABILITIES_CONFIG: ServiceCapabilitiesConfigSpec = {
   decision: {
     mode: "tier0-only",
-    endpointUrl: "https://api.typesafe.ai/v1/jev/decide",
+    endpointUrl: TYPESAFE_SYSTEM_ONE_ENDPOINT,
     model: "jev-1.14.0",
     threshold: 0.75,
     timeoutMs: 800,
@@ -238,6 +240,7 @@ export interface AgentSessionSpec {
   readonly systemPrompt?: string;
   readonly allowedTools?: readonly string[];
   readonly delegatableTools?: readonly string[];
+  readonly unrestrictedTools?: boolean;
   readonly status: AgentSessionStatus;
   readonly activeRunId?: RunId | null;
 }

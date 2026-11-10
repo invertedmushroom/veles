@@ -194,6 +194,7 @@ export class KernelWorkerHost {
         allowedTools:
           req.session.allowedTools ?? this.runtime.getRegisteredToolNames(),
         delegatableTools: req.session.delegatableTools,
+        unrestrictedTools: req.session.unrestrictedTools,
         status: "idle",
       });
       return this.okSnapshotResponse(requestId);
@@ -318,6 +319,7 @@ export class KernelWorkerHost {
       allowedTools:
         existing?.allowedTools ?? this.runtime.getRegisteredToolNames(),
       delegatableTools: existing?.delegatableTools,
+      unrestrictedTools: existing?.unrestrictedTools,
       status: "idle",
     });
     await this.agentManager.runWithId(sessionId, req.prompt, req.runId);
