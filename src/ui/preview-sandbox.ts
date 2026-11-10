@@ -24,23 +24,6 @@ export interface SandboxIframeLike {
   remove(): void;
 }
 
-export const MAX_PEER_PAYLOAD_BYTES = 16_384; // 16 KiB RFC 8831 / Perun admission cap
-
-export interface BroadcastChannelLike {
-  postMessage(message: unknown): void;
-  onmessage: ((ev: { readonly data: unknown }) => void) | null;
-  close(): void;
-}
-
-export interface PreviewPeerEnvelope {
-  readonly channel: "veles:peer-room";
-  readonly roomId: string;
-  readonly hostInstanceId: string;
-  readonly senderPeerId: string;
-  readonly payload: unknown;
-  readonly timestampMs: number;
-}
-
 export interface PreviewSensorSample {
   readonly tiltX: number;
   readonly tiltY: number;
@@ -55,7 +38,6 @@ export interface PreviewSensorSample {
 export interface SandboxEnvironmentLike {
   createIframe(): SandboxIframeLike;
   addMessageListener(handler: (event: MessageEventLike) => void): () => void;
-  createBroadcastChannel?(name: string): BroadcastChannelLike;
 }
 
 export interface MessageEventLike {
@@ -156,9 +138,7 @@ function buildErrorBridgeScript(
   return `<script data-veles-error-bridge="true">
 (function() {
   var _kv = Object.create(null);
-  var _peerListeners = [];
   var _sensorListeners = [];
-  var _peerId = "peer-" + Math.random().toString(36).slice(2, 8);
   var _latestSensor = { tiltX: 0, tiltY: 0, accelX: 0, accelY: 0, accelZ: 0, pointerX: 0, pointerY: 0, timestampMs: 0 };
   window.veles = {
     kv: {
@@ -167,16 +147,6 @@ function buildErrorBridgeScript(
     },
     log: function(msg) {
       parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "preview_log", message: String(msg) }, "*");
-    },
-    peer: {
-      peerId: _peerId,
-      send: function(payload) {
-        parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "peer_send", peerId: _peerId, payload: payload }, "*");
-      },
-      onMessage: function(cb) {
-        if (typeof cb === "function") _peerListeners.push(cb);
-        return function() { _peerListeners = _peerListeners.filter(function(f) { return f !== cb; }); };
-      }
     },
     sensors: {
       get latest() { return _latestSensor; },
@@ -189,11 +159,7 @@ function buildErrorBridgeScript(
   window.addEventListener("message", function(ev) {
     var d = ev.data;
     if (!d || typeof d !== "object" || d.generation !== ${generation}) return;
-    if (d.channel === "veles:host-peer") {
-      for (var i = 0; i < _peerListeners.length; i++) {
-        try { _peerListeners[i]({ peerId: d.senderPeerId, roomId: d.roomId, payload: d.payload, timestampMs: d.timestampMs }); } catch (_e) {}
-      }
-    } else if (d.channel === "veles:host-sensor" && d.sample) {
+    if (d.channel === "veles:host-sensor" && d.sample) {
       _latestSensor = d.sample;
       for (var j = 0; j < _sensorListeners.length; j++) {
         try { _sensorListeners[j](d.sample); } catch (_e) {}
@@ -290,7 +256,7 @@ export function compileMultiFileSrcdoc(
     },
   );
 
-  const usesVelesBridge = /\b(?:window\.)?veles\.(?:peer|sensors|kv|log)\b/.test(
+  const usesVelesBridge = /\b(?:window\.)?veles\.(?:sensors|kv|log)\b/.test(
     compiled,
   );
   if (inlinedAny || usesVelesBridge) {
@@ -372,92 +338,16 @@ function validatePreviewDiagnosticPayload(
   };
 }
 
-function extractPreviewPeerSend(
-  raw: unknown,
-  expectedGeneration: number,
-  expectedWorkspaceSeq?: number,
-): {
-  readonly peerId: string;
-  readonly payload: unknown;
-  readonly serialized: string;
-  readonly oversized: boolean;
-} | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const obj = raw as Record<string, unknown>;
-  if (
-    obj.channel !== "veles:preview" ||
-    obj.type !== "peer_send" ||
-    obj.generation !== expectedGeneration ||
-    !isMatchingDiagnosticSeq(obj.workspaceSeq, expectedWorkspaceSeq)
-  ) {
-    return null;
-  }
-  const peerId = typeof obj.peerId === "string" ? obj.peerId.slice(0, 48) : "peer";
-  const payload = obj.payload !== undefined ? obj.payload : (obj.peerPayload ?? null);
-  const serialized = JSON.stringify(payload) ?? "null";
-  return {
-    peerId,
-    payload,
-    serialized,
-    oversized: serialized.length > MAX_PEER_PAYLOAD_BYTES,
-  };
-}
-
-function validateIncomingRoomEnvelope(
-  raw: unknown,
-  expectedRoomId: string,
-  localHostInstanceId: string,
-): PreviewPeerEnvelope | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const obj = raw as Record<string, unknown>;
-  if (
-    obj.channel !== "veles:peer-room" ||
-    obj.roomId !== expectedRoomId ||
-    obj.hostInstanceId === localHostInstanceId ||
-    typeof obj.senderPeerId !== "string"
-  ) {
-    return null;
-  }
-  const serialized = JSON.stringify(obj.payload ?? null);
-  if (!serialized || serialized.length > MAX_PEER_PAYLOAD_BYTES) {
-    return null;
-  }
-  return {
-    channel: "veles:peer-room",
-    roomId: expectedRoomId,
-    hostInstanceId: String(obj.hostInstanceId ?? ""),
-    senderPeerId: obj.senderPeerId.slice(0, 48),
-    payload: obj.payload,
-    timestampMs: typeof obj.timestampMs === "number" ? obj.timestampMs : Date.now(),
-  };
-}
-
-function createRoomBroadcastChannel(
-  env: SandboxEnvironmentLike,
-  roomName: string,
-): BroadcastChannelLike | null {
-  if (typeof env.createBroadcastChannel === "function") {
-    return env.createBroadcastChannel(roomName);
-  }
-  const BcCtor = (
-    globalThis as { BroadcastChannel?: new (n: string) => BroadcastChannelLike }
-  ).BroadcastChannel;
-  return typeof BcCtor === "function" ? new BcCtor(roomName) : null;
-}
-
 /**
- * Manages the lifecycle, generation fencing, P2P room transport (`window.veles.peer`),
- * opt-in sensor forwarding (`window.veles.sensors`), and teardown of an isolated preview iframe.
+ * Manages the lifecycle, generation fencing, opt-in sensor forwarding (`window.veles.sensors`),
+ * and teardown of an isolated preview iframe.
  * Follows `.context/references/typescript-browser-apps/browser-runtime.md#resource-lifetimes`.
  */
 export class PreviewSandboxHost {
   private readonly env: SandboxEnvironmentLike;
   private readonly onDiagnostic: (diag: PreviewRuntimeDiagnostic) => void;
-  private readonly hostInstanceId = `host-${Math.random().toString(36).slice(2, 9)}`;
   private iframe: SandboxIframeLike | null = null;
   private removeListener: (() => void) | null = null;
-  private roomId: string | null = null;
-  private roomChannel: BroadcastChannelLike | null = null;
   private sensorsEnabled = false;
   private generation = 0;
   private disposed = false;
@@ -478,47 +368,8 @@ export class PreviewSandboxHost {
     return this.disposed;
   }
 
-  public get activeRoomId(): string | null {
-    return this.roomId;
-  }
-
   public get isSensorsEnabled(): boolean {
     return this.sensorsEnabled;
-  }
-
-  public joinRoom(rawRoomId: string): string {
-    if (this.disposed) {
-      throw new Error("ERR_PREVIEW_DISPOSED: Cannot join room on disposed host");
-    }
-    const cleanRoomId = rawRoomId
-      .trim()
-      .replace(/[^a-zA-Z0-9_-]/g, "-")
-      .slice(0, 48);
-    if (!cleanRoomId) {
-      throw new Error("ERR_INVALID_ROOM_ID: Room ID must be non-empty");
-    }
-    this.leaveRoom();
-    this.roomId = cleanRoomId;
-    const channel = createRoomBroadcastChannel(
-      this.env,
-      `veles-room-${cleanRoomId}`,
-    );
-    if (channel) {
-      channel.onmessage = (ev) => {
-        this.handleIncomingRoomMessage(ev.data, cleanRoomId);
-      };
-      this.roomChannel = channel;
-    }
-    return cleanRoomId;
-  }
-
-  public leaveRoom(): void {
-    if (this.roomChannel) {
-      this.roomChannel.onmessage = null;
-      this.roomChannel.close();
-      this.roomChannel = null;
-    }
-    this.roomId = null;
   }
 
   public setSensorsEnabled(enabled: boolean): void {
@@ -539,67 +390,6 @@ export class PreviewSandboxHost {
     );
   }
 
-  private handleIncomingRoomMessage(raw: unknown, expectedRoomId: string): void {
-    if (this.disposed || this.roomId !== expectedRoomId || !this.iframe?.contentWindow) {
-      return;
-    }
-    const env = validateIncomingRoomEnvelope(
-      raw,
-      expectedRoomId,
-      this.hostInstanceId,
-    );
-    if (!env) return;
-    this.iframe.contentWindow.postMessage(
-      {
-        channel: "veles:host-peer",
-        generation: this.generation,
-        roomId: env.roomId,
-        senderPeerId: env.senderPeerId,
-        payload: env.payload,
-        envelope: env,
-        timestampMs: env.timestampMs,
-      },
-      "*",
-    );
-  }
-
-  private handleOutboundPeerSend(
-    peerSend: {
-      readonly peerId: string;
-      readonly payload: unknown;
-      readonly serialized: string;
-      readonly oversized: boolean;
-    },
-    activeGen: number,
-    workspaceSeq?: number,
-  ): void {
-    if (peerSend.oversized) {
-      this.onDiagnostic({
-        generation: activeGen,
-        workspaceSeq,
-        type: "preview_error",
-        message: `[P2P] Dropped message from ${peerSend.peerId}: payload exceeds ${MAX_PEER_PAYLOAD_BYTES}B limit`,
-      });
-      return;
-    }
-    if (!this.roomId || !this.roomChannel) return;
-    const envelope: PreviewPeerEnvelope = {
-      channel: "veles:peer-room",
-      roomId: this.roomId,
-      hostInstanceId: this.hostInstanceId,
-      senderPeerId: peerSend.peerId,
-      payload: peerSend.payload,
-      timestampMs: Date.now(),
-    };
-    this.roomChannel.postMessage(envelope);
-    this.onDiagnostic({
-      generation: activeGen,
-      workspaceSeq,
-      type: "preview_log",
-      message: `[P2P room:${this.roomId}] ${peerSend.peerId} -> ${peerSend.serialized.slice(0, 120)}`,
-    });
-  }
-
   public mountPreview(bundle: PreviewArtifactBundle): number {
     if (this.disposed) {
       throw new Error("ERR_PREVIEW_DISPOSED: Cannot mount on a disposed PreviewSandboxHost");
@@ -618,15 +408,6 @@ export class PreviewSandboxHost {
       if (ev.source !== frame.contentWindow) return;
       // Sandboxed iframes without allow-same-origin have a serialized opaque origin ("null")
       if (ev.origin !== "null" && ev.origin !== "") {
-        return;
-      }
-      const peerSend = extractPreviewPeerSend(
-        ev.data,
-        activeGen,
-        bundle.workspaceSeq,
-      );
-      if (peerSend !== null) {
-        this.handleOutboundPeerSend(peerSend, activeGen, bundle.workspaceSeq);
         return;
       }
       const diag = validatePreviewDiagnosticPayload(
@@ -678,7 +459,6 @@ export class PreviewSandboxHost {
     if (this.disposed) return;
     this.disposed = true;
     this.generation += 1;
-    this.leaveRoom();
     this.sensorsEnabled = false;
     this.teardownCurrentFrame();
   }

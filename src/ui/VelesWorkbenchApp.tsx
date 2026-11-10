@@ -1194,19 +1194,11 @@ function CenterRunStreamPane({
 }
 
 function PreviewBridgeToolbar({
-  roomInput,
-  activeRoomId,
   sensorsEnabled,
-  onChangeRoomInput,
-  onToggleRoom,
   onToggleSensors,
   onMountPreviewNow,
 }: {
-  readonly roomInput: string;
-  readonly activeRoomId: string | null;
   readonly sensorsEnabled: boolean;
-  readonly onChangeRoomInput: (val: string) => void;
-  readonly onToggleRoom: () => void;
   readonly onToggleSensors: (enabled: boolean) => void;
   readonly onMountPreviewNow: () => void;
 }) {
@@ -1224,23 +1216,6 @@ function PreviewBridgeToolbar({
         🔒 Origin: null (&lt;iframe sandbox=&quot;allow-scripts&quot;&gt; · IndexedDB/OPFS Blocked)
       </span>
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-        <input
-          type="text"
-          className="wb-input"
-          aria-label="Preview Room ID"
-          value={roomInput}
-          onChange={(ev) => onChangeRoomInput(ev.target.value)}
-          placeholder="Room ID"
-          style={{ width: 90, padding: "2px 6px", fontSize: 11 }}
-        />
-        <button
-          type="button"
-          className="wb-btn"
-          onClick={onToggleRoom}
-          style={{ padding: "2px 8px", fontSize: 11 }}
-        >
-          {activeRoomId ? `Leave (${activeRoomId})` : "🎮 Join Room"}
-        </button>
         <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11 }}>
           <input
             type="checkbox"
@@ -1303,16 +1278,12 @@ function RightArtifactAndPreviewPane({
   selectedRecord,
   isObserver,
   autoRepairEnabled,
-  roomInput,
-  activeRoomId,
   sensorsEnabled,
   latestPreviewError,
   diagnostics,
   iframeHostContainerRef,
   onSelectRightTab,
   onMountPreviewNow,
-  onChangeRoomInput,
-  onToggleRoom,
   onToggleSensors,
   onToggleAutoRepair,
   onFixPreviewError,
@@ -1325,16 +1296,12 @@ function RightArtifactAndPreviewPane({
   readonly selectedRecord: RunJournalRecord | null;
   readonly isObserver: boolean;
   readonly autoRepairEnabled: boolean;
-  readonly roomInput: string;
-  readonly activeRoomId: string | null;
   readonly sensorsEnabled: boolean;
   readonly latestPreviewError: PreviewRuntimeDiagnostic | undefined;
   readonly diagnostics: readonly PreviewRuntimeDiagnostic[];
   readonly iframeHostContainerRef: React.RefObject<HTMLDivElement | null>;
   readonly onSelectRightTab: (tab: "code" | "preview") => void;
   readonly onMountPreviewNow: () => void;
-  readonly onChangeRoomInput: (val: string) => void;
-  readonly onToggleRoom: () => void;
   readonly onToggleSensors: (enabled: boolean) => void;
   readonly onToggleAutoRepair: (enabled: boolean) => void;
   readonly onFixPreviewError: () => void;
@@ -1426,11 +1393,7 @@ function RightArtifactAndPreviewPane({
           }}
         >
           <PreviewBridgeToolbar
-            roomInput={roomInput}
-            activeRoomId={activeRoomId}
             sensorsEnabled={sensorsEnabled}
-            onChangeRoomInput={onChangeRoomInput}
-            onToggleRoom={onToggleRoom}
             onToggleSensors={onToggleSensors}
             onMountPreviewNow={onMountPreviewNow}
           />
@@ -1493,8 +1456,6 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [autoRepairEnabled, setAutoRepairEnabled] = useState(false);
   const [showServicesPanel, setShowServicesPanel] = useState(false);
-  const [roomInput, setRoomInput] = useState("lobby-1");
-  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [sensorsEnabled, setSensorsEnabled] = useState(false);
   const mountedPreviewRef = useRef<{
     readonly generation: number;
@@ -1543,9 +1504,6 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
         (diag) => setDiagnostics((prev) => [...prev, diag]),
       );
       sandboxHostRef.current.setSensorsEnabled(sensorsEnabled);
-      if (activeRoomId) {
-        sandboxHostRef.current.joinRoom(activeRoomId);
-      }
     }
     const isPreviewable = (p: string) =>
       /\.(html|svg|png|jpe?g|webp|gif)$/i.test(p);
@@ -1802,25 +1760,12 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           selectedRecord={selectedRecord}
           isObserver={Boolean(isObserver)}
           autoRepairEnabled={autoRepairEnabled}
-          roomInput={roomInput}
-          activeRoomId={activeRoomId}
           sensorsEnabled={sensorsEnabled}
           latestPreviewError={latestPreviewError}
           diagnostics={diagnostics}
           iframeHostContainerRef={iframeHostContainerRef}
           onSelectRightTab={setRightTab}
           onMountPreviewNow={mountPreviewNow}
-          onChangeRoomInput={setRoomInput}
-          onToggleRoom={() => {
-            const host = sandboxHostRef.current;
-            if (activeRoomId) {
-              host?.leaveRoom();
-              setActiveRoomId(null);
-            } else {
-              const joined = host ? host.joinRoom(roomInput) : roomInput.trim() || "lobby-1";
-              setActiveRoomId(joined);
-            }
-          }}
           onToggleSensors={(enabled) => {
             setSensorsEnabled(enabled);
             sandboxHostRef.current?.setSensorsEnabled(enabled);

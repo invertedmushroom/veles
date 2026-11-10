@@ -659,123 +659,43 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         }
     });
 
-    it("bridges Perun-style P2P rooms (with 16 KiB admission cap) and opt-in sensors into <iframe sandbox='allow-scripts'>, plus SearXNG and SSRF-guarded web.fetch_url", async () => {
-        // 1. In-memory BroadcastChannel bus shared across two PreviewSandboxHost instances
-        const channelPeers = new Map<string, Set<{ onmessage: ((ev: { readonly data: unknown }) => void) | null }>>();
-        const createBusChannel = (channelName: string) => {
-            let bucket = channelPeers.get(channelName);
-            if (!bucket) {
-                bucket = new Set();
-                channelPeers.set(channelName, bucket);
-            }
-            const self = {
-                onmessage: null as ((ev: { readonly data: unknown }) => void) | null,
-                postMessage(data: unknown) {
-                    for (const peer of bucket!) {
-                        if (peer !== self) {
-                            peer.onmessage?.({ data });
-                        }
-                    }
-                },
-                close() {
-                    self.onmessage = null;
-                    bucket!.delete(self);
-                },
-            };
-            bucket.add(self);
-            return self;
+    it("bridges opt-in sensors into <iframe sandbox='allow-scripts'>, resolves scripts/script.js in srcdoc, and supports SearXNG + SSRF-guarded web.fetch_url", async () => {
+        const inbox: unknown[] = [];
+        const contentWindow = {
+            postMessage(msg: unknown) {
+                inbox.push(msg);
+            },
         };
-
-        const createPeerHost = () => {
-            let msgListener: ((ev: MessageEventLike) => void) | null = null;
-            const inbox: unknown[] = [];
-            const contentWindow = {
-                postMessage(msg: unknown) {
-                    inbox.push(msg);
-                },
-            };
-            const env: SandboxEnvironmentLike = {
-                createIframe(): SandboxIframeLike {
-                    return {
-                        sandbox: "",
-                        srcdoc: "",
-                        contentWindow,
-                        remove() {},
-                    };
-                },
-                addMessageListener(h) {
-                    msgListener = h;
-                    return () => {
-                        msgListener = null;
-                    };
-                },
-                createBroadcastChannel: createBusChannel,
-            };
-            const diagnostics: PreviewRuntimeDiagnostic[] = [];
-            const host = new PreviewSandboxHost(env, (d) => diagnostics.push(d));
-            const gen = host.mountPreview({
-                entryHtml: "<!doctype html><script>window.veles.peer.onMessage(() => {});</script>",
-                entryPath: "preview/index.html",
-                workspaceSeq: 1,
-                files: {},
-            });
-            inbox.length = 0; // Clear initial veles:host-init message
-            return {
-                host,
-                gen,
-                contentWindow,
-                inbox,
-                diagnostics,
-                emitFromIframe(payload: Record<string, unknown>) {
-                    msgListener?.({
-                        source: contentWindow,
-                        origin: "null",
-                        data: {
-                            channel: "veles:preview",
-                            generation: gen,
-                            workspaceSeq: 1,
-                            ...payload,
-                        },
-                    });
-                },
-            };
+        const env: SandboxEnvironmentLike = {
+            createIframe(): SandboxIframeLike {
+                return {
+                    sandbox: "",
+                    srcdoc: "",
+                    contentWindow,
+                    remove() {},
+                };
+            },
+            addMessageListener() {
+                return () => {};
+            },
         };
-
-        const peerA = createPeerHost();
-        const peerB = createPeerHost();
-        assert.equal(peerA.host.joinRoom("lobby-1"), "lobby-1");
-        assert.equal(peerB.host.joinRoom("lobby-1"), "lobby-1");
-
-        // Peer A sends valid game state -> Peer B receives veles:host-peer
-        peerA.emitFromIframe({
-            type: "peer_send",
-            peerId: "peer-a",
-            peerPayload: { x: 42, y: 18 },
+        const host = new PreviewSandboxHost(env);
+        host.mountPreview({
+            entryHtml: "<!doctype html><script>window.veles.sensors.onUpdate(() => {});</script>",
+            entryPath: "preview/index.html",
+            workspaceSeq: 1,
+            files: {},
         });
-        assert.equal(peerB.inbox.length, 1);
-        const delivered = peerB.inbox[0] as Record<string, unknown>;
-        assert.equal(delivered.channel, "veles:host-peer");
-        assert.deepEqual((delivered.envelope as Record<string, unknown>).payload, { x: 42, y: 18 });
-
-        // Payload > 16 KiB is rejected at the host bridge boundary
-        peerA.emitFromIframe({
-            type: "peer_send",
-            peerId: "peer-a",
-            peerPayload: { huge: "x".repeat(17_000) },
-        });
-        assert.equal(peerB.inbox.length, 1);
-        assert.ok(peerA.diagnostics.some((d) => d.message.includes("exceeds 16384B limit")));
+        inbox.length = 0; // Clear initial veles:host-init message
 
         // Opt-in sensor forwarding
-        peerA.host.pushSensorSample({ tiltX: 12, tiltY: -4, pointerX: 0.5, pointerY: -0.5, timestampMs: 100 });
-        assert.equal(peerA.inbox.length, 0, "Sensors must not forward when disabled");
-        peerA.host.setSensorsEnabled(true);
-        peerA.host.pushSensorSample({ tiltX: 12, tiltY: -4, pointerX: 0.5, pointerY: -0.5, timestampMs: 200 });
-        assert.equal(peerA.inbox.length, 1);
-        assert.equal((peerA.inbox[0] as Record<string, unknown>).channel, "veles:host-sensor");
-
-        peerA.host.dispose();
-        peerB.host.dispose();
+        host.pushSensorSample({ tiltX: 12, tiltY: -4, pointerX: 0.5, pointerY: -0.5, timestampMs: 100 });
+        assert.equal(inbox.length, 0, "Sensors must not forward when disabled");
+        host.setSensorsEnabled(true);
+        host.pushSensorSample({ tiltX: 12, tiltY: -4, pointerX: 0.5, pointerY: -0.5, timestampMs: 200 });
+        assert.equal(inbox.length, 1);
+        assert.equal((inbox[0] as Record<string, unknown>).channel, "veles:host-sensor");
+        host.dispose();
 
         // Verify <script src="script.js"> inside preview/index.html resolves scripts/script.js
         const pongSrcdoc = compileMultiFileSrcdoc({
@@ -784,7 +704,7 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             workspaceSeq: 15,
             files: {
                 "preview/style.css": "canvas { border: 1px solid #fff; }",
-                "scripts/script.js": "window.veles.peer.onMessage(() => {});",
+                "scripts/script.js": "window.veles.sensors.onUpdate(() => {});",
             },
         });
         assert.ok(pongSrcdoc.includes('data-veles-path="scripts/script.js"'));
