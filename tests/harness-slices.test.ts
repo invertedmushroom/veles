@@ -1319,4 +1319,121 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             ["data-script-compute"],
         );
     });
+
+    it("applies targeted search-and-replace edits via workspace.edit_file with uniqueness & indentation tolerance", async () => {
+        const { store } = await createSliceWorkspace("ws-edit-file");
+        const tools = new BrowserToolRegistry(store, createDefaultWorkspaceTools());
+        await store.writeWorkspaceFile(
+            "preview/app.js",
+            [
+                "const bins = 10;",
+                "function renderChart(count) {",
+                "    const label = `Bins: ${count}`;",
+                "    console.log(label);",
+                "}",
+                "renderChart(bins);",
+            ].join("\r\n"),
+        );
+
+        // 1. Single edit with CRLF source & literal '$&' in replacement
+        const singleEdit = await tools.executeTool({
+            runId: "r-edit-1",
+            operationId: "op-edit-1",
+            toolName: "workspace.edit_file",
+            effectClass: "idempotent_write",
+            args: {
+                path: "preview/app.js",
+                target: "const bins = 10;",
+                replacement: "const bins = Number(window.veles.kv.get('bins', 12)); // $& literal",
+            },
+        });
+        assert.match(singleEdit.outputText, /Edited preview\/app\.js \(1 edit applied/);
+        const afterSingle = String(singleEdit.fileUpdates?.["preview/app.js"]);
+        assert.ok(afterSingle.includes("const bins = Number(window.veles.kv.get('bins', 12)); // $& literal"));
+        await store.writeWorkspaceFile("preview/app.js", afterSingle);
+
+        // 2. Indentation-tolerant line match & multi-edit batch
+        const batchEdit = await tools.executeTool({
+            runId: "r-edit-2",
+            operationId: "op-edit-2",
+            toolName: "workspace.edit_file",
+            effectClass: "idempotent_write",
+            args: {
+                path: "preview/app.js",
+                edits: [
+                    {
+                        // Indentation uses 2 spaces instead of 4 spaces in the file
+                        target: "function renderChart(count) {\n  const label = `Bins: ${count}`;\n  console.log(label);\n}",
+                        replacement: "function renderChart(count) {\n    window.veles.log('renderChart', count);\n}",
+                    },
+                    {
+                        target: "renderChart(bins);",
+                        replacement: "renderChart(bins);\nwindow.veles.kv.set('bins', bins);",
+                    },
+                ],
+            },
+        });
+        assert.match(batchEdit.outputText, /Edited preview\/app\.js \(2 edits applied/);
+        const afterBatch = String(batchEdit.fileUpdates?.["preview/app.js"]);
+        assert.ok(afterBatch.includes("window.veles.log('renderChart', count);"));
+        assert.ok(afterBatch.includes("window.veles.kv.set('bins', bins);"));
+        await store.writeWorkspaceFile("preview/app.js", afterBatch);
+
+        // 3. Reject missing target with ERR_EDIT_TARGET_NOT_FOUND
+        await assert.rejects(
+            () =>
+                tools.executeTool({
+                    runId: "r-edit-missing",
+                    operationId: "op-edit-missing",
+                    toolName: "workspace.edit_file",
+                    effectClass: "idempotent_write",
+                    args: {
+                        path: "preview/app.js",
+                        target: "nonExistentFunctionCall();",
+                        replacement: "noop();",
+                    },
+                }),
+            /ERR_EDIT_TARGET_NOT_FOUND/,
+        );
+
+        // 4. Reject ambiguous target unless replaceAll: true
+        await assert.rejects(
+            () =>
+                tools.executeTool({
+                    runId: "r-edit-ambiguous",
+                    operationId: "op-edit-ambiguous",
+                    toolName: "workspace.edit_file",
+                    effectClass: "idempotent_write",
+                    args: {
+                        path: "preview/app.js",
+                        target: "bins",
+                        replacement: "numBins",
+                    },
+                }),
+            /ERR_EDIT_AMBIGUOUS_TARGET/,
+        );
+
+        const replaceAllRes = await tools.executeTool({
+            runId: "r-edit-all",
+            operationId: "op-edit-all",
+            toolName: "workspace.edit_file",
+            effectClass: "idempotent_write",
+            args: {
+                path: "preview/app.js",
+                target: "renderChart",
+                replacement: "drawHistogram",
+                replaceAll: true,
+            },
+        });
+        assert.ok(
+            String(replaceAllRes.fileUpdates?.["preview/app.js"]).includes(
+                "function drawHistogram(count)",
+            ),
+        );
+        assert.ok(
+            String(replaceAllRes.fileUpdates?.["preview/app.js"]).includes(
+                "drawHistogram(bins);",
+            ),
+        );
+    });
 });

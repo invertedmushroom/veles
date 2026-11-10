@@ -123,7 +123,7 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
         pathPatterns: [],
         capsulePrompt: [
             "[Specialist: Preview Runtime Debugger]",
-            "- Inspect the current OPFS file via `workspace.read_file` and apply the fix directly using `workspace.write_file` in the same turn without stopping to ask for confirmation.",
+            "- Inspect the current OPFS file via `workspace.read_file` and apply the fix directly using `workspace.edit_file` (for targeted changes) or `workspace.write_file` in the same turn without stopping to ask for confirmation.",
             "- Verify DOM element IDs, data structures, and script load order inside `preview/`.",
             "- Remember the preview runs in an opaque origin (`origin === \"null\"` without `allow-same-origin`): never call `localStorage`, `sessionStorage`, or `indexedDB` directly, and preserve built-in `window.veles.*` host bridge calls (`kv`, `log`, `sensors`, `files`).",
         ].join("\n"),

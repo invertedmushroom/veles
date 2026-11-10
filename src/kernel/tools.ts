@@ -140,7 +140,8 @@ const listWorkspaceFilesTool: RegisteredBrowserTool = {
 const writeWorkspaceFileTool: RegisteredBrowserTool = {
   spec: {
     name: "workspace.write_file",
-    description: "Create or overwrite a UTF-8 file in the browser workspace.",
+    description:
+      "Create a new UTF-8 file or overwrite an entire file in the browser workspace. Prefer workspace.edit_file when making targeted changes to an existing file.",
     effectClass: "idempotent_write",
     requiresApproval: false,
     parametersSchema: {
@@ -160,6 +161,218 @@ const writeWorkspaceFileTool: RegisteredBrowserTool = {
     return {
       outputText: `Updated ${safePath} (${args.content.length} chars)`,
       fileUpdates: { [safePath]: args.content },
+    };
+  },
+};
+
+export interface WorkspaceFileEditOperation {
+  readonly target: string;
+  readonly replacement: string;
+  readonly replaceAll?: boolean;
+}
+
+function normalizeLineEndings(text: string): string {
+  return text.replaceAll("\r\n", "\n");
+}
+
+function parseSingleEditEntry(
+  entry: unknown,
+  index: number,
+): WorkspaceFileEditOperation {
+  if (typeof entry !== "object" || entry === null) {
+    throw new Error(
+      `ERR_EDIT_INVALID_ARGS: edit #${index + 1} must be an object with 'target' and 'replacement'`,
+    );
+  }
+  const record = entry as Record<string, unknown>;
+  if (typeof record.target !== "string" || record.target.length === 0) {
+    throw new Error(
+      `ERR_EDIT_INVALID_ARGS: edit #${index + 1} 'target' must be a non-empty string`,
+    );
+  }
+  if (typeof record.replacement !== "string") {
+    throw new Error(
+      `ERR_EDIT_INVALID_ARGS: edit #${index + 1} 'replacement' must be a string`,
+    );
+  }
+  return {
+    target: record.target,
+    replacement: record.replacement,
+    replaceAll: record.replaceAll === true,
+  };
+}
+
+function parseFileEditOperations(
+  args: Record<string, unknown>,
+): WorkspaceFileEditOperation[] {
+  const ops: WorkspaceFileEditOperation[] = [];
+  if (typeof args.target === "string" || args.replacement !== undefined) {
+    ops.push(parseSingleEditEntry(args, 0));
+  }
+  if (Array.isArray(args.edits)) {
+    for (let i = 0; i < args.edits.length; i++) {
+      ops.push(parseSingleEditEntry(args.edits[i], ops.length));
+    }
+  }
+  if (ops.length === 0) {
+    throw new Error(
+      "ERR_EDIT_INVALID_ARGS: Provide either ('target' and 'replacement') or a non-empty 'edits' array",
+    );
+  }
+  return ops;
+}
+
+function countSubstringOccurrences(haystack: string, needle: string): number {
+  let count = 0;
+  let pos = 0;
+  while (pos <= haystack.length - needle.length) {
+    const found = haystack.indexOf(needle, pos);
+    if (found === -1) break;
+    count += 1;
+    pos = found + needle.length;
+  }
+  return count;
+}
+
+function linesMatchTrimmed(
+  contentLines: readonly string[],
+  startLine: number,
+  targetLines: readonly string[],
+): boolean {
+  for (let i = 0; i < targetLines.length; i++) {
+    if (contentLines[startLine + i]!.trim() !== targetLines[i]!.trim()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findLineTrimmedMatchRange(
+  content: string,
+  target: string,
+): { readonly start: number; readonly end: number; readonly matchCount: number } | null {
+  const targetLines = target.split("\n");
+  if (!targetLines.some((line) => line.trim().length > 0)) {
+    return null;
+  }
+  const contentLines = content.split("\n");
+  if (targetLines.length > contentLines.length) {
+    return null;
+  }
+  const lineOffsets: number[] = [];
+  let offset = 0;
+  for (const line of contentLines) {
+    lineOffsets.push(offset);
+    offset += line.length + 1;
+  }
+  let firstStart = -1;
+  let firstEnd = -1;
+  let matchCount = 0;
+  const maxStart = contentLines.length - targetLines.length;
+  for (let lineIdx = 0; lineIdx <= maxStart; lineIdx++) {
+    if (linesMatchTrimmed(contentLines, lineIdx, targetLines)) {
+      matchCount += 1;
+      if (firstStart === -1) {
+        firstStart = lineOffsets[lineIdx]!;
+        const endLineIdx = lineIdx + targetLines.length - 1;
+        firstEnd = lineOffsets[endLineIdx]! + contentLines[endLineIdx]!.length;
+      }
+    }
+  }
+  return matchCount > 0
+    ? { start: firstStart, end: firstEnd, matchCount }
+    : null;
+}
+
+function applySingleFileEdit(
+  content: string,
+  edit: WorkspaceFileEditOperation,
+  safePath: string,
+  index: number,
+): string {
+  const normTarget = normalizeLineEndings(edit.target);
+  const normReplacement = normalizeLineEndings(edit.replacement);
+  const exactCount = countSubstringOccurrences(content, normTarget);
+  if (exactCount === 1) {
+    const idx = content.indexOf(normTarget);
+    return (
+      content.slice(0, idx) +
+      normReplacement +
+      content.slice(idx + normTarget.length)
+    );
+  }
+  if (exactCount > 1) {
+    if (!edit.replaceAll) {
+      throw new Error(
+        `ERR_EDIT_AMBIGUOUS_TARGET: edit #${index + 1} target matched ${exactCount} locations in '${safePath}'; include more surrounding context lines or set replaceAll: true`,
+      );
+    }
+    return content.split(normTarget).join(normReplacement);
+  }
+  const trimmedMatch = findLineTrimmedMatchRange(content, normTarget);
+  if (!trimmedMatch) {
+    throw new Error(
+      `ERR_EDIT_TARGET_NOT_FOUND: edit #${index + 1} target block not found in '${safePath}'; read the file first to verify exact contents`,
+    );
+  }
+  if (trimmedMatch.matchCount > 1) {
+    throw new Error(
+      `ERR_EDIT_AMBIGUOUS_TARGET: edit #${index + 1} target matched ${trimmedMatch.matchCount} line-trimmed locations in '${safePath}'; include more surrounding context lines`,
+    );
+  }
+  return (
+    content.slice(0, trimmedMatch.start) +
+    normReplacement +
+    content.slice(trimmedMatch.end)
+  );
+}
+
+const editWorkspaceFileTool: RegisteredBrowserTool = {
+  spec: {
+    name: "workspace.edit_file",
+    description:
+      "Apply targeted search-and-replace edits to an existing UTF-8 file in the browser workspace without rewriting the entire file. Pass either (`path`, `target`, `replacement`) for a single edit or (`path`, `edits: [{ target, replacement }]`) for multiple edits. Each `target` must uniquely match the existing text (include 2-3 surrounding context lines if needed).",
+    effectClass: "idempotent_write",
+    requiresApproval: false,
+    parametersSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        target: { type: "string" },
+        replacement: { type: "string" },
+        replaceAll: { type: "boolean" },
+        edits: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              target: { type: "string" },
+              replacement: { type: "string" },
+              replaceAll: { type: "boolean" },
+            },
+            required: ["target", "replacement"],
+          },
+        },
+      },
+      required: ["path"],
+    },
+  },
+  async handler(args, store) {
+    const safePath = assertSafeWorkspacePath(args.path);
+    const edits = parseFileEditOperations(args);
+    const originalContent = await store.readFileText(safePath);
+    let updatedContent = normalizeLineEndings(originalContent);
+    for (let i = 0; i < edits.length; i++) {
+      updatedContent = applySingleFileEdit(
+        updatedContent,
+        edits[i]!,
+        safePath,
+        i,
+      );
+    }
+    return {
+      outputText: `Edited ${safePath} (${edits.length} edit${edits.length === 1 ? "" : "s"} applied, ${updatedContent.length} chars)`,
+      fileUpdates: { [safePath]: updatedContent },
     };
   },
 };
@@ -200,6 +413,7 @@ const DEFAULT_CHILD_TOOLS: readonly string[] = [
   "workspace.read_file",
   "workspace.list_files",
   "workspace.write_file",
+  "workspace.edit_file",
   "workspace.run_script",
   "workspace.inspect_image",
   "image.generate",
@@ -1364,7 +1578,7 @@ const runWorkspaceScriptTool: RegisteredBrowserTool = {
   spec: {
     name: "workspace.run_script",
     description:
-      "Execute a JavaScript calculation or data-processing script against workspace files. Provides `files` (path -> text map), `readFile(path)`, `writeFile(path, data)`, and `console.log(...)`.",
+      "Execute a JavaScript calculation or data-processing script against workspace files in an isolated standard JS sandbox (no Node require/fs or external npm packages). Provides `files` (path -> text map), `readFile(path)`, `writeFile(path, data)`, and `console.log(...)`.",
     effectClass: "idempotent_write",
     requiresApproval: false,
     parametersSchema: {
@@ -1626,6 +1840,7 @@ export function createDefaultWorkspaceTools(
     inspectWorkspaceImageTool,
     listWorkspaceFilesTool,
     writeWorkspaceFileTool,
+    editWorkspaceFileTool,
     runWorkspaceScriptTool,
     deleteWorkspaceFileTool,
     fetchUrlWorkspaceTool,
