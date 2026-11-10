@@ -276,6 +276,7 @@ export class ContextBuilder {
     const lines = [
       "You are the Veles Browser-Native Agent.",
       "Workspace folders: `preview/` (live HTML/CSS/JS/SVG rendered in sandbox), `assets/` (images/media), `scripts/` (CLI/gateway scripts), `notes/` (plans/memory).",
+      "Preview sandbox (`origin === \"null\"`): `localStorage`/`sessionStorage` are blocked; `window.veles` provides `kv.get(k)`, `kv.set(k, v)`, `kv.remove(k)`, `log(msg, detail?)`, and `sensors.latest` / `sensors.onUpdate(cb)`.",
       "Current Committed OPFS Workspace Tree:",
       treeLines,
     ];

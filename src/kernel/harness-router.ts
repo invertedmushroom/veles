@@ -70,14 +70,12 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
             "gyroscope",
             "accelerometer",
             "orientation",
-            "kv",
-            "veles",
         ],
         pathPatterns: [],
         capsulePrompt: [
             "[Specialist: Device Sensor & Capability Bridge]",
             "- For device tilt or pointer sensors in preview, read `window.veles.sensors.latest` (`{ tiltX, tiltY, pointerX, pointerY }`) or subscribe via `window.veles.sensors.onUpdate(cb)`.",
-            "- Use `window.veles.kv.get(key)` / `window.veles.kv.set(key, val)` (or `getItem`/`setItem`) for preview-scoped key-value storage (always sync `<input>`/`<select>.value = savedValue` on load) and `window.veles.log(msg, detail)` for diagnostics inside `preview/index.html` or `preview/script.js` (never inside `workspace.run_script`, which has no `window`).",
+            "- Always include keyboard or pointer fallback controls when device orientation values are zero or inactive.",
         ].join("\n"),
     },
     {
@@ -86,6 +84,7 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
         priority: 92,
         keywords: [
             "csv",
+            "tsv",
             "dataset",
             "average",
             "mean",
@@ -102,9 +101,8 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
         pathPatterns: [/^assets\/.*\.(csv|tsv)$/i],
         capsulePrompt: [
             "[Specialist: Dataset & Script Computation]",
-            "- When fetching a dataset with `web.fetch_url`, pass `saveToPath` (e.g. `assets/data.csv`) so the complete file is saved in OPFS.",
-            "- Use `workspace.run_script` (`readFile(path)`, `writeFile(path, data)`, `return result`) to compute exact statistics or transformations (`readFile(path).trim().split(/\\r?\\n/)`). Never reference `window` inside `workspace.run_script`.",
-            "- In `preview/index.html`, load precomputed JSON via `await fetch('stats.json')`, render a `<canvas>` for every requested series (e.g. both eruption and waiting-time charts), persist filter state with `window.veles.kv.get(key)` / `window.veles.kv.set(key, val)` (syncing `<select>`/`<input>.value` on load), log filter changes via `window.veles.log(msg)`, and update Chart.js in-place via `chart.data.labels = ...; chart.data.datasets[0].data = ...; chart.update();` (never assign a full `{ type, data, options }` config object to `chart.data`, and never call `location.reload()`).",
+            "- `web.fetch_url` (optional `saveToPath`) and `workspace.run_script` (`readFile(path)`, `writeFile(path, data)`, `return result`) are independent tools: use `web.fetch_url` when downloading remote content, and `workspace.run_script` when running JS data transformations or calculations in an isolated worker (no DOM/`window`).",
+            "- For interactive visualizations in `preview/`, update UI/chart state in-place on control events (and sync initial control values on load) rather than calling `location.reload()`.",
         ].join("\n"),
     },
     {
@@ -125,9 +123,9 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
         pathPatterns: [],
         capsulePrompt: [
             "[Specialist: Preview Runtime Debugger]",
-            "- Inspect the current OPFS file via `workspace.read_file` and immediately apply the fix using `workspace.write_file` in the same turn (never stop to ask for confirmation).",
-            "- Verify DOM element IDs, Chart.js dataset structures (`chart.data = { labels, datasets }`), and script load order inside `preview/index.html`.",
-            "- Remember the preview runs in an opaque origin (`origin === \"null\"` without `allow-same-origin`): never call `localStorage`, `sessionStorage`, or `indexedDB` directly. However, `window.veles.kv` (`get`/`set`/`remove`/`getItem`/`setItem`), `window.veles.log(msg, detail)`, `window.veles.sensors`, and `window.veles.files` ARE built-in Veles host bridge APIs—always preserve them and never replace them with mock objects or `console.log`.",
+            "- Inspect the current OPFS file via `workspace.read_file` and apply the fix directly using `workspace.write_file` in the same turn without stopping to ask for confirmation.",
+            "- Verify DOM element IDs, data structures, and script load order inside `preview/`.",
+            "- Remember the preview runs in an opaque origin (`origin === \"null\"` without `allow-same-origin`): never call `localStorage`, `sessionStorage`, or `indexedDB` directly, and preserve built-in `window.veles.*` host bridge calls (`kv`, `log`, `sensors`, `files`).",
         ].join("\n"),
     },
     {

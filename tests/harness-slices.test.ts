@@ -1316,7 +1316,7 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         );
         assert.deepEqual(
             kvRouted.profiles.map((p) => p.id),
-            ["sensor-bridge", "data-script-compute"],
+            ["data-script-compute"],
         );
     });
 });
