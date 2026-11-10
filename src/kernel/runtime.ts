@@ -7,7 +7,7 @@
  * Cyclomatic complexity V(G) <= 10 per function.
  */
 import { awaitWithAbort } from "./abort.ts";
-import { uncertainRunIds } from "./run-cancellation.ts";
+import { isLifecycleJournalRecord, uncertainRunIds } from "./run-cancellation.ts";
 import {
   type ChatMessage,
   type InferenceAdapter,
@@ -589,14 +589,6 @@ function parseRecordedUsage(raw: unknown): TokenUsage | null {
   };
 }
 
-function isLifecycleJournalRecord(r: RunJournalRecord): boolean {
-  return (
-    !r.eventId.startsWith("upload-") &&
-    !r.eventId.startsWith("session-") &&
-    !r.eventId.startsWith("delete-")
-  );
-}
-
 function findUnfinishedRunTail(
   activeRunId: RunId | null,
   journal: readonly RunJournalRecord[],
@@ -836,7 +828,7 @@ export class AgentKernelRuntime {
     const journal = await this.store.getJournal();
     const lastForRun = [...journal]
       .reverse()
-      .find((r) => r.runId === runId && !r.eventId.startsWith("upload-"));
+      .find((r) => r.runId === runId && isLifecycleJournalRecord(r));
     if (lastForRun && isNonTerminalState(lastForRun.committedState)) {
       const uncertainRuns = uncertainRunIds(journal, runId);
       const uncertain = uncertainRuns.length > 0;
@@ -846,15 +838,29 @@ export class AgentKernelRuntime {
           runId,
           type: uncertain ? "RunInterrupted" : "RunCancelled",
           nextState: uncertain ? "interrupted" : "cancelled",
-          payload: { reason: "user_cancelled", ...(uncertain ? { interruptReason: "uncertain_tool_outcome", uncertainRunIds: uncertainRuns } : {}) },
+          payload: {
+            reason: "user_cancelled",
+            ...(uncertain
+              ? {
+                  interruptReason: "uncertain_tool_outcome",
+                  uncertainRunIds: uncertainRuns,
+                }
+              : {}),
+          },
         });
       } catch (error) {
-        const tail = (await this.store.getJournal()).filter((record) => record.runId === runId && !record.eventId.startsWith("upload-")).at(-1);
+        const tail = (await this.store.getJournal())
+          .filter((record) => record.runId === runId && isLifecycleJournalRecord(record))
+          .at(-1);
         // A final commit already queued before Stop may win. Its durable state stands.
         if (tail && !isNonTerminalState(tail.committedState)) return;
         throw error;
       }
-      this.emit({ type: "STATE_CHANGED", runId, state: uncertain ? "interrupted" : "cancelled" });
+      this.emit({
+        type: "STATE_CHANGED",
+        runId,
+        state: uncertain ? "interrupted" : "cancelled",
+      });
     }
   }
 
@@ -899,18 +905,19 @@ export class AgentKernelRuntime {
     runId: RunId,
     approved: boolean,
   ): Promise<RunState> {
-    const meta = await this.store.getMetadata();
-    if (!meta || meta.activeRunId !== runId || meta.runState !== "awaiting_approval") {
+    const journal = await this.store.getJournal();
+    const runRecords = journal.filter(
+      (r) => r.runId === runId && isLifecycleJournalRecord(r),
+    );
+    const approvalRec = runRecords.at(-1);
+    if (
+      !approvalRec ||
+      approvalRec.committedState !== "awaiting_approval" ||
+      approvalRec.type !== "ApprovalRequested"
+    ) {
       throw new Error(
         `ERR_NO_PENDING_APPROVAL: Run ${runId} is not in awaiting_approval state`,
       );
-    }
-
-    const journal = await this.store.getJournal();
-    const runRecords = journal.filter((r) => r.runId === runId);
-    const approvalRec = runRecords[runRecords.length - 1];
-    if (!approvalRec || approvalRec.type !== "ApprovalRequested") {
-      throw new Error("ERR_MISSING_APPROVAL_RECORD");
     }
 
     const config = this.reconstructProviderConfig(runId, runRecords);
@@ -999,7 +1006,9 @@ export class AgentKernelRuntime {
     resolution: "mark_succeeded" | "retry_anyway" | "cancel_run",
   ): Promise<RunState> {
     const journal = await this.store.getJournal();
-    const runRecords = journal.filter((record) => record.runId === runId && !record.eventId.startsWith("upload-"));
+    const runRecords = journal.filter(
+      (record) => record.runId === runId && isLifecycleJournalRecord(record),
+    );
     if (runRecords.at(-1)?.committedState !== "interrupted") {
       throw new Error(`ERR_NOT_INTERRUPTED: Run ${runId} is not in interrupted state`);
     }
@@ -1638,7 +1647,7 @@ export class AgentKernelRuntime {
     const journal = await this.store.getJournal();
     const lastForRun = [...journal]
       .reverse()
-      .find((r) => r.runId === runId && !r.eventId.startsWith("upload-"));
+      .find((r) => r.runId === runId && isLifecycleJournalRecord(r));
     if (!lastForRun) {
       throw err;
     }
@@ -1647,7 +1656,9 @@ export class AgentKernelRuntime {
     }
     if (signal.aborted) {
       await this.cancelActiveRun(runId);
-      const stopped = (await this.store.getJournal()).filter((r) => r.runId === runId).at(-1);
+      const stopped = (await this.store.getJournal())
+        .filter((r) => r.runId === runId && isLifecycleJournalRecord(r))
+        .at(-1);
       return stopped?.committedState ?? "cancelled";
     }
     const reason =
@@ -1675,7 +1686,9 @@ export class AgentKernelRuntime {
     }
     if (cmd.type === "CANCEL_RUN") {
       await this.cancelActiveRun(cmd.runId);
-      const tail = (await this.store.getJournal()).filter((record) => record.runId === cmd.runId && !record.eventId.startsWith("upload-")).at(-1);
+      const tail = (await this.store.getJournal())
+        .filter((record) => record.runId === cmd.runId && isLifecycleJournalRecord(record))
+        .at(-1);
       return tail?.committedState ?? null;
     }
     if (cmd.type === "RESOLVE_APPROVAL") {

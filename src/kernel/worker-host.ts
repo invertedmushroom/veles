@@ -18,6 +18,7 @@ import {
 } from "../protocol/types.ts";
 import { AgentManager } from "./agent-session.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
+import { isLifecycleJournalRecord } from "./run-cancellation.ts";
 import {
   type AgentKernelRuntime,
   ContextBuilder,
@@ -64,7 +65,9 @@ function extractPendingApproval(
   if (!activeRunId || runState !== "awaiting_approval") {
     return null;
   }
-  const runRecords = journal.filter((r) => r.runId === activeRunId);
+  const runRecords = journal.filter(
+    (r) => r.runId === activeRunId && isLifecycleJournalRecord(r),
+  );
   const tail = runRecords[runRecords.length - 1];
   if (!tail || tail.type !== "ApprovalRequested") {
     return null;
@@ -91,18 +94,30 @@ function extractInterruptReason(
   runState: string | null,
 ): InterruptReason | null {
   if (!activeRunId || runState !== "interrupted") return null;
-  const runRecords = journal.filter((r) => r.runId === activeRunId);
+  const runRecords = journal.filter(
+    (r) => r.runId === activeRunId && isLifecycleJournalRecord(r),
+  );
   const tail = runRecords[runRecords.length - 1];
   if (!tail || tail.type !== "RunInterrupted") return null;
   return (tail.payload.interruptReason as InterruptReason | undefined) ?? null;
 }
 
-function visibleSessionRun(journal: readonly RunJournalRecord[], sessionId: string): RunJournalRecord | undefined {
-  const created = [...journal].reverse().find((record) =>
-    record.type === "RunCreated" && (record.payload.sessionId ?? "session-main") === sessionId);
+function visibleSessionRun(
+  journal: readonly RunJournalRecord[],
+  sessionId: string,
+): RunJournalRecord | undefined {
+  const created = [...journal].reverse().find(
+    (record) =>
+      record.type === "RunCreated" &&
+      (record.payload.sessionId ?? "session-main") === sessionId,
+  );
   if (!created) return undefined;
-  if (journal.some((record) => record.payload.deletedRunId === created.runId)) return undefined;
-  return [...journal].reverse().find((record) => record.runId === created.runId && !record.eventId.startsWith("upload-"));
+  if (journal.some((record) => record.payload.deletedRunId === created.runId)) {
+    return undefined;
+  }
+  return [...journal].reverse().find(
+    (record) => record.runId === created.runId && isLifecycleJournalRecord(record),
+  );
 }
 
 export class KernelWorkerHost {
@@ -377,7 +392,9 @@ export class KernelWorkerHost {
   private async cancelInFlightRunBeforeWorkspaceChange(): Promise<void> {
     const tails = new Map<string, RunJournalRecord>();
     for (const record of await this.store.getJournal()) {
-      if (!record.eventId.startsWith("upload-")) tails.set(record.runId, record);
+      if (isLifecycleJournalRecord(record)) {
+        tails.set(record.runId, record);
+      }
     }
     const runIds = new Set(this.activeRequests.keys());
     for (const record of tails.values()) {

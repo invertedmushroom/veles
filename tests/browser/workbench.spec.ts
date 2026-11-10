@@ -150,8 +150,6 @@ test.describe("Veles Browser Workbench E2E (Real Chromium Web Locks, IDB, OPFS, 
       "Counter incremented to 43",
     );
 
-    await page.screenshot({ path: "node_modules/.cache/veles-desktop-workbench.png" });
-
     // 4b. Switch between Code / Journal and Live Preview -> verify live iframe stays visible & Remount Preview works
     await page.getByRole("button", { name: "Code", exact: true }).click();
     await page.getByRole("button", { name: /Live Preview/i }).click();

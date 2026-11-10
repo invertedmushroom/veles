@@ -18,7 +18,12 @@ import type {
   WebSearchServiceMode,
   WorkspaceStateSnapshot,
 } from "../protocol/types.ts";
-import type { AppClientStateView, VelesAppClient } from "./app-client.ts";
+import {
+  isActiveRun,
+  type AppClientStateView,
+  type PendingUserTurn,
+  type VelesAppClient,
+} from "./app-client.ts";
 import {
   PreviewSandboxHost,
   pickDefaultWorkspaceFile,
@@ -30,8 +35,8 @@ import {
 } from "./preview-sandbox.ts";
 import { WorkbenchLayout, type ExpandedPane } from "./WorkbenchLayout.tsx";
 import { ChatTimeline } from "./ChatTimeline.tsx";
+import { projectChatRuns } from "./chat-timeline.ts";
 import { WorkspaceBrowser, type BrowserPanel } from "./WorkspaceBrowsers.tsx";
-import { isActiveRun, type PendingUserTurn } from "./app-client.ts";
 import "./workbench.css";
 
 function createDomSandboxEnvironment(
@@ -1375,8 +1380,18 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           expanded={expandedPane === "chat"}
           onExpand={() => setExpandedPane((pane) => pane === "chat" ? null : "chat")}
           onInspect={inspectRecord}
-          onStop={() => { if (snap?.activeRunId) void client.cancelRun(snap.activeRunId).catch(() => {}); }}
-          onRetry={() => submitPrompt([...(snap?.messages ?? [])].reverse().find((message) => message.role === "user")?.content ?? "")}
+          onStop={() => {
+            if (snap?.activeRunId) {
+              void client.cancelRun(snap.activeRunId).catch(() => {});
+            }
+          }}
+          onRetry={() => {
+            const lastTurn = projectChatRuns(
+              snap?.journal ?? [],
+              snap?.activeSessionId ?? "session-main",
+            ).at(-1);
+            submitPrompt(lastTurn?.prompt ?? "");
+          }}
           draftText={view.streamingDraftText}
           promptInput={promptInput}
           isObserver={isObserver}

@@ -4,13 +4,53 @@ import { ContentAddressedBlobStore, InMemoryBlobBackend } from "../src/kernel/bl
 import { InMemoryJournalBackend, WorkspaceKernelStore } from "../src/kernel/journal.ts";
 import { InMemoryLockProvider } from "../src/kernel/lock.ts";
 import { AgentKernelRuntime } from "../src/kernel/runtime.ts";
-import { BrowserToolRegistry } from "../src/kernel/tools.ts";
-import { createSubagentDelegationTool } from "../src/kernel/tools.ts";
+import { BrowserToolRegistry, createSubagentDelegationTool } from "../src/kernel/tools.ts";
 import { AgentManager } from "../src/kernel/agent-session.ts";
 import { KernelWorkerHost } from "../src/kernel/worker-host.ts";
 import { VelesAppClient } from "../src/ui/app-client.ts";
 import { projectChatRuns } from "../src/ui/chat-timeline.ts";
 import type { InferenceAdapter, ProviderModelConfig } from "../src/inference/openai-compatible.ts";
+
+const config: ProviderModelConfig = {
+  providerId: "test",
+  baseUrl: "https://example.test/v1",
+  model: "fixture",
+};
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+async function fixture() {
+  const locks = new InMemoryLockProvider();
+  const lease = await locks.acquireWorkspaceLease("ws-stop", "test");
+  const store = new WorkspaceKernelStore(
+    new InMemoryJournalBackend(),
+    new ContentAddressedBlobStore(new InMemoryBlobBackend()),
+    lease,
+    locks,
+  );
+  await store.initWorkspace("Stop fixture");
+  return store;
+}
+
+async function bounded<T>(promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Stop did not settle the run")), 150);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 it("projects committed turns by session, associates child activity, and honors deletion", async () => {
   const store = await fixture();
@@ -162,8 +202,6 @@ for (const effectClass of ["idempotent_write", "non_idempotent"] as const) {
 }
 
 
-const config: ProviderModelConfig = { providerId: "test", baseUrl: "https://example.test/v1", model: "fixture" };
-
 it("restores an older archive after live commits without retaining newer files or journal rows", async () => {
   const store = await fixture();
   const registry = new BrowserToolRegistry(store);
@@ -268,29 +306,6 @@ it("Stop aborts classifier transport and prevents late routing checkpoints", asy
   assert.ok(!(await store.getJournal()).some((record) => record.payload.harnessRouting));
 });
 
-
-function deferred<T = void>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
-
-async function fixture() {
-  const locks = new InMemoryLockProvider();
-  const lease = await locks.acquireWorkspaceLease("ws-stop", "test");
-  const store = new WorkspaceKernelStore(new InMemoryJournalBackend(), new ContentAddressedBlobStore(new InMemoryBlobBackend()), lease, locks);
-  await store.initWorkspace("Stop fixture");
-  return store;
-}
-
-async function bounded<T>(promise: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([promise, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("Stop did not settle the run")), 150);
-    })]);
-  } finally { clearTimeout(timer); }
-}
 
 it("stops an uncooperative inference iterator and ignores its late tool call", async () => {
   const store = await fixture();

@@ -27,32 +27,18 @@ Chromium tests across the workbench and boundary suites (11 offline plus live Op
 ```sh
 rtk proxy uv run --locked python .autoresearch/prepare_and_eval.py --check-only
 rtk proxy uv run --locked python -m unittest discover -s tests -v
-rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-storage.test.ts tests/kernel-runtime.test.ts tests/kernel-tools-preview.test.ts tests/gateway.test.ts tests/worker-bridge-e2e.test.ts
+rtk proxy npm test
 ```
 
 ## L2: Subsystem seams
 
-Workbench interaction contract (verified, `DL-0007`): chat
-and the artifact inspector are primary panes; files and journal are header
-popovers. The inspector selects a file or one journal record, and each primary
-pane can fill the work area. The UI owns pending submissions and view state;
-durable journal commits stream over the typed Worker port. Stop aborts current
-work and delegated children, fences late results, and preserves uncertainty for
-already dispatched non-idempotent effects. Stopping is not rollback. The selected session's own journal tail controls the displayed
-run and Stop target; a child writing workspace metadata cannot replace that target.
-Workspace switches/imports cancel and settle active requests before changing the store.
-Interactive isolated chat cards remain a separate, deferred feature. Workspace actions
-sit beside the selector; Services consolidates provider configuration and telemetry.
-Browser defaults are GPT-4o and TypeSafe/Jev, defined in `src/ui/service-presets.ts`.
-The preview fills remaining pane space with diagnostics collapsed by default.
-
 | Subsystem | Present source / seam | Authority | Status / reference |
 | :--- | :--- | :--- | :--- |
 | SYS-PROTO | `src/protocol/types.ts`, `validation.ts`; validation, transitions, recovery, `MessagePort` envelopes | Stateless | Verified; [protocol](subsystems/execution-protocol.md) |
-| SYS-KERNEL | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`, `idb-storage.ts`, `opfs-blobs.ts`, `runtime.ts`, `agent-session.ts`, `tools.ts`, `gateway-client.ts`, `worker-host.ts`, `worker-entry.ts` | Injected backends and workspace lease | Verified; [kernel](subsystems/browser-kernel.md) |
+| SYS-KERNEL | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`, `idb-storage.ts`, `opfs-blobs.ts`, `abort.ts`, `run-cancellation.ts`, `runtime.ts`, `harness-router.ts`, `agent-session.ts`, `tools.ts`, `gateway-client.ts`, `worker-host.ts`, `worker-entry.ts` | Injected backends and workspace lease | Verified; [kernel](subsystems/browser-kernel.md) |
 | SYS-INFERENCE | `src/inference/openai-compatible.ts`; SSE streaming and provider isolation | Stateless per-run stream | Verified; [kernel](subsystems/browser-kernel.md) |
 | SYS-GATEWAY | `services/gateway/server.ts`; ephemeral HTTP/SSE execution, status reconciliation, sandbox cleanup | Ephemeral process (`gw-<uuid>`) | Verified; [protocol](subsystems/execution-protocol.md) |
-| SYS-UI | `src/ui/app-client.ts`, `src/ui/preview-sandbox.ts`, `src/ui/WorkbenchLayout.tsx`, `src/ui/VelesWorkbenchApp.tsx`, `src/ui/main.tsx`; `MessagePort` client, chat-and-inspector workbench, and isolated preview | Ephemeral view / opaque-origin iframe | Verified; [kernel](subsystems/browser-kernel.md) |
+| SYS-UI | `src/ui/app-client.ts`, `src/ui/service-presets.ts`, `src/ui/preview-sandbox.ts`, `src/ui/chat-timeline.ts`, `src/ui/ChatTimeline.tsx`, `src/ui/WorkspaceBrowsers.tsx`, `src/ui/WorkbenchLayout.tsx`, `src/ui/VelesWorkbenchApp.tsx`, `src/ui/main.tsx`; `MessagePort` client, chat-and-inspector workbench, and isolated preview | Ephemeral view / opaque-origin iframe | Verified; [kernel](subsystems/browser-kernel.md) |
 | DEV-HARNESS | `.harness/`, context server, evaluator | Versioned instructions/configuration | [Tooling](subsystems/tooling.md), [gates](subsystems/decision-gates.md) |
 
 Domain reference pages describe conditional guidance, not implemented features.
@@ -83,5 +69,6 @@ retains raw output. This harness flow is separate from application verification.
 - **Classifier deadline & routing provenance:** Routing falls back at its deadline even when the optional adapter ignores cancellation; each inference round checkpoints credential-free `harnessRouting` metadata (`source`, `specialistIds` $\le 2$, `configuredMode`, `fallbackReason?`) without granting tool authority (`DL-0006`).
 - **Explicit authority:** Session and run records preserve explicit unrestricted-tool authority, including denial, through Worker updates and recovery.
 - **Protected browser services:** Local script computation and public fetching use the Vite dev/preview protected worker and validating proxy. Missing services return errors without less-restricted fallback execution. See `DL-0005`.
+- **Session-scoped run control & live journal projection:** Durable journal commits stream over the typed Worker port (`JOURNAL_COMMITTED`) only after `commitAtomic` succeeds; the UI keeps pending submissions ephemeral until `RunCreated` commits, derives displayed run state and Stop targets from the selected session's own lifecycle journal tail, and settles active requests on Stop or workspace navigation (`awaitWithAbort` + `uncertainRunIds`, `DL-0007`).
 
 See [the active plan](plan.md) for current milestone progress and acceptance scenarios.

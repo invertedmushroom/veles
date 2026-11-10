@@ -71,7 +71,6 @@ test("mobile browsers, exclusive inspector, and fullscreen preserve the preview"
   expect((await iframe.boundingBox())!.height).toBeLessThan(expanded!.height);
   await page.getByRole("button", { name: /^Console/ }).click();
   await expect(frame.locator("#count-val")).toHaveText("43");
-  await page.screenshot({ path: "node_modules/.cache/veles-mobile-preview.png" });
   await page.getByRole("button", { name: "Browse files" }).click();
   await page.locator(".item-row", { hasText: "index.html" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -91,7 +90,6 @@ test("mobile browsers, exclusive inspector, and fullscreen preserve the preview"
   await expect(page.getByLabel("Message Veles")).toBeInViewport();
   const width = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, viewport: innerWidth }));
   expect(width.page).toBeLessThanOrEqual(width.viewport);
-  await page.screenshot({ path: "node_modules/.cache/veles-mobile-chat.png" });
   await page.getByRole("button", { name: "Exit chat fullscreen" }).click();
   await expect(page.locator(".inspector-pane")).toBeVisible();
 });
