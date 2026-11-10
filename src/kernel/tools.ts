@@ -1147,7 +1147,8 @@ const readFile = (p) => {
   const safe = normPath(p);
   const val = files[safe];
   if (typeof val !== "string") throw new Error("ERR_FILE_NOT_FOUND: '" + safe + "'");
-  return val;
+  const unix = val.replace(/\\r\\n/g, "\\n");
+  return /\\.(csv|tsv)$/i.test(safe) ? unix.trimEnd() : unix;
 };
 const writeFile = (p, content) => {
   const safe = normPath(p);

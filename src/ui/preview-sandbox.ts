@@ -168,10 +168,37 @@ function inlineScriptImagePaths(
   );
 }
 
+function safeJsonForInlineScript(value: unknown): string {
+  return JSON.stringify(value).replace(/<\/script/gi, "<\\/script");
+}
+
+function extractTextWorkspaceFiles(
+  files?: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!files) return out;
+  for (const [k, v] of Object.entries(files)) {
+    if (typeof v === "string" && !v.startsWith("data:")) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 function buildErrorBridgeScript(
   generation: number,
   workspaceSeq = 0,
+  bundle?: PreviewArtifactBundle,
+  initialKv?: Readonly<Record<string, unknown>>,
+  baseDir = "",
 ): string {
+  const wsKey = bundle?.workspaceId?.trim() || "default";
+  const kvJson = safeJsonForInlineScript(initialKv ?? {});
+  const filesJson = safeJsonForInlineScript(
+    extractTextWorkspaceFiles(bundle?.files),
+  );
+  const baseDirJson = safeJsonForInlineScript(baseDir);
+  const wsPrefixJson = safeJsonForInlineScript(`__veles_kv__:${wsKey}:`);
   return `<script data-veles-error-bridge="true">
 (function() {
   var _origW = Object.getOwnPropertyDescriptor(window, "innerWidth");
@@ -194,18 +221,69 @@ function buildErrorBridgeScript(
       }
     });
   }
-  var _kv = Object.create(null);
+  var _wnPrefix = ${wsPrefixJson};
+  var _kv = Object.assign(Object.create(null), ${kvJson});
+  try {
+    if (typeof window.name === "string" && window.name.indexOf(_wnPrefix) === 0) {
+      Object.assign(_kv, JSON.parse(window.name.slice(_wnPrefix.length)));
+    }
+  } catch (_e) {}
+  var _files = Object.assign(Object.create(null), ${filesJson});
+  var _baseDir = ${baseDirJson};
+  var _origFetch = typeof window.fetch === "function" ? window.fetch.bind(window) : null;
+  function _resolveLocalFile(rawUrl) {
+    var clean = String(rawUrl || "").split(/[?#]/)[0].trim().replace(/^\\.?\\/+/, "");
+    if (!clean) return null;
+    var cands = [_baseDir ? _baseDir + "/" + clean : clean, clean, "preview/" + clean, "assets/" + clean];
+    for (var i = 0; i < cands.length; i++) {
+      if (Object.prototype.hasOwnProperty.call(_files, cands[i])) return { path: cands[i], body: _files[cands[i]] };
+    }
+    var base = clean.split("/").pop();
+    var keys = Object.keys(_files);
+    for (var k = 0; k < keys.length; k++) {
+      if (keys[k].split("/").pop() === base) return { path: keys[k], body: _files[keys[k]] };
+    }
+    return null;
+  }
+  if (_origFetch && typeof Response === "function") {
+    window.fetch = function(input, init) {
+      if (typeof input === "string" && !/^(https?:|data:|blob:)/i.test(input)) {
+        var hit = _resolveLocalFile(input);
+        if (hit) {
+          var mime = /\\.json$/i.test(hit.path) ? "application/json" : /\\.csv$/i.test(hit.path) ? "text/csv" : "text/plain";
+          return Promise.resolve(new Response(hit.body, { status: 200, headers: { "Content-Type": mime } }));
+        }
+      }
+      return _origFetch(input, init);
+    };
+  }
   var _sensorListeners = [];
   var _latestSensor = { tiltX: 0, tiltY: 0, accelX: 0, accelY: 0, accelZ: 0, pointerX: 0, pointerY: 0, timestampMs: 0 };
+  function _kvGet(k) { return _kv[String(k)] !== undefined ? _kv[String(k)] : null; }
+  function _kvSet(k, v) {
+    _kv[String(k)] = v;
+    try { window.name = _wnPrefix + JSON.stringify(_kv); } catch (_e) {}
+    parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "kv_set", key: String(k), value: v }, "*");
+    return Promise.resolve();
+  }
+  function _kvRemove(k) {
+    delete _kv[String(k)];
+    try { window.name = _wnPrefix + JSON.stringify(_kv); } catch (_e) {}
+    parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "kv_set", key: String(k), value: null, removed: true }, "*");
+    return Promise.resolve();
+  }
   window.veles = {
+    files: _files,
     kv: {
-      get: function(k) { return Promise.resolve(_kv[String(k)] !== undefined ? _kv[String(k)] : null); },
-      set: function(k, v) {
-        _kv[String(k)] = v;
-        parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "kv_set", key: String(k), value: v }, "*");
-        return Promise.resolve();
-      },
-      keys: function() { return Promise.resolve(Object.keys(_kv)); }
+      get: _kvGet,
+      getItem: _kvGet,
+      set: _kvSet,
+      setItem: _kvSet,
+      remove: _kvRemove,
+      removeItem: _kvRemove,
+      delete: _kvRemove,
+      all: function() { return Object.assign({}, _kv); },
+      keys: function() { return Object.keys(_kv); }
     },
     log: function(msg, detail) {
       var extra = detail !== undefined ? " " + (typeof detail === "string" ? detail : JSON.stringify(detail)) : "";
@@ -222,8 +300,9 @@ function buildErrorBridgeScript(
   window.addEventListener("message", function(ev) {
     var d = ev.data;
     if (!d || typeof d !== "object" || d.generation !== ${generation}) return;
-    if (d.channel === "veles:host-init" && d.kv && typeof d.kv === "object") {
-      Object.assign(_kv, d.kv);
+    if (d.channel === "veles:host-init") {
+      if (d.kv && typeof d.kv === "object") Object.assign(_kv, d.kv);
+      if (d.files && typeof d.files === "object") Object.assign(_files, d.files);
     }
     if (d.channel === "veles:host-sensor" && d.sample) {
       _latestSensor = d.sample;
@@ -250,6 +329,7 @@ window.addEventListener("unhandledrejection", function(ev) {
 export function compileMultiFileSrcdoc(
   bundle: PreviewArtifactBundle,
   generation = 1,
+  initialKv?: Readonly<Record<string, unknown>>,
 ): string {
   const rawHtml = bundle.entryHtml;
   if (rawHtml.trim().startsWith("<svg")) {
@@ -322,11 +402,18 @@ export function compileMultiFileSrcdoc(
     },
   );
 
-  const usesVelesBridge = /\b(?:window\.)?veles\.(?:sensors|kv|log)\b/.test(
-    compiled,
-  );
+  const usesVelesBridge =
+    /\b(?:window\.)?veles\.(?:sensors|kv|log|files)\b|\bfetch\s*\(/.test(
+      compiled,
+    );
   if (inlinedAny || usesVelesBridge) {
-    const bridge = buildErrorBridgeScript(generation, bundle.workspaceSeq ?? 0);
+    const bridge = buildErrorBridgeScript(
+      generation,
+      bundle.workspaceSeq ?? 0,
+      bundle,
+      initialKv,
+      baseDir,
+    );
     if (/<head\b[^>]*>/i.test(compiled)) {
       compiled = compiled.replace(/<head\b[^>]*>/i, (m) => `${m}\n${bridge}`);
     } else {
@@ -489,7 +576,11 @@ export class PreviewSandboxHost {
       obj.type === "kv_set" &&
       typeof obj.key === "string"
     ) {
-      workspaceKv.set(obj.key, obj.value);
+      if (obj.removed === true) {
+        workspaceKv.delete(obj.key);
+      } else {
+        workspaceKv.set(obj.key, obj.value);
+      }
     }
   }
 
@@ -542,7 +633,11 @@ export class PreviewSandboxHost {
     };
 
     frame.onLoad = sendHostInit;
-    frame.srcdoc = compileMultiFileSrcdoc(bundle, activeGen);
+    frame.srcdoc = compileMultiFileSrcdoc(
+      bundle,
+      activeGen,
+      Object.fromEntries(workspaceKv),
+    );
     this.iframe = frame;
 
     // Push virtual file map immediately (for sync test doubles) and on iframe load (real browser srcdoc)

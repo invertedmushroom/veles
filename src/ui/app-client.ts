@@ -82,6 +82,7 @@ export class VelesAppClient {
   private serviceConfig: ServiceCapabilitiesConfigSpec;
   private streamingDraftText = "";
   private lastError: string | null = null;
+  private inFlightRunId: RunId | null = null;
   private rpcCounter = 0;
   private disposed = false;
 
@@ -199,24 +200,38 @@ export class VelesAppClient {
   ): Promise<WorkspaceStateSnapshot> {
     this.streamingDraftText = "";
     this.lastError = null;
+    this.inFlightRunId = runId;
+    if (this.snapshot) {
+      this.snapshot = {
+        ...this.snapshot,
+        activeRunId: runId,
+        runState: "preparing",
+        pendingApproval: null,
+      };
+      this.notifyListeners();
+    }
     const providerConfig = overrideConfig
       ? { ...overrideConfig }
       : { ...this.selectedProvider };
     const effectiveSessionId =
       sessionId ?? this.snapshot?.activeSessionId ?? "session-main";
-    const res = await this.sendRequest({
-      type: "START_RUN",
-      runId,
-      prompt,
-      providerConfig,
-      sessionId: effectiveSessionId,
-      serviceConfig: {
-        ...this.serviceConfig,
-        decision: { ...this.serviceConfig.decision },
-      },
-    });
-    this.streamingDraftText = "";
-    return this.applySnapshotFromResponse(res);
+    try {
+      const res = await this.sendRequest({
+        type: "START_RUN",
+        runId,
+        prompt,
+        providerConfig,
+        sessionId: effectiveSessionId,
+        serviceConfig: {
+          ...this.serviceConfig,
+          decision: { ...this.serviceConfig.decision },
+        },
+      });
+      this.streamingDraftText = "";
+      return this.applySnapshotFromResponse(res);
+    } finally {
+      this.inFlightRunId = null;
+    }
   }
 
   public async switchChatSession(
@@ -473,6 +488,13 @@ export class VelesAppClient {
       return;
     }
     if (raw.eventType === "STATE_CHANGED" && this.snapshot && raw.state) {
+      if (
+        this.inFlightRunId !== null &&
+        ((raw.runId && raw.runId !== this.inFlightRunId) ||
+          raw.state === "completed")
+      ) {
+        return;
+      }
       this.snapshot = {
         ...this.snapshot,
         runState: raw.state,

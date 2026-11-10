@@ -1278,5 +1278,45 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         const scriptMatch = /<script data-veles-path="preview\/app\.js">([\s\S]*?)<\/script>/.exec(svgSrcdoc);
         assert.ok(scriptMatch?.[1]);
         assert.doesNotThrow(() => new Function(scriptMatch![1]!));
+
+        // 6. Verify trailing CRLF in CSV does not poison split('\\n') with NaN and srcdoc pre-populates kv & local fetch
+        await store.writeWorkspaceFile("assets/crlf.csv", "E,W\r\n3.6,79\r\n1.8,54\r\n");
+        const crlfRes = await tools.executeTool({
+            runId: "r-crlf",
+            operationId: "op-crlf",
+            toolName: "workspace.run_script",
+            effectClass: "idempotent_write",
+            args: {
+                code: "const rows = readFile('assets/crlf.csv').split('\\n').slice(1).map(l => l.split(',').map(Number)); const waitings = rows.map(([,w]) => w); return { count: rows.length, minW: Math.min(...waitings) };",
+            },
+        });
+        assert.match(crlfRes.outputText, /"count": 2/);
+        assert.match(crlfRes.outputText, /"minW": 54/);
+
+        const bridgeSrcdoc = compileMultiFileSrcdoc(
+            {
+                workspaceId: "ws-alpha",
+                entryHtml: "<!doctype html><html><head><script>fetch('./stats.json'); window.veles.kv.get('bins');</script></head><body></body></html>",
+                entryPath: "preview/index.html",
+                workspaceSeq: 99,
+                files: { "preview/stats.json": '{"bins":[1,2,3]}' },
+            },
+            5,
+            { bins: 11 },
+        );
+        assert.ok(bridgeSrcdoc.includes('"bins":11'));
+        assert.ok(bridgeSrcdoc.includes("_resolveLocalFile"));
+        assert.ok(bridgeSrcdoc.includes("getItem: _kvGet"));
+        assert.ok(bridgeSrcdoc.includes("setItem: _kvSet"));
+
+        const kvRouter = new VelesHarnessRouter();
+        const kvRouted = await kvRouter.routeWithOptionalClassifier(
+            "compute scatter plot into preview/stats.json and remember filter using window.veles.kv",
+            ["assets/OldFaithful.csv"],
+        );
+        assert.deepEqual(
+            kvRouted.profiles.map((p) => p.id),
+            ["sensor-bridge", "data-script-compute"],
+        );
     });
 });
