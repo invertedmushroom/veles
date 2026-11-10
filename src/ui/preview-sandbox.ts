@@ -223,9 +223,11 @@ function buildErrorBridgeScript(
   }
   var _wnPrefix = ${wsPrefixJson};
   var _kv = Object.assign(Object.create(null), ${kvJson});
+  var _hasPersistedWn = false;
   try {
     if (typeof window.name === "string" && window.name.indexOf(_wnPrefix) === 0) {
-      Object.assign(_kv, JSON.parse(window.name.slice(_wnPrefix.length)));
+      _kv = Object.assign(Object.create(null), JSON.parse(window.name.slice(_wnPrefix.length)));
+      _hasPersistedWn = true;
     }
   } catch (_e) {}
   var _files = Object.assign(Object.create(null), ${filesJson});
@@ -301,7 +303,9 @@ function buildErrorBridgeScript(
     var d = ev.data;
     if (!d || typeof d !== "object" || d.generation !== ${generation}) return;
     if (d.channel === "veles:host-init") {
-      if (d.kv && typeof d.kv === "object") Object.assign(_kv, d.kv);
+      if (!_hasPersistedWn && d.kv && typeof d.kv === "object") {
+        _kv = Object.assign(Object.create(null), d.kv);
+      }
       if (d.files && typeof d.files === "object") Object.assign(_files, d.files);
     }
     if (d.channel === "veles:host-sensor" && d.sample) {
@@ -403,9 +407,9 @@ export function compileMultiFileSrcdoc(
   );
 
   const usesVelesBridge =
-    /\b(?:window\.)?veles\.(?:sensors|kv|log|files)\b|\bfetch\s*\(/.test(
+    /\b(?:window\.)?veles\.(?:sensors|kv|log|files)\b|\b(?:localStorage|sessionStorage|fetch)\b/.test(
       compiled,
-    );
+    ) || Object.keys(initialKv ?? {}).length > 0;
   if (inlinedAny || usesVelesBridge) {
     const bridge = buildErrorBridgeScript(
       generation,

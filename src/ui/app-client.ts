@@ -269,6 +269,7 @@ export class VelesAppClient {
     approved: boolean,
   ): Promise<WorkspaceStateSnapshot> {
     this.lastError = null;
+    this.inFlightRunId = runId;
     if (this.snapshot) {
       this.snapshot = {
         ...this.snapshot,
@@ -277,13 +278,19 @@ export class VelesAppClient {
       };
       this.notifyListeners();
     }
-    const res = await this.sendRequest({
-      type: "RESOLVE_APPROVAL",
-      runId,
-      approved,
-    });
-    this.streamingDraftText = "";
-    return this.applySnapshotFromResponse(res);
+    try {
+      const res = await this.sendRequest({
+        type: "RESOLVE_APPROVAL",
+        runId,
+        approved,
+      });
+      this.streamingDraftText = "";
+      return this.applySnapshotFromResponse(res);
+    } finally {
+      if (this.inFlightRunId === runId) {
+        this.inFlightRunId = null;
+      }
+    }
   }
 
   public async resolveUncertainTool(
@@ -291,6 +298,7 @@ export class VelesAppClient {
     resolution: "mark_succeeded" | "retry_anyway" | "cancel_run",
   ): Promise<WorkspaceStateSnapshot> {
     this.lastError = null;
+    this.inFlightRunId = runId;
     if (this.snapshot) {
       this.snapshot = {
         ...this.snapshot,
@@ -299,13 +307,19 @@ export class VelesAppClient {
       };
       this.notifyListeners();
     }
-    const res = await this.sendRequest({
-      type: "RESOLVE_UNCERTAIN_TOOL",
-      runId,
-      resolution,
-    });
-    this.streamingDraftText = "";
-    return this.applySnapshotFromResponse(res);
+    try {
+      const res = await this.sendRequest({
+        type: "RESOLVE_UNCERTAIN_TOOL",
+        runId,
+        resolution,
+      });
+      this.streamingDraftText = "";
+      return this.applySnapshotFromResponse(res);
+    } finally {
+      if (this.inFlightRunId === runId) {
+        this.inFlightRunId = null;
+      }
+    }
   }
 
   public async simulateChaos(
@@ -488,10 +502,10 @@ export class VelesAppClient {
       return;
     }
     if (raw.eventType === "STATE_CHANGED" && this.snapshot && raw.state) {
+      const targetRunId = this.inFlightRunId ?? this.snapshot.activeRunId;
       if (
-        this.inFlightRunId !== null &&
-        ((raw.runId && raw.runId !== this.inFlightRunId) ||
-          raw.state === "completed")
+        (raw.runId && targetRunId && raw.runId !== targetRunId) ||
+        (this.inFlightRunId !== null && raw.state === "completed")
       ) {
         return;
       }

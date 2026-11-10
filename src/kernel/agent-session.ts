@@ -29,6 +29,7 @@ export interface AgentSession {
   readonly model: ProviderModelConfig;
   readonly allowedTools: readonly string[];
   readonly delegatableTools?: readonly string[];
+  readonly unrestrictedTools?: boolean;
   readonly status: AgentSessionStatus;
 }
 
@@ -81,6 +82,15 @@ export class AgentManager implements AgentManagerContract {
     if (!cleanId) {
       throw new Error("ERR_INVALID_SESSION_ID: Session ID must be non-empty");
     }
+    const unrestrictedTools =
+      config.unrestrictedTools !== undefined
+        ? Boolean(config.unrestrictedTools && !config.parentSessionId)
+        : Boolean(
+            !config.parentSessionId &&
+              cleanId === "session-main" &&
+              config.allowedTools.length === 0 &&
+              config.delegatableTools === undefined,
+          );
     const normalized: AgentSession = {
       id: cleanId,
       title: config.title,
@@ -92,6 +102,7 @@ export class AgentManager implements AgentManagerContract {
         config.delegatableTools !== undefined
           ? [...config.delegatableTools]
           : undefined,
+      unrestrictedTools,
       status: config.status ?? "idle",
     };
     this.sessions.set(cleanId, normalized);
@@ -111,6 +122,7 @@ export class AgentManager implements AgentManagerContract {
       ...(normalized.delegatableTools !== undefined
         ? { delegatableTools: [...normalized.delegatableTools] }
         : {}),
+      unrestrictedTools: normalized.unrestrictedTools,
       status: normalized.status,
     });
   }
@@ -196,7 +208,7 @@ export class AgentManager implements AgentManagerContract {
 
     try {
       const effectiveAllowedTools =
-        session.id === "session-main" && session.allowedTools.length === 0
+        session.unrestrictedTools === true && !session.parentSessionId
           ? undefined
           : session.allowedTools;
       const finalState = await this.runtime.startRun(
@@ -314,6 +326,21 @@ export class AgentManager implements AgentManagerContract {
       : existing?.delegatableTools !== undefined
         ? [...existing.delegatableTools]
         : undefined;
+    const parentSessionId =
+      typeof p.parentSessionId === "string"
+        ? p.parentSessionId
+        : existing?.parentSessionId;
+    const unrestrictedTools =
+      typeof p.unrestrictedTools === "boolean"
+        ? Boolean(p.unrestrictedTools && !parentSessionId)
+        : existing?.unrestrictedTools !== undefined
+          ? Boolean(existing.unrestrictedTools && !parentSessionId)
+          : Boolean(
+              !parentSessionId &&
+                sessionId === "session-main" &&
+                allowedTools.length === 0 &&
+                delegatableTools === undefined,
+            );
     const status: AgentSessionStatus =
       rec.type === "CheckpointCommitted"
         ? "idle"
@@ -321,10 +348,7 @@ export class AgentManager implements AgentManagerContract {
     return {
       id: sessionId,
       title: typeof p.title === "string" ? p.title : existing?.title,
-      parentSessionId:
-        typeof p.parentSessionId === "string"
-          ? p.parentSessionId
-          : existing?.parentSessionId,
+      parentSessionId,
       workspaceId: rec.workspaceId,
       model: {
         providerId: String(p.providerId ?? "openai"),
@@ -333,6 +357,7 @@ export class AgentManager implements AgentManagerContract {
       },
       allowedTools,
       ...(delegatableTools !== undefined ? { delegatableTools } : {}),
+      unrestrictedTools,
       status,
     };
   }

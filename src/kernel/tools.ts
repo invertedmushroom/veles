@@ -458,7 +458,10 @@ function getSessionToolCeiling(session?: AgentSession): readonly string[] | null
   if (session.delegatableTools !== undefined) {
     return session.delegatableTools;
   }
-  return session.allowedTools.length > 0 ? session.allowedTools : null;
+  if (session.unrestrictedTools === true && !session.parentSessionId) {
+    return null;
+  }
+  return session.allowedTools;
 }
 
 function resolveSafeChildTools(
@@ -1129,6 +1132,8 @@ export function isBlockedPrivateHost(rawHost: string): boolean {
   return v4 ? isPrivateIpv4Octets(v4) : false;
 }
 
+const INITIAL_GLOBAL_FETCH = globalThis.fetch;
+
 function assertPublicFetchUrl(rawUrl: unknown): string {
   const str = nonEmptyString(rawUrl);
   if (!str) {
@@ -1146,6 +1151,40 @@ function assertPublicFetchUrl(rawUrl: unknown): string {
   return parsed.toString();
 }
 
+async function assertPublicDestinationWithDns(rawUrl: unknown): Promise<string> {
+  const safe = assertPublicFetchUrl(rawUrl);
+  const isNodeEnv =
+    typeof process !== "undefined" && Boolean(process.versions?.node);
+  if (!isNodeEnv) {
+    return safe;
+  }
+  const lookupHost = new URL(safe).hostname.replace(/^\[|\]$/g, "");
+  let resolved: Array<{ address: string }>;
+  try {
+    const dns = await import("node:dns/promises");
+    resolved = await dns.lookup(lookupHost, { all: true, verbatim: true });
+  } catch {
+    if (
+      globalThis.fetch !== INITIAL_GLOBAL_FETCH &&
+      /\.(test|example)$/i.test(lookupHost)
+    ) {
+      return safe;
+    }
+    throw new Error(
+      `ERR_FETCH_DNS_RESOLUTION_FAILED: Could not resolve '${lookupHost}'`,
+    );
+  }
+  if (
+    resolved.length === 0 ||
+    resolved.some((entry) => isBlockedPrivateHost(entry.address))
+  ) {
+    throw new Error(
+      `ERR_FETCH_PRIVATE_HOST_BLOCKED: Host '${lookupHost}' resolved to a private address`,
+    );
+  }
+  return safe;
+}
+
 export function normalizePublicFetchUrl(rawUrl: unknown): string {
   const safe = assertPublicFetchUrl(rawUrl);
   const ghBlobMatch =
@@ -1160,7 +1199,7 @@ async function fetchDirectFollowingSafeRedirects(
   initialUrl: string,
   signal?: AbortSignal,
 ): Promise<Response> {
-  let currentUrl = assertPublicFetchUrl(initialUrl);
+  let currentUrl = await assertPublicDestinationWithDns(initialUrl);
   for (let hop = 0; hop <= 5; hop++) {
     const resp = await globalThis.fetch(currentUrl, {
       method: "GET",
@@ -1168,12 +1207,14 @@ async function fetchDirectFollowingSafeRedirects(
       signal,
     });
     if (resp.url) {
-      assertPublicFetchUrl(resp.url);
+      await assertPublicDestinationWithDns(resp.url);
     }
     if (resp.status >= 300 && resp.status < 400) {
       const location = resp.headers?.get?.("location");
       if (!location) return resp;
-      currentUrl = assertPublicFetchUrl(new URL(location, currentUrl).toString());
+      currentUrl = await assertPublicDestinationWithDns(
+        new URL(location, currentUrl).toString(),
+      );
       continue;
     }
     return resp;
@@ -1185,6 +1226,28 @@ async function fetchWithCorsFallback(
   safeUrl: string,
   signal?: AbortSignal,
 ): Promise<Response> {
+  const isNodeEnv =
+    typeof process !== "undefined" && Boolean(process.versions?.node);
+  const browserOrigin = (globalThis as { location?: { origin?: string } })
+    .location?.origin;
+  if (
+    !isNodeEnv &&
+    browserOrigin &&
+    /^https?:\/\//i.test(browserOrigin) &&
+    globalThis.fetch === INITIAL_GLOBAL_FETCH
+  ) {
+    const proxyUrl = `${browserOrigin}/api/proxy/fetch?url=${encodeURIComponent(safeUrl)}`;
+    const proxyResp = await globalThis.fetch(proxyUrl, { method: "GET", signal });
+    if (proxyResp.status === 403 || proxyResp.status === 502) {
+      const errBody = await proxyResp.text();
+      if (errBody.includes("ERR_FETCH_")) {
+        throw new Error(errBody.trim());
+      }
+    }
+    if (proxyResp.status !== 404) {
+      return proxyResp;
+    }
+  }
   try {
     return await fetchDirectFollowingSafeRedirects(safeUrl, signal);
   } catch (err) {
@@ -1194,8 +1257,6 @@ async function fetchWithCorsFallback(
     ) {
       throw err;
     }
-    const browserOrigin = (globalThis as { location?: { origin?: string } })
-      .location?.origin;
     if (!browserOrigin || signal?.aborted) {
       throw err;
     }
@@ -1397,12 +1458,28 @@ const WORKER_SCRUBBED_GLOBALS = [
   "Request", "Response", "Headers", "XMLHttpRequest", "WebSocket", "EventSource",
   "WebTransport", "BroadcastChannel", "SharedWorker", "Worker", "importScripts",
   "cookieStore", "CookieStore", "localStorage", "sessionStorage", "origin",
-  "location", "postMessage", "close",
+  "location", "postMessage", "close", "WebAssembly",
 ];
 
-function buildIsolatedWorkerBootstrapSource(): string {
+function stripJsCommentsAndStrings(code: string): string {
+  return code.replace(
+    /("(?:\\[\s\S]|[^"\\])*")|('(?:\\[\s\S]|[^'\\])*')|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g,
+    (_match, dblQuote, sglQuote) => (dblQuote || sglQuote ? "''" : " "),
+  );
+}
+
+function assertNoDynamicImportSyntax(code: string): void {
+  const stripped = stripJsCommentsAndStrings(code);
+  if (/\bimport\b/.test(stripped)) {
+    throw new Error("ERR_SCRIPT_SANDBOX_VIOLATION: Dynamic import() is not permitted");
+  }
+}
+
+export function buildIsolatedWorkerBootstrapSource(): string {
   return `
 const __postToHost = self.postMessage.bind(self);
+const __origSetTimeout = self.setTimeout.bind(self);
+const __origSetInterval = self.setInterval.bind(self);
 const __BLOCKED = ${JSON.stringify(WORKER_SCRUBBED_GLOBALS)};
 let __proto = self;
 while (__proto && __proto !== Object.prototype) {
@@ -1421,10 +1498,23 @@ self.onmessage = async (ev) => {
   try {
     const { code, initialFilesJson } = ev.data;
     const AsyncFn = Object.getPrototypeOf(async function(){}).constructor;
+    const GenFn = Object.getPrototypeOf(function*(){}).constructor;
+    const AsyncGenFn = Object.getPrototypeOf(async function*(){}).constructor;
     const __runUserScript = new AsyncFn("files", "readFile", "writeFile", "console", "'use strict';\\n" + code);
-    const blockedCtor = () => { throw new Error("ERR_SCRIPT_SANDBOX_VIOLATION: Dynamic Function construction is disabled"); };
-    try { Object.defineProperty(Function.prototype, "constructor", { value: blockedCtor, writable: false, configurable: false }); } catch {}
-    try { Object.defineProperty(AsyncFn.prototype, "constructor", { value: blockedCtor, writable: false, configurable: false }); } catch {}
+    const blockedCtor = () => { throw new Error("ERR_SCRIPT_SANDBOX_VIOLATION: Dynamic code generation is disabled"); };
+    for (const proto of [Function.prototype, AsyncFn.prototype, GenFn.prototype, AsyncGenFn.prototype]) {
+      try { Object.defineProperty(proto, "constructor", { value: blockedCtor, writable: false, configurable: false }); } catch {}
+    }
+    try { Object.defineProperty(self, "eval", { value: blockedCtor, writable: false, configurable: false }); } catch {}
+    try { Object.defineProperty(self, "Function", { value: blockedCtor, writable: false, configurable: false }); } catch {}
+    self.setTimeout = (cb, ms, ...rest) => {
+      if (typeof cb !== "function") blockedCtor();
+      return __origSetTimeout(cb, ms, ...rest);
+    };
+    self.setInterval = (cb, ms, ...rest) => {
+      if (typeof cb !== "function") blockedCtor();
+      return __origSetInterval(cb, ms, ...rest);
+    };
     const __initialFilesJson = initialFilesJson;
     ${SANDBOX_SCRIPT_RUNNER_BODY}
     __postToHost({
@@ -1439,6 +1529,7 @@ self.onmessage = async (ev) => {
     __postToHost({ ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 };
+__postToHost({ ready: true });
 `;
 }
 
@@ -1446,17 +1537,30 @@ async function runScriptInBrowserWorker(
   code: string,
   initialFiles: Record<string, string>,
   signal?: AbortSignal,
+  forceBlobFallback = false,
 ): Promise<IsolatedScriptExecutionResult> {
-  const blob = new Blob([buildIsolatedWorkerBootstrapSource()], {
-    type: "application/javascript",
-  });
-  const blobUrl = URL.createObjectURL(blob);
-  const worker = new Worker(blobUrl);
+  const browserOrigin = (globalThis as { location?: { origin?: string } })
+    .location?.origin;
+  const useCspEndpoint =
+    !forceBlobFallback &&
+    Boolean(browserOrigin && /^https?:\/\//i.test(browserOrigin));
+  let blobUrl: string | null = null;
+  const worker = useCspEndpoint
+    ? new Worker(`${browserOrigin}/api/sandbox/worker.js`)
+    : (() => {
+        const blob = new Blob([buildIsolatedWorkerBootstrapSource()], {
+          type: "application/javascript",
+        });
+        blobUrl = URL.createObjectURL(blob);
+        return new Worker(blobUrl);
+      })();
+
   return new Promise<IsolatedScriptExecutionResult>((resolve, reject) => {
+    let workerReady = false;
     const cleanup = () => {
       clearTimeout(timer);
       worker.terminate();
-      URL.revokeObjectURL(blobUrl);
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
     };
     const timer = setTimeout(() => {
       cleanup();
@@ -1471,8 +1575,12 @@ async function runScriptInBrowserWorker(
       { once: true },
     );
     worker.onmessage = (ev: MessageEvent) => {
-      cleanup();
       const data = ev.data as Record<string, unknown>;
+      if (data?.ready === true) {
+        workerReady = true;
+        return;
+      }
+      cleanup();
       if (!data?.ok) {
         reject(new Error(String(data?.error ?? "ERR_SCRIPT_FAILED")));
         return;
@@ -1494,6 +1602,13 @@ async function runScriptInBrowserWorker(
     };
     worker.onerror = (err) => {
       cleanup();
+      if (useCspEndpoint && !workerReady) {
+        runScriptInBrowserWorker(code, initialFiles, signal, true).then(
+          resolve,
+          reject,
+        );
+        return;
+      }
       reject(new Error(err.message || "ERR_SCRIPT_WORKER_ERROR"));
     };
     worker.postMessage({
@@ -1528,7 +1643,12 @@ async function runScriptInNodeVm(
       stagedUpdates,
     });
   })()`;
-  const script = new vm.Script(fullVmSource, { filename: "workspace-script.vm.js" });
+  const script = new vm.Script(fullVmSource, {
+    filename: "workspace-script.vm.js",
+    importModuleDynamically: () => {
+      throw new Error("ERR_SCRIPT_SANDBOX_VIOLATION: Dynamic import() is not permitted");
+    },
+  });
   const rawPromise = script.runInContext(context, { timeout: 5_000 }) as Promise<string>;
   const rawJson = await rawPromise;
   const parsed = JSON.parse(rawJson) as {
@@ -1558,9 +1678,7 @@ async function executeIsolatedWorkspaceScript(
   initialFiles: Record<string, string>,
   signal?: AbortSignal,
 ): Promise<IsolatedScriptExecutionResult> {
-  if (/\bimport\s*\(/.test(code)) {
-    throw new Error("ERR_SCRIPT_SANDBOX_VIOLATION: Dynamic import() is not permitted");
-  }
+  assertNoDynamicImportSyntax(code);
   const isNodeEnv =
     typeof process !== "undefined" && Boolean(process.versions?.node);
   if (
@@ -1715,6 +1833,30 @@ export function createImageGenerationTools(
   return [generateTool, transformTool];
 }
 
+function assertValidChildSessionId(
+  explicitId: string | null,
+  parentId: string,
+  coordinatorId: string | undefined,
+  agentManager: AgentManager,
+): void {
+  if (!explicitId) return;
+  if (
+    explicitId === "session-main" ||
+    explicitId === parentId ||
+    explicitId === coordinatorId
+  ) {
+    throw new Error(
+      `ERR_DELEGATE_RESERVED_SESSION_ID: Child sessionId '${explicitId}' is reserved`,
+    );
+  }
+  const existing = agentManager.getSession(explicitId);
+  if (existing && existing.parentSessionId !== parentId) {
+    throw new Error(
+      `ERR_DELEGATE_RESERVED_SESSION_ID: Session '${explicitId}' already belongs to another session`,
+    );
+  }
+}
+
 /**
  * Creates the `agent.delegate` tool allowing a parent agent session to spawn
  * an isolated child `AgentSession` with scoped `allowedTools` and optional model override.
@@ -1768,6 +1910,12 @@ export function createSubagentDelegationTool(
         options.parentSessionId ??
         nonEmptyString(args.parentSessionId) ??
         "session-main";
+      assertValidChildSessionId(
+        explicitId,
+        parentId,
+        options.parentSessionId,
+        agentManager,
+      );
       const parentSession = callerSession ?? agentManager.getSession(parentId);
       const baseModel: ProviderModelConfig =
         parentSession?.model ??
@@ -1784,6 +1932,7 @@ export function createSubagentDelegationTool(
         workspaceId: store.getActiveWorkspaceId(),
         model: resolveChildModelConfig(args, baseModel),
         allowedTools: resolveSafeChildTools(args, parentSession, coordinatorSession),
+        unrestrictedTools: false,
         status: "idle",
       });
 

@@ -6,7 +6,7 @@
  * - Executes sandboxed tools in ephemeral temp directories wiped immediately on completion/expiry.
  * Cyclomatic complexity V(G) <= 10 per function.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -125,6 +125,40 @@ function isNodeExecutable(bin: string): boolean {
   return /^(node|nodejs)(\.exe)?$/i.test(base);
 }
 
+let cachedSupportsAllowNet: boolean | null = null;
+
+function supportsNodeAllowNetFlag(): boolean {
+  if (cachedSupportsAllowNet !== null) {
+    return cachedSupportsAllowNet;
+  }
+  const probe = spawnSync(
+    process.execPath,
+    ["--permission", "--allow-net", "-e", ""],
+    { timeout: 3000 },
+  );
+  cachedSupportsAllowNet = probe.status === 0;
+  return cachedSupportsAllowNet;
+}
+
+const NETWORK_DENY_PRELOAD_DATA_URL = `data:text/javascript,${encodeURIComponent(
+  [
+    'import net from "node:net";',
+    'import tls from "node:tls";',
+    'import dgram from "node:dgram";',
+    'import http from "node:http";',
+    'import https from "node:https";',
+    'const deny = () => { const err = new Error("Access to this API has been restricted"); err.code = "ERR_ACCESS_DENIED"; throw err; };',
+    "net.Socket.prototype.connect = deny;",
+    "net.connect = deny; net.createConnection = deny;",
+    "tls.connect = deny;",
+    "dgram.createSocket = deny;",
+    "http.request = deny; http.get = deny;",
+    "https.request = deny; https.get = deny;",
+    'Object.defineProperty(globalThis, "fetch", { value: async () => deny(), configurable: false, writable: false });',
+    'Object.defineProperty(globalThis, "WebSocket", { value: function() { deny(); }, configurable: false, writable: false });',
+  ].join("\n"),
+)}`;
+
 async function buildConfinedExecArgv(
   sandboxDir: string,
   cleanArgv: readonly string[],
@@ -147,6 +181,13 @@ async function buildConfinedExecArgv(
     `--allow-fs-read=${absSandbox}/*`,
     `--allow-fs-read=${absSandbox}\\*`,
   ];
+  if (scope.allowNetwork) {
+    if (supportsNodeAllowNetFlag()) {
+      permFlags.push("--allow-net");
+    }
+  } else if (!supportsNodeAllowNetFlag()) {
+    permFlags.push("--import", NETWORK_DENY_PRELOAD_DATA_URL);
+  }
   for (const relWritable of scope.writablePaths) {
     if (!isCleanRelativePath(relWritable)) continue;
     const absWritable = resolvePath(sandboxDir, relWritable);

@@ -1,7 +1,10 @@
 import { lookup } from "node:dns/promises";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
-import { isBlockedPrivateHost } from "./src/kernel/tools.ts";
+import {
+  buildIsolatedWorkerBootstrapSource,
+  isBlockedPrivateHost,
+} from "./src/kernel/tools.ts";
 
 async function assertPublicProxyDestination(parsed: URL): Promise<void> {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
@@ -47,26 +50,54 @@ async function fetchPublicUpstreamWithManualRedirects(
   throw new Error("ERR_FETCH_TOO_MANY_REDIRECTS");
 }
 
+function registerVelesMiddlewares(middlewares: {
+  use: (
+    route: string,
+    fn: (
+      req: { url?: string },
+      res: {
+        statusCode: number;
+        setHeader(k: string, v: string): void;
+        end(body?: string | Buffer): void;
+      },
+    ) => void | Promise<void>,
+  ) => void;
+}): void {
+  middlewares.use("/api/sandbox/worker.js", (_req, res) => {
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'none'; script-src 'unsafe-eval'; connect-src 'none'",
+    );
+    res.end(buildIsolatedWorkerBootstrapSource());
+  });
+  middlewares.use("/api/proxy/fetch", async (req, res) => {
+    try {
+      const reqUrl = new URL(req.url ?? "", "http://127.0.0.1");
+      const targetRaw = reqUrl.searchParams.get("url") ?? "";
+      const upstream = await fetchPublicUpstreamWithManualRedirects(targetRaw);
+      res.statusCode = upstream.status;
+      const ct = upstream.headers.get("content-type");
+      if (ct) res.setHeader("Content-Type", ct);
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.end(buf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Bad Gateway";
+      res.statusCode = msg === "ERR_FETCH_PRIVATE_HOST_BLOCKED" ? 403 : 502;
+      res.end(msg);
+    }
+  });
+}
+
 function velesCorsFetchProxyPlugin(): Plugin {
   return {
     name: "veles-cors-fetch-proxy",
     configureServer(server) {
-      server.middlewares.use("/api/proxy/fetch", async (req, res) => {
-        try {
-          const reqUrl = new URL(req.url ?? "", "http://127.0.0.1");
-          const targetRaw = reqUrl.searchParams.get("url") ?? "";
-          const upstream = await fetchPublicUpstreamWithManualRedirects(targetRaw);
-          res.statusCode = upstream.status;
-          const ct = upstream.headers.get("content-type");
-          if (ct) res.setHeader("Content-Type", ct);
-          const buf = Buffer.from(await upstream.arrayBuffer());
-          res.end(buf);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : "Bad Gateway";
-          res.statusCode = msg === "ERR_FETCH_PRIVATE_HOST_BLOCKED" ? 403 : 502;
-          res.end(msg);
-        }
-      });
+      registerVelesMiddlewares(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      registerVelesMiddlewares(server.middlewares);
     },
   };
 }

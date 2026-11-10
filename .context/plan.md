@@ -70,3 +70,21 @@ completion only after the corresponding check executes successfully.
 - Keep `src/protocol/`, `src/kernel/`, and `src/inference/` seams until a second consumer justifies more packages.
 - Preserve distinct `ToolIntentLogged` and `ToolDispatched` records for crash recovery.
 - Archive handling uses Web-standard Base64 and Crypto; `IndexedDbJournalBackend` and `OpfsBlobBackend` are verified both against injected browser API contracts in Node (`tests/kernel-storage.test.ts`) and in real Chromium (`tests/browser/workbench.spec.ts`).
+
+
+
+## Open review gaps (2026-11-10)
+
+`[KNOWLEDGE_GAP_DETECTED]` Review of `5eb1adb..b50872e`; these are verified open defects, not implemented guarantees or completed fixes. Preserve explicit coordinator delegation policy, public fetching, local computation, and authorized gateway networking when addressing them.
+
+| Boundary | Reproduced behavior | Required correction |
+| :--- | :--- | :--- |
+| Delegation identity (`tools.ts`, `agent-session.ts`) | A caller with `delegatableTools: []` chooses child `sessionId: "session-main"`. The computed child tool list is empty, but `executeSessionRun` interprets that reserved identity plus an empty list as unrestricted. An actual child run wrote `policy-bypass.txt`. | Reject reserved/occupied child identities and represent unrestricted authority explicitly; an empty child policy must remain empty. |
+| Browser script execution (`tools.ts`) | Chromium executes `import/**/(url)` despite the import regex; the global `Function` constructor also remains usable. A module request carried a dummy workspace marker even though `fetch`, `indexedDB`, and `navigator` were scrubbed. | Enforce network/module restrictions at the execution boundary; source-text filtering and deleting globals do not establish isolation. |
+| Public URL fetching (`tools.ts`, `vite.config.ts`) | Only the proxy validates resolved addresses. With a test hostname mapped to loopback through Chromium's resolver rules, successful direct `web.fetch_url` returned a private server marker without consulting the proxy. | Validate the resolved destination on every fetching path, including redirects, while keeping explicitly configured private service endpoints separate. |
+| Hot context selection (`runtime.ts`, `agent-session.ts`, `worker-entry.ts`) | The new tool-bearing retention branch runs only when `hotRunWindow` is undefined. Production callers supply `2`; a real three-run create/chat/edit probe still sent `<folded 596 chars; read from OPFS if needed>` to inference. | Wire the retention policy through runtime/session callers and verify the actual inference request across chat-only turns. |
+| Gateway network capability (`services/gateway/server.ts`) | On Node 26.12.1, the default runner denied a loopback HTTP request with both `allowNetwork: false` and `allowNetwork: true`; generated permission flags never grant networking. | Honor an explicitly authorized network scope while retaining denial for disabled scopes and supporting the declared Node version. |
+| Approval-resumed child events (`ui/app-client.ts`) | `inFlightRunId` is cleared after the initial approval pause and is not restored by `resolveApproval`. A real MessagePort/runtime probe published parent `runState: "completed"` from a child's completion while the parent's approval RPC was still pending. | Fence child state events throughout approval/uncertain-outcome resumption and publish parent completion with its authoritative snapshot. |
+| Preview KV reload (`ui/preview-sandbox.ts`) | Chromium reproduced `OLD_VALUE -> remove() -> null -> location.reload() -> OLD_VALUE`. Reload merges saved `window.name` values into the original inline KV snapshot, so absent/deleted keys survive from that snapshot. | Restore a complete saved snapshot or explicit tombstones instead of merging away deletion information. |
+
+Review checks: 46/46 Node tests, 4/4 offline Chromium tests, production build/type-check, and diff whitespace validation passed. Live-provider tests were not run in this review. Boundary probes used dummy data and local services; no application code was changed.

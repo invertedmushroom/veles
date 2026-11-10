@@ -181,16 +181,28 @@ export class ContextBuilder {
   ): Set<RunId> {
     const windowSize = explicitHotWindow ?? 2;
     const hot = new Set<RunId>(runOrder.slice(-windowSize));
-    if (explicitHotWindow !== undefined) {
+    if (windowSize <= 0) {
       return hot;
     }
-    let toolRunsKept = 0;
-    for (let i = runOrder.length - 1; i >= 0 && toolRunsKept < windowSize; i--) {
+    let substantiveRunsKept = 0;
+    for (
+      let i = runOrder.length - 1;
+      i >= 0 && substantiveRunsKept < windowSize;
+      i--
+    ) {
       const rId = runOrder[i]!;
       const recs = byRun.get(rId) ?? [];
-      if (recs.some((r) => r.type === "ToolIntentLogged" || r.type === "ToolResultCommitted")) {
+      const isLatestRun = i === runOrder.length - 1;
+      const hasToolActivity = recs.some(
+        (r) =>
+          r.type === "ToolIntentLogged" ||
+          r.type === "ToolResultCommitted" ||
+          r.type === "ApprovalRequested" ||
+          r.type === "ToolDenied",
+      );
+      if (isLatestRun || hasToolActivity) {
         hot.add(rId);
-        toolRunsKept += 1;
+        substantiveRunsKept += 1;
       }
     }
     return hot;

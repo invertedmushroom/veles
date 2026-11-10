@@ -1436,90 +1436,93 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             ),
         );
 
-        // 5. Verify ContextBuilder keeps the last 2 tool-bearing runs hot even when a chat-only run occurs in between
+        // 5. Verify ContextBuilder keeps the last 2 tool-bearing runs hot even when a chat-only run occurs in between (with explicit hotRunWindow: 2)
         const longHtml = `<!DOCTYPE html><html><head><style>body { font-family: Arial, sans-serif; }</style></head><body>${"x".repeat(200)}</body></html>`;
-        const msgsAfterChatTurn = ContextBuilder.buildMessages([
-            {
-                seq: 1,
-                eventId: "e1",
-                workspaceId: "ws-edit-file",
-                runId: "run-1-tools",
-                type: "RunCreated",
-                schemaVersion: 1,
-                relatedOperationId: null,
-                committedState: "created",
-                timestampMs: 1,
-                payload: { prompt: "Build chart" },
-            },
-            {
-                seq: 2,
-                eventId: "e2",
-                workspaceId: "ws-edit-file",
-                runId: "run-1-tools",
-                type: "ToolIntentLogged",
-                schemaVersion: 1,
-                relatedOperationId: "op-1",
-                committedState: "awaiting_tool",
-                timestampMs: 2,
-                payload: {
-                    toolCallId: "c1",
-                    toolName: "workspace.write_file",
-                    args: { path: "preview/index.html", content: longHtml },
+        const msgsAfterChatTurn = ContextBuilder.buildMessages(
+            [
+                {
+                    seq: 1,
+                    eventId: "e1",
+                    workspaceId: "ws-edit-file",
+                    runId: "run-1-tools",
+                    type: "RunCreated",
+                    schemaVersion: 1,
+                    relatedOperationId: null,
+                    committedState: "created",
+                    timestampMs: 1,
+                    payload: { prompt: "Build chart" },
                 },
-            },
-            {
-                seq: 3,
-                eventId: "e3",
-                workspaceId: "ws-edit-file",
-                runId: "run-1-tools",
-                type: "ToolResultCommitted",
-                schemaVersion: 1,
-                relatedOperationId: "op-1",
-                committedState: "inferring",
-                timestampMs: 3,
-                payload: {
-                    toolCallId: "c1",
-                    toolName: "workspace.write_file",
-                    outputText: "Updated preview/index.html",
+                {
+                    seq: 2,
+                    eventId: "e2",
+                    workspaceId: "ws-edit-file",
+                    runId: "run-1-tools",
+                    type: "ToolIntentLogged",
+                    schemaVersion: 1,
+                    relatedOperationId: "op-1",
+                    committedState: "awaiting_tool",
+                    timestampMs: 2,
+                    payload: {
+                        toolCallId: "c1",
+                        toolName: "workspace.write_file",
+                        args: { path: "preview/index.html", content: longHtml },
+                    },
                 },
-            },
-            {
-                seq: 4,
-                eventId: "e4",
-                workspaceId: "ws-edit-file",
-                runId: "run-2-chat-only",
-                type: "RunCreated",
-                schemaVersion: 1,
-                relatedOperationId: null,
-                committedState: "created",
-                timestampMs: 4,
-                payload: { prompt: "let's test edit file" },
-            },
-            {
-                seq: 5,
-                eventId: "e5",
-                workspaceId: "ws-edit-file",
-                runId: "run-2-chat-only",
-                type: "RunCompleted",
-                schemaVersion: 1,
-                relatedOperationId: null,
-                committedState: "completed",
-                timestampMs: 5,
-                payload: { assistantText: "Sure, what would you like to edit?" },
-            },
-            {
-                seq: 6,
-                eventId: "e6",
-                workspaceId: "ws-edit-file",
-                runId: "run-3-edit",
-                type: "RunCreated",
-                schemaVersion: 1,
-                relatedOperationId: null,
-                committedState: "created",
-                timestampMs: 6,
-                payload: { prompt: "change background color" },
-            },
-        ]);
+                {
+                    seq: 3,
+                    eventId: "e3",
+                    workspaceId: "ws-edit-file",
+                    runId: "run-1-tools",
+                    type: "ToolResultCommitted",
+                    schemaVersion: 1,
+                    relatedOperationId: "op-1",
+                    committedState: "inferring",
+                    timestampMs: 3,
+                    payload: {
+                        toolCallId: "c1",
+                        toolName: "workspace.write_file",
+                        outputText: "Updated preview/index.html",
+                    },
+                },
+                {
+                    seq: 4,
+                    eventId: "e4",
+                    workspaceId: "ws-edit-file",
+                    runId: "run-2-chat-only",
+                    type: "RunCreated",
+                    schemaVersion: 1,
+                    relatedOperationId: null,
+                    committedState: "created",
+                    timestampMs: 4,
+                    payload: { prompt: "let's test edit file" },
+                },
+                {
+                    seq: 5,
+                    eventId: "e5",
+                    workspaceId: "ws-edit-file",
+                    runId: "run-2-chat-only",
+                    type: "RunCompleted",
+                    schemaVersion: 1,
+                    relatedOperationId: null,
+                    committedState: "completed",
+                    timestampMs: 5,
+                    payload: { assistantText: "Sure, what would you like to edit?" },
+                },
+                {
+                    seq: 6,
+                    eventId: "e6",
+                    workspaceId: "ws-edit-file",
+                    runId: "run-3-edit",
+                    type: "RunCreated",
+                    schemaVersion: 1,
+                    relatedOperationId: null,
+                    committedState: "created",
+                    timestampMs: 6,
+                    payload: { prompt: "change background color" },
+                },
+            ],
+            { hotRunWindow: 2 },
+        );
         const writeCallMsg = msgsAfterChatTurn.find(
             (m) => m.role === "assistant" && m.toolCalls?.[0]?.name === "workspace.write_file",
         );
@@ -1527,7 +1530,237 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             writeCallMsg?.toolCalls?.[0]?.argumentsJson.includes(
                 "body { font-family: Arial, sans-serif; }",
             ),
-            "Tool-bearing run-1 must remain un-folded across chat-only run-2",
+            "Tool-bearing run-1 must remain un-folded across chat-only run-2 even when hotRunWindow: 2 is explicitly passed",
+        );
+
+        // 6. Verify comment-obfuscated import/**/(url) and eval/GeneratorFunction dynamic code generation are blocked in workspace.run_script
+        await assert.rejects(
+            () =>
+                tools.executeTool({
+                    runId: "r-imp-comment",
+                    operationId: "op-imp-comment",
+                    toolName: "workspace.run_script",
+                    effectClass: "idempotent_write",
+                    args: { code: "await import/**/('http://127.0.0.1:8080/leak');" },
+                }),
+            /ERR_SCRIPT_SANDBOX_VIOLATION/,
+        );
+        await assert.rejects(
+            () =>
+                tools.executeTool({
+                    runId: "r-imp-eval",
+                    operationId: "op-imp-eval",
+                    toolName: "workspace.run_script",
+                    effectClass: "idempotent_write",
+                    args: { code: "return eval('1 + 1');" },
+                }),
+            /EvalError|ERR_SCRIPT_SANDBOX_VIOLATION/,
+        );
+
+        // 7. Verify agent.delegate rejects reserved child sessionId 'session-main' and enforces explicit unrestrictedTools
+        const runtime = new AgentKernelRuntime(
+            store,
+            {
+                async *streamChat() {
+                    yield {
+                        providerId: "openai",
+                        model: "gpt-4o",
+                        deltaText: "ok",
+                        toolCalls: [],
+                        usage: null,
+                        finishReason: "stop",
+                    };
+                },
+            },
+            tools,
+            tools.getToolDefinitions(),
+        );
+        const manager = new AgentManager(store, runtime);
+        for (const t of createSubagentTools(manager)) {
+            tools.registerTool(t);
+            runtime.registerToolDefinition(t.spec);
+        }
+        await manager.createSession({
+            id: "session-restricted",
+            workspaceId: "ws-edit-file",
+            model: TEST_CONFIG,
+            allowedTools: ["agent.delegate"],
+            delegatableTools: [],
+            status: "idle",
+        });
+        await assert.rejects(
+            () =>
+                tools.executeTool({
+                    runId: "r-del-reserved",
+                    operationId: "op-del-reserved",
+                    toolName: "agent.delegate",
+                    effectClass: "idempotent_write",
+                    args: {
+                        task: "Attempt to hijack session-main",
+                        sessionId: "session-main",
+                        parentSessionId: "session-restricted",
+                        allowedTools: ["workspace.write_file"],
+                    },
+                }),
+            /ERR_DELEGATE_RESERVED_SESSION_ID/,
+        );
+
+        // 8. Verify deleted preview KV values stay deleted across iframe reload (window.name replaces initialKv instead of merging)
+        const reloadSrcdoc = compileMultiFileSrcdoc(
+            {
+                workspaceId: "ws-kv-reload",
+                entryHtml: "<!doctype html><html><body></body></html>",
+                entryPath: "preview/index.html",
+                workspaceSeq: 1,
+                files: {},
+            },
+            1,
+            { marker: "OLD_VALUE" },
+        );
+        const bridgeMatch = /<script data-veles-error-bridge="true">([\s\S]*?)<\/script>/.exec(
+            reloadSrcdoc,
+        );
+        assert.ok(bridgeMatch?.[1]);
+        const mockWin: Record<string, unknown> = {
+            name: "",
+            innerWidth: 800,
+            innerHeight: 600,
+            addEventListener() {},
+            parent: { postMessage() {} },
+        };
+        const runBridge = new Function("window", "document", "parent", bridgeMatch![1]!);
+        runBridge(mockWin, { documentElement: { clientWidth: 800, clientHeight: 600 } }, mockWin.parent);
+        const veles1 = mockWin.veles as {
+            kv: { get(k: string): unknown; remove(k: string): void };
+        };
+        assert.equal(veles1.kv.get("marker"), "OLD_VALUE");
+        veles1.kv.remove("marker");
+        assert.equal(veles1.kv.get("marker"), null);
+        // Simulate iframe reload with same srcdoc (initialKv still has OLD_VALUE, window.name has __veles_kv__:ws-kv-reload:{})
+        runBridge(mockWin, { documentElement: { clientWidth: 800, clientHeight: 600 } }, mockWin.parent);
+        const velesAfterReload = mockWin.veles as {
+            kv: { get(k: string): unknown };
+        };
+        assert.equal(
+            velesAfterReload.kv.get("marker"),
+            null,
+            "Deleted KV entry must not reappear after reload",
+        );
+
+        // 9. Verify VelesAppClient.resolveApproval fences child completion and premature completed events until RPC response arrives
+        let clientListener = null as ((ev: { readonly data: unknown }) => void) | null;
+        let lastSentReqId = "";
+        const mockPort: WorkerPortLike = {
+            postMessage(msg: unknown) {
+                const m = msg as { requestId: string; request: { type: string } };
+                lastSentReqId = m.requestId;
+                if (m.request.type === "INIT_WORKSPACE") {
+                    clientListener?.({
+                        data: {
+                            channel: "veles:worker-port",
+                            kind: "RESPONSE",
+                            requestId: m.requestId,
+                            ok: true,
+                            snapshot: {
+                                workspaceId: "ws-fence",
+                                title: "Fence",
+                                leaseMode: "ReadWrite_Leader",
+                                headSeq: 2,
+                                activeRunId: "run-parent-approval",
+                                runState: "awaiting_approval",
+                                activeSessionId: "session-main",
+                                sessions: [],
+                                files: {},
+                                fileHashes: {},
+                                journal: [],
+                                pendingApproval: {
+                                    runId: "run-parent-approval",
+                                    operationId: "op-1",
+                                    toolCallId: "c-1",
+                                    toolName: "workspace.delete_file",
+                                    effectClass: "non_idempotent",
+                                    args: { path: "a.txt" },
+                                    assistantText: "",
+                                },
+                                interruptReason: null,
+                            },
+                        },
+                    });
+                }
+            },
+            addEventListener(_type, h) {
+                clientListener = h;
+            },
+            removeEventListener() {
+                clientListener = null;
+            },
+        };
+        const appClient = new VelesAppClient(mockPort);
+        await appClient.initWorkspace("Fence");
+        const approvalPromise = appClient.resolveApproval("run-parent-approval", true);
+        // Emit premature child and parent STATE_CHANGED: completed while RESOLVE_APPROVAL RPC is still pending
+        clientListener?.({
+            data: {
+                channel: "veles:worker-port",
+                kind: "EVENT",
+                eventType: "STATE_CHANGED",
+                runId: "sub-child-1",
+                state: "completed",
+            },
+        });
+        clientListener?.({
+            data: {
+                channel: "veles:worker-port",
+                kind: "EVENT",
+                eventType: "STATE_CHANGED",
+                runId: "run-parent-approval",
+                state: "completed",
+            },
+        });
+        assert.equal(
+            appClient.getStateView().snapshot?.runState,
+            "executing_tool",
+            "Snapshot runState must remain executing_tool while RESOLVE_APPROVAL RPC is pending",
+        );
+        clientListener?.({
+            data: {
+                channel: "veles:worker-port",
+                kind: "RESPONSE",
+                requestId: lastSentReqId,
+                ok: true,
+                snapshot: {
+                    workspaceId: "ws-fence",
+                    title: "Fence",
+                    leaseMode: "ReadWrite_Leader",
+                    headSeq: 4,
+                    activeRunId: "run-parent-approval",
+                    runState: "completed",
+                    activeSessionId: "session-main",
+                    sessions: [],
+                    files: { "preview/done.txt": "ok" },
+                    fileHashes: { "preview/done.txt": "12345678" },
+                    journal: [],
+                    pendingApproval: null,
+                    interruptReason: null,
+                },
+            },
+        });
+        const finalSnap = await approvalPromise;
+        assert.equal(finalSnap.runState, "completed");
+        assert.equal(finalSnap.files["preview/done.txt"], "ok");
+        appClient.dispose();
+
+        // 10. Verify direct web.fetch_url performs DNS destination validation before issuing HTTP requests
+        await assert.rejects(
+            () =>
+                tools.executeTool({
+                    runId: "r-dns-unresolvable",
+                    operationId: "op-dns-unresolvable",
+                    toolName: "web.fetch_url",
+                    effectClass: "pure_read",
+                    args: { url: "http://unresolvable-host-veles-probe.invalid/secret" },
+                }),
+            /ERR_FETCH_DNS_RESOLUTION_FAILED|ERR_FETCH_PRIVATE_HOST_BLOCKED/,
         );
     });
 });

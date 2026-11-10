@@ -219,6 +219,84 @@ describe("SYS-GATEWAY Ephemeral Gateway, Sandboxed Execution & Scenarios 2, 4, 8
       /ERR_GATEWAY_SANDBOX_ESCAPE/,
     );
     assert.equal(gateway.activeSandboxCount, 0);
+
+    // 2d. Verify allowNetwork: false blocks network requests while allowNetwork: true permits them
+    const { createServer } = await import("node:http");
+    const testServer = createServer((_req, res) => {
+      res.statusCode = 200;
+      res.end("GATEWAY_NET_OK");
+    });
+    await new Promise<void>((resolve) => testServer.listen(0, "127.0.0.1", () => resolve()));
+    const addr = testServer.address() as { port: number };
+    const netUrl = `http://127.0.0.1:${addr.port}/ping`;
+    try {
+      await assert.rejects(
+        async () => {
+          for await (const _ of gateway.executeToolStream({
+            protocolVersion: PROTOCOL_VERSION,
+            operationId: "op-net-denied",
+            runId: "run-net-denied",
+            operation: "tool.execute",
+            capabilityScope: {
+              allowedTools: ["sandbox.exec"],
+              allowNetwork: false,
+              writablePaths: [],
+            },
+            limits: { timeoutMs: 5000, maxOutputBytes: 4096 },
+            payload: {
+              toolName: "sandbox.exec",
+              effectClass: "pure_read",
+              host: "gateway",
+              args: {
+                argv: [
+                  process.execPath,
+                  "-e",
+                  `fetch(${JSON.stringify(netUrl)}).then(r => r.text()).then(t => console.log(t));`,
+                ],
+              },
+            },
+          })) {
+            // consume
+          }
+        },
+        /ERR_GATEWAY_SANDBOX_ESCAPE/,
+      );
+
+      const allowedNetEvents = [];
+      for await (const ev of gateway.executeToolStream({
+        protocolVersion: PROTOCOL_VERSION,
+        operationId: "op-net-allowed",
+        runId: "run-net-allowed",
+        operation: "tool.execute",
+        capabilityScope: {
+          allowedTools: ["sandbox.exec"],
+          allowNetwork: true,
+          writablePaths: [],
+        },
+        limits: { timeoutMs: 5000, maxOutputBytes: 4096 },
+        payload: {
+          toolName: "sandbox.exec",
+          effectClass: "pure_read",
+          host: "gateway",
+          args: {
+            argv: [
+              process.execPath,
+              "-e",
+              `fetch(${JSON.stringify(netUrl)}).then(r => r.text()).then(t => console.log(t));`,
+            ],
+          },
+        },
+      })) {
+        allowedNetEvents.push(ev);
+      }
+      const completedNet = allowedNetEvents.find(
+        (e) => e.event.stage === "COMPLETED",
+      );
+      assert.equal(completedNet?.outcome?.exitCode, 0);
+      assert.match(String(completedNet?.outcome?.outputText), /GATEWAY_NET_OK/);
+    } finally {
+      await new Promise<void>((resolve) => testServer.close(() => resolve()));
+    }
   });
 
   it("Scenario 4 (Gateway Reconnect vs. Gateway Restart): reconciles buffered result if alive, or interrupts if restarted", async () => {
