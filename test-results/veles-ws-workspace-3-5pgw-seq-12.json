@@ -1,0 +1,253 @@
+{
+  "archiveVersion": 1,
+  "exportedAtMs": 1794278732148,
+  "metadata": {
+    "workspaceId": "ws-workspace-3-5pgw",
+    "title": "Workspace 3",
+    "headSeq": 12,
+    "activeRunId": "run-1794278664606",
+    "runState": "completed",
+    "updatedAtMs": 1794278668613
+  },
+  "journal": [
+    {
+      "eventId": "run-1794278664606-ev-44-created",
+      "workspaceId": "ws-workspace-3-5pgw",
+      "runId": "run-1794278664606",
+      "seq": 1,
+      "type": "RunCreated",
+      "schemaVersion": 1,
+      "timestampMs": 1794278664615,
+      "relatedOperationId": null,
+      "committedState": "created",
+      "payload": {
+        "prompt": "calculate average time between eruptions \"https://github.com/gchoi/Dataset/blob/master/OldFaithful.csv\"",
+        "providerId": "openai",
+        "baseUrl": "https://api.openai.com/v1",
+        "model": "gpt-4o",
+        "sessionId": "session-main",
+        "allowedTools": [
+          "workspace.read_file",
+          "workspace.inspect_image",
+          "workspace.list_files",
+          "workspace.write_file",
+          "workspace.run_script",
+          "workspace.delete_file",
+          "web.fetch_url",
+          "web.search",
+          "image.generate",
+          "image.transform",
+          "agent.delegate",
+          "agent.spawn"
+        ]
+      }
+    },
+    {
+      "eventId": "run-1794278664606-ev-45-preparing",
+      "workspaceId": "ws-workspace-3-5pgw",
+      "runId": "run-1794278664606",
+      "seq": 2,
+      "type": "RunPreparing",
+      "schemaVersion": 1,
+      "timestampMs": 1794278664624,
+      "relatedOperationId": null,
+      "committedState": "preparing",
+      "payload": {
+        "providerId": "openai",
+        "model": "gpt-4o"
+      }
+    },
+    {
+      "eventId": "run-1794278664606-ev-46-inferring",
+      "workspaceId": "ws-workspace-3-5pgw",
+      "runId": "run-1794278664606",
+      "seq": 3,
+      "type": "CheckpointCommitted",
+      "schemaVersion": 1,
+      "timestampMs": 1794278664633,
+      "relatedOperationId": null,
+      "committedState": "inferring",
+      "payload": {
+        "providerId": "openai",
+        "model": "gpt-4o"
+      }
+    },
+    {
+      "eventId": "run-1794278664606-ev-47-inference-usage",
+      "workspaceId": "ws-workspace-3-5pgw",
+      "runId": "run-1794278664606",
+      "seq": 4,
+      "type": "CheckpointCommitted",
+      "schemaVersion": 1,
+      "timestampMs": 1794278665528,
+      "relatedOperationId": null,
+      "committedState": "inferring",
+      "payload": {
+        "inferenceUsage": {
+          "promptTokens": 954,
+          "completionTokens": 42,
+          "totalTokens": 996
+        }
+      }
+    },
+    {
+      "eventId": "run-1794278664606-ev-48-intent",
+      "workspaceId": "ws-workspace-3-5pgw",
+      "runId": "run-1794278664606",
+      "seq": 5,
+      "type": "ToolIntentLogged",
+      "schemaVersion": 1,
+      "timestampMs": 1794278665539,
+      "relatedOperationId": "run-1794278664606-op-48",
+      "committedState": "awaiting_tool",
+      "payload": {
+        "toolCallId": "call_aiDFKCs68osN9XhVKaIz6V35",
+        "toolName": "web.fetch_url",
+        "effectClass": "pure_read",
+        "args": {
+          "url": "https://github.com/gchoi/Dataset/blob/master/OldFaithful.csv",
+          "saveToPath": "assets/OldFaithful.csv"
+        },
+        "assistantText": ""
+      }
+    },
+    {
+      "eventId": "run-1794278664606-ev-49-dispatched",
+      "workspaceId": "ws-workspace-3-5pgw",
+      "runId": "run-1794278664606",
+      "seq": 6,
+      "type": "ToolDispatched",
+      "schemaVersion": 1,
+      "timestampMs": 1794278665547,
+      "relatedOperationId": "run-1794278664606-op-48",
+      "committedState": "executing_tool",
+      "payload": {
+        "toolCallId": "call_aiDFKCs68osN9XhVKaIz6V35",
+        "toolName": "web.fetch_url",
+        "effectClass": "pure_read",
+        "gatewayInstanceId": "browser-local-v1"
+      }
+    },
+    {
+      "eventId": "run-1794278664606-ev-50-result",
+      "workspaceId": "ws-workspace-3-5pgw",
+      "runId": "run-1794278664606",
+      "seq": 7,
+      "type": "ToolResultCommitted",
+      "schemaVersion": 1,
+      "timestampMs": 1794278665758,
+      "relatedOperationId": "run-1794278664606-op-48",
+      "committedState": "inferring",
+      "payload": {
+        "toolCallId": "call_aiDFKCs68osN9XhVKaIz6V35",
+        "toolName": "web.fetch_url",
+        "outputText": "Saved 2551 chars (274 lines) from https://raw.githubusercontent.com/gchoi/Dataset/master/OldFaithful.csv to 'assets/OldFaithful.csv'.\nPreview (first 20 lines):\nTimeEruption,TimeWaiting\n3.6,79\n1.8,54\n3.333,74\n2.283,62\n4.533,85\n2.883,55\n4.7,88\n3.6,85\n1.95,51\n4.35,85\n1.833,54\n3.917,84\n4.2,78\n1.75,47\n4.7,83\n2.167,52\n1.75,62\n4.8,84\n1.6,52",
+        "gatewayInstanceId": "browser-local-v1",
+        "observedFileHashes": {
+          "assets/OldFaithful.csv": "032ec9b75f0f4a49b482206286dd3fbc8809db27accb4c17f43cc7ed73673e98"
+        }
+      }
+    },
+    {
+      "eventId": "run-1794278664606-ev-51-inference-usage",
+      "workspaceId": "ws-workspace-3-5pgw",
+      "runId": "run-1794278664606",
+      "seq": 8,
+      "type": "CheckpointCommitted",
+      "schemaVersion": 1,
+      "timestampMs": 1794278667827,
+      "relatedOperationId": null,
+      "committedState": "inferring",
+      "payload": {
+        "inferenceUsage": {
+          "promptTokens": 1181,
+          "completionTokens": 153,
+          "totalTokens": 1334
+        }
+      }
+    },
+    {
+      "eventId": "run-1794278664606-ev-52-intent",
+      "workspaceId": "ws-workspace-3-5pgw",
+      "runId": "run-1794278664606",
+      "seq": 9,
+      "type": "ToolIntentLogged",
+      "schemaVersion": 1,
+      "timestampMs": 1794278667836,
+      "relatedOperationId": "run-1794278664606-op-52",
+      "committedState": "awaiting_tool",
+      "payload": {
+        "toolCallId": "call_oZ8FDlQzQ8szyvjKuizp1LdS",
+        "toolName": "workspace.run_script",
+        "effectClass": "idempotent_write",
+        "args": {
+          "code": "const csv = readFile('assets/OldFaithful.csv');\nconst lines = csv.split('\\n').slice(1); // Skip header\nlet totalWaitingTime = 0;\nlet eruptionCount = 0;\n\nlines.forEach(line => {\n    const [eruption, waiting] = line.split(',').map(parseFloat);\n    if (!isNaN(waiting)) {\n        totalWaitingTime += waiting;\n        eruptionCount++;\n    }\n});\n\nconst averageWaitingTime = (eruptionCount > 0) ? (totalWaitingTime / eruptionCount) : 0;\nreturn averageWaitingTime;"
+        },
+        "assistantText": ""
+      }
+    },
+    {
+      "eventId": "run-1794278664606-ev-53-dispatched",
+      "workspaceId": "ws-workspace-3-5pgw",
+      "runId": "run-1794278664606",
+      "seq": 10,
+      "type": "ToolDispatched",
+      "schemaVersion": 1,
+      "timestampMs": 1794278667851,
+      "relatedOperationId": "run-1794278664606-op-52",
+      "committedState": "executing_tool",
+      "payload": {
+        "toolCallId": "call_oZ8FDlQzQ8szyvjKuizp1LdS",
+        "toolName": "workspace.run_script",
+        "effectClass": "idempotent_write",
+        "gatewayInstanceId": "browser-local-v1"
+      }
+    },
+    {
+      "eventId": "run-1794278664606-ev-54-result",
+      "workspaceId": "ws-workspace-3-5pgw",
+      "runId": "run-1794278664606",
+      "seq": 11,
+      "type": "ToolResultCommitted",
+      "schemaVersion": 1,
+      "timestampMs": 1794278667861,
+      "relatedOperationId": "run-1794278664606-op-52",
+      "committedState": "inferring",
+      "payload": {
+        "toolCallId": "call_oZ8FDlQzQ8szyvjKuizp1LdS",
+        "toolName": "workspace.run_script",
+        "outputText": "70.8970588235294",
+        "gatewayInstanceId": "browser-local-v1"
+      }
+    },
+    {
+      "eventId": "run-1794278664606-ev-55-completed",
+      "workspaceId": "ws-workspace-3-5pgw",
+      "runId": "run-1794278664606",
+      "seq": 12,
+      "type": "RunCompleted",
+      "schemaVersion": 1,
+      "timestampMs": 1794278668613,
+      "relatedOperationId": null,
+      "committedState": "completed",
+      "payload": {
+        "assistantText": "The average time between eruptions for the Old Faithful dataset is approximately 70.9 minutes.",
+        "providerId": "openai",
+        "model": "gpt-4o",
+        "durationMs": 3997,
+        "usage": {
+          "promptTokens": 3486,
+          "completionTokens": 216,
+          "totalTokens": 3702
+        },
+        "sessionId": "session-main"
+      }
+    }
+  ],
+  "fileTree": {
+    "assets/OldFaithful.csv": "032ec9b75f0f4a49b482206286dd3fbc8809db27accb4c17f43cc7ed73673e98"
+  },
+  "blobsBase64": {
+    "032ec9b75f0f4a49b482206286dd3fbc8809db27accb4c17f43cc7ed73673e98": "VGltZUVydXB0aW9uLFRpbWVXYWl0aW5nDQozLjYsNzkNCjEuOCw1NA0KMy4zMzMsNzQNCjIuMjgzLDYyDQo0LjUzMyw4NQ0KMi44ODMsNTUNCjQuNyw4OA0KMy42LDg1DQoxLjk1LDUxDQo0LjM1LDg1DQoxLjgzMyw1NA0KMy45MTcsODQNCjQuMiw3OA0KMS43NSw0Nw0KNC43LDgzDQoyLjE2Nyw1Mg0KMS43NSw2Mg0KNC44LDg0DQoxLjYsNTINCjQuMjUsNzkNCjEuOCw1MQ0KMS43NSw0Nw0KMy40NSw3OA0KMy4wNjcsNjkNCjQuNTMzLDc0DQozLjYsODMNCjEuOTY3LDU1DQo0LjA4Myw3Ng0KMy44NSw3OA0KNC40MzMsNzkNCjQuMyw3Mw0KNC40NjcsNzcNCjMuMzY3LDY2DQo0LjAzMyw4MA0KMy44MzMsNzQNCjIuMDE3LDUyDQoxLjg2Nyw0OA0KNC44MzMsODANCjEuODMzLDU5DQo0Ljc4Myw5MA0KNC4zNSw4MA0KMS44ODMsNTgNCjQuNTY3LDg0DQoxLjc1LDU4DQo0LjUzMyw3Mw0KMy4zMTcsODMNCjMuODMzLDY0DQoyLjEsNTMNCjQuNjMzLDgyDQoyLDU5DQo0LjgsNzUNCjQuNzE2LDkwDQoxLjgzMyw1NA0KNC44MzMsODANCjEuNzMzLDU0DQo0Ljg4Myw4Mw0KMy43MTcsNzENCjEuNjY3LDY0DQo0LjU2Nyw3Nw0KNC4zMTcsODENCjIuMjMzLDU5DQo0LjUsODQNCjEuNzUsNDgNCjQuOCw4Mg0KMS44MTcsNjANCjQuNCw5Mg0KNC4xNjcsNzgNCjQuNyw3OA0KMi4wNjcsNjUNCjQuNyw3Mw0KNC4wMzMsODINCjEuOTY3LDU2DQo0LjUsNzkNCjQsNzENCjEuOTgzLDYyDQo1LjA2Nyw3Ng0KMi4wMTcsNjANCjQuNTY3LDc4DQozLjg4Myw3Ng0KMy42LDgzDQo0LjEzMyw3NQ0KNC4zMzMsODINCjQuMSw3MA0KMi42MzMsNjUNCjQuMDY3LDczDQo0LjkzMyw4OA0KMy45NSw3Ng0KNC41MTcsODANCjIuMTY3LDQ4DQo0LDg2DQoyLjIsNjANCjQuMzMzLDkwDQoxLjg2Nyw1MA0KNC44MTcsNzgNCjEuODMzLDYzDQo0LjMsNzINCjQuNjY3LDg0DQozLjc1LDc1DQoxLjg2Nyw1MQ0KNC45LDgyDQoyLjQ4Myw2Mg0KNC4zNjcsODgNCjIuMSw0OQ0KNC41LDgzDQo0LjA1LDgxDQoxLjg2Nyw0Nw0KNC43LDg0DQoxLjc4Myw1Mg0KNC44NSw4Ng0KMy42ODMsODENCjQuNzMzLDc1DQoyLjMsNTkNCjQuOSw4OQ0KNC40MTcsNzkNCjEuNyw1OQ0KNC42MzMsODENCjIuMzE3LDUwDQo0LjYsODUNCjEuODE3LDU5DQo0LjQxNyw4Nw0KMi42MTcsNTMNCjQuMDY3LDY5DQo0LjI1LDc3DQoxLjk2Nyw1Ng0KNC42LDg4DQozLjc2Nyw4MQ0KMS45MTcsNDUNCjQuNSw4Mg0KMi4yNjcsNTUNCjQuNjUsOTANCjEuODY3LDQ1DQo0LjE2Nyw4Mw0KMi44LDU2DQo0LjMzMyw4OQ0KMS44MzMsNDYNCjQuMzgzLDgyDQoxLjg4Myw1MQ0KNC45MzMsODYNCjIuMDMzLDUzDQozLjczMyw3OQ0KNC4yMzMsODENCjIuMjMzLDYwDQo0LjUzMyw4Mg0KNC44MTcsNzcNCjQuMzMzLDc2DQoxLjk4Myw1OQ0KNC42MzMsODANCjIuMDE3LDQ5DQo1LjEsOTYNCjEuOCw1Mw0KNS4wMzMsNzcNCjQsNzcNCjIuNCw2NQ0KNC42LDgxDQozLjU2Nyw3MQ0KNCw3MA0KNC41LDgxDQo0LjA4Myw5Mw0KMS44LDUzDQozLjk2Nyw4OQ0KMi4yLDQ1DQo0LjE1LDg2DQoyLDU4DQozLjgzMyw3OA0KMy41LDY2DQo0LjU4Myw3Ng0KMi4zNjcsNjMNCjUsODgNCjEuOTMzLDUyDQo0LjYxNyw5Mw0KMS45MTcsNDkNCjIuMDgzLDU3DQo0LjU4Myw3Nw0KMy4zMzMsNjgNCjQuMTY3LDgxDQo0LjMzMyw4MQ0KNC41LDczDQoyLjQxNyw1MA0KNCw4NQ0KNC4xNjcsNzQNCjEuODgzLDU1DQo0LjU4Myw3Nw0KNC4yNSw4Mw0KMy43NjcsODMNCjIuMDMzLDUxDQo0LjQzMyw3OA0KNC4wODMsODQNCjEuODMzLDQ2DQo0LjQxNyw4Mw0KMi4xODMsNTUNCjQuOCw4MQ0KMS44MzMsNTcNCjQuOCw3Ng0KNC4xLDg0DQozLjk2Niw3Nw0KNC4yMzMsODENCjMuNSw4Nw0KNC4zNjYsNzcNCjIuMjUsNTENCjQuNjY3LDc4DQoyLjEsNjANCjQuMzUsODINCjQuMTMzLDkxDQoxLjg2Nyw1Mw0KNC42LDc4DQoxLjc4Myw0Ng0KNC4zNjcsNzcNCjMuODUsODQNCjEuOTMzLDQ5DQo0LjUsODMNCjIuMzgzLDcxDQo0LjcsODANCjEuODY3LDQ5DQozLjgzMyw3NQ0KMy40MTcsNjQNCjQuMjMzLDc2DQoyLjQsNTMNCjQuOCw5NA0KMiw1NQ0KNC4xNSw3Ng0KMS44NjcsNTANCjQuMjY3LDgyDQoxLjc1LDU0DQo0LjQ4Myw3NQ0KNCw3OA0KNC4xMTcsNzkNCjQuMDgzLDc4DQo0LjI2Nyw3OA0KMy45MTcsNzANCjQuNTUsNzkNCjQuMDgzLDcwDQoyLjQxNyw1NA0KNC4xODMsODYNCjIuMjE3LDUwDQo0LjQ1LDkwDQoxLjg4Myw1NA0KMS44NSw1NA0KNC4yODMsNzcNCjMuOTUsNzkNCjIuMzMzLDY0DQo0LjE1LDc1DQoyLjM1LDQ3DQo0LjkzMyw4Ng0KMi45LDYzDQo0LjU4Myw4NQ0KMy44MzMsODINCjIuMDgzLDU3DQo0LjM2Nyw4Mg0KMi4xMzMsNjcNCjQuMzUsNzQNCjIuMiw1NA0KNC40NSw4Mw0KMy41NjcsNzMNCjQuNSw3Mw0KNC4xNSw4OA0KMy44MTcsODANCjMuOTE3LDcxDQo0LjQ1LDgzDQoyLDU2DQo0LjI4Myw3OQ0KNC43NjcsNzgNCjQuNTMzLDg0DQoxLjg1LDU4DQo0LjI1LDgzDQoxLjk4Myw0Mw0KMi4yNSw2MA0KNC43NSw3NQ0KNC4xMTcsODENCjIuMTUsNDYNCjQuNDE3LDkwDQoxLjgxNyw0Ng0KNC40NjcsNzQNCg=="
+  }
+}
