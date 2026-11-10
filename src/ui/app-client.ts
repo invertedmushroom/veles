@@ -253,6 +253,15 @@ export class VelesAppClient {
     runId: RunId,
     approved: boolean,
   ): Promise<WorkspaceStateSnapshot> {
+    this.lastError = null;
+    if (this.snapshot) {
+      this.snapshot = {
+        ...this.snapshot,
+        pendingApproval: null,
+        runState: approved ? "executing_tool" : "inferring",
+      };
+      this.notifyListeners();
+    }
     const res = await this.sendRequest({
       type: "RESOLVE_APPROVAL",
       runId,
@@ -266,6 +275,15 @@ export class VelesAppClient {
     runId: RunId,
     resolution: "mark_succeeded" | "retry_anyway" | "cancel_run",
   ): Promise<WorkspaceStateSnapshot> {
+    this.lastError = null;
+    if (this.snapshot) {
+      this.snapshot = {
+        ...this.snapshot,
+        interruptReason: null,
+        runState: resolution === "cancel_run" ? "cancelled" : "inferring",
+      };
+      this.notifyListeners();
+    }
     const res = await this.sendRequest({
       type: "RESOLVE_UNCERTAIN_TOOL",
       runId,
@@ -440,12 +458,26 @@ export class VelesAppClient {
       return;
     }
 
+    this.applyWorkerEvent(raw);
+    this.notifyListeners();
+  }
+
+  private applyWorkerEvent(
+    raw: Extract<WorkerToUiMessage, { kind: "EVENT" }>,
+  ): void {
     if (raw.eventType === "STREAM_DELTA") {
       const delta =
         typeof raw.detail?.deltaText === "string" ? raw.detail.deltaText : "";
       this.streamingDraftText += delta;
+      return;
     }
-    this.notifyListeners();
+    if (raw.eventType === "STATE_CHANGED" && this.snapshot && raw.state) {
+      this.snapshot = {
+        ...this.snapshot,
+        runState: raw.state,
+        ...(raw.state !== "awaiting_approval" ? { pendingApproval: null } : {}),
+      };
+    }
   }
 
   private assertNotDisposed(): void {

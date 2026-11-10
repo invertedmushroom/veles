@@ -21,6 +21,8 @@ import type {
 import type { AppClientStateView, VelesAppClient } from "./app-client.ts";
 import {
   PreviewSandboxHost,
+  pickDefaultWorkspaceFile,
+  resolvePreviewEntryPath,
   type MessageEventLike,
   type PreviewRuntimeDiagnostic,
   type SandboxEnvironmentLike,
@@ -1442,6 +1444,44 @@ function RightArtifactAndPreviewPane({
   );
 }
 
+const LAST_WORKSPACE_STORAGE_KEY = "veles:activeWorkspaceId";
+
+function saveLastActiveWorkspaceId(workspaceId: string): void {
+  try {
+    window.localStorage?.setItem(LAST_WORKSPACE_STORAGE_KEY, workspaceId);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function readLastActiveWorkspaceId(): string | null {
+  try {
+    return window.localStorage?.getItem(LAST_WORKSPACE_STORAGE_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function syncInitialWorkspaceSelection(
+  client: VelesAppClient,
+  snap: WorkspaceStateSnapshot,
+  onResolved: (s: WorkspaceStateSnapshot) => void,
+): void {
+  const savedId = readLastActiveWorkspaceId();
+  const target =
+    savedId && snap.leaseMode !== "ReadOnly_Observer"
+      ? snap.workspaces?.find((w) => w.workspaceId === savedId)
+      : undefined;
+  if (target && target.workspaceId !== snap.workspaceId) {
+    void client
+      .switchWorkspace(target.workspaceId, target.title)
+      .then(onResolved)
+      .catch(() => onResolved(snap));
+    return;
+  }
+  onResolved(snap);
+}
+
 export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient }) {
   const [view, setView] = useState<AppClientStateView>(() => client.getStateView());
   const [selectedFile, setSelectedFile] = useState<string | null>("index.html");
@@ -1468,14 +1508,19 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   usePreviewSensorBridge(sandboxHostRef, sensorsEnabled);
 
   const resetLocalWorkspaceView = (nextSnap?: WorkspaceStateSnapshot) => {
-    const firstFile = nextSnap ? (Object.keys(nextSnap.files)[0] ?? null) : null;
+    if (nextSnap) {
+      saveLastActiveWorkspaceId(nextSnap.workspaceId);
+    }
+    const firstFile = nextSnap ? pickDefaultWorkspaceFile(nextSnap.files) : null;
     setSelectedFile(firstFile);
     setSelectedRecord(null);
     setDiagnostics([]);
-    setPreviewGen(0);
-    mountedPreviewRef.current = null;
-    if (!firstFile && iframeHostContainerRef.current) {
-      iframeHostContainerRef.current.innerHTML = "";
+    if (!firstFile) {
+      setPreviewGen(0);
+      mountedPreviewRef.current = null;
+      if (iframeHostContainerRef.current) {
+        iframeHostContainerRef.current.innerHTML = "";
+      }
     }
   };
 
@@ -1484,9 +1529,13 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
       setView({ ...nextView });
     });
     void client.initWorkspace("Alpha").then((snap) => {
-      if (Object.keys(snap.files).length > 0 && !selectedFile) {
-        setSelectedFile(Object.keys(snap.files)[0] ?? null);
-      }
+      syncInitialWorkspaceSelection(client, snap, (resolvedSnap) => {
+        saveLastActiveWorkspaceId(resolvedSnap.workspaceId);
+        const preferred = pickDefaultWorkspaceFile(resolvedSnap.files);
+        if (preferred) {
+          setSelectedFile(preferred);
+        }
+      });
     });
     void navigator.storage?.persisted?.().then(setPersisted).catch(() => {});
     return () => {
@@ -1498,21 +1547,17 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   const mountPreviewNow = () => {
     const container = iframeHostContainerRef.current;
     if (!container || !view.snapshot) return;
-    if (!sandboxHostRef.current) {
+    if (!sandboxHostRef.current || sandboxHostRef.current.isDisposed) {
       sandboxHostRef.current = new PreviewSandboxHost(
         createDomSandboxEnvironment(() => iframeHostContainerRef.current),
         (diag) => setDiagnostics((prev) => [...prev, diag]),
       );
       sandboxHostRef.current.setSensorsEnabled(sensorsEnabled);
     }
-    const isPreviewable = (p: string) =>
-      /\.(html|svg|png|jpe?g|webp|gif)$/i.test(p);
-    const candidateEntry =
-      selectedFile &&
-      isPreviewable(selectedFile) &&
-      view.snapshot.files[selectedFile] !== undefined
-        ? selectedFile
-        : "index.html";
+    const candidateEntry = resolvePreviewEntryPath(
+      view.snapshot.files,
+      selectedFile,
+    );
     setDiagnostics([]);
     const gen = client.mountWorkspacePreview(
       sandboxHostRef.current,
@@ -1532,17 +1577,25 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     .map(([k, v]) => `${k}:${v}`)
     .join("|")}`;
   useEffect(() => {
-    if (hasRenderableEntry && workspaceAssetsSignature) {
-      mountPreviewNow();
-    } else if (iframeHostContainerRef.current) {
-      mountedPreviewRef.current = null;
-      iframeHostContainerRef.current.innerHTML = "";
+    if (!hasRenderableEntry || !workspaceAssetsSignature) {
+      if (iframeHostContainerRef.current) {
+        mountedPreviewRef.current = null;
+        iframeHostContainerRef.current.innerHTML = "";
+      }
+      return;
     }
-  }, [hasRenderableEntry, workspaceAssetsSignature, selectedFile]);
+    if (rightTab !== "preview") {
+      return;
+    }
+    mountPreviewNow();
+  }, [hasRenderableEntry, workspaceAssetsSignature, selectedFile, rightTab]);
 
   const snap = view.snapshot;
   const isObserver = snap?.leaseMode === "ReadOnly_Observer";
-  const activeFilePath = selectedFile ?? Object.keys(snap?.files ?? {})[0] ?? null;
+  const activeFilePath =
+    (selectedFile && snap?.files[selectedFile] !== undefined
+      ? selectedFile
+      : null) ?? (snap ? pickDefaultWorkspaceFile(snap.files) : null);
   const activeFileContent = activeFilePath ? snap?.files[activeFilePath] : null;
   const activeFileHash = activeFilePath ? snap?.fileHashes[activeFilePath] : null;
   const latestPreviewError = [...diagnostics]

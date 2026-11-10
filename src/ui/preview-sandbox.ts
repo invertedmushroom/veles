@@ -53,6 +53,40 @@ export interface PreviewArtifactBundle {
   readonly files: Readonly<Record<string, string>>;
 }
 
+export function pickDefaultWorkspaceFile(
+  files: Readonly<Record<string, string>>,
+): string | null {
+  if (files["preview/index.html"] !== undefined) return "preview/index.html";
+  if (files["index.html"] !== undefined) return "index.html";
+  const paths = Object.keys(files);
+  return paths.find((p) => /\.html$/i.test(p)) ?? paths[0] ?? null;
+}
+
+export function resolvePreviewEntryPath(
+  files: Readonly<Record<string, string>>,
+  selectedFile: string | null,
+): string {
+  if (
+    selectedFile &&
+    files[selectedFile] !== undefined &&
+    /\.html$/i.test(selectedFile)
+  ) {
+    return selectedFile;
+  }
+  const defaultFile = pickDefaultWorkspaceFile(files);
+  if (defaultFile && /\.html$/i.test(defaultFile)) {
+    return defaultFile;
+  }
+  if (
+    selectedFile &&
+    files[selectedFile] !== undefined &&
+    /\.(svg|png|jpe?g|webp|gif)$/i.test(selectedFile)
+  ) {
+    return selectedFile;
+  }
+  return defaultFile ?? "index.html";
+}
+
 function normalizeAssetPath(rawRef: string, baseDir: string): string {
   const clean = rawRef.split(/[?#]/)[0]!.trim().replace(/^\.\/+/, "").replace(/^\/+/, "");
   const combined = baseDir ? `${baseDir}/${clean}` : clean;
@@ -137,6 +171,26 @@ function buildErrorBridgeScript(
 ): string {
   return `<script data-veles-error-bridge="true">
 (function() {
+  var _origW = Object.getOwnPropertyDescriptor(window, "innerWidth");
+  var _origH = Object.getOwnPropertyDescriptor(window, "innerHeight");
+  if (_origW && typeof _origW.get === "function") {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      get: function() {
+        var w = _origW.get.call(window);
+        return w > 0 ? w : (document.documentElement && document.documentElement.clientWidth) || 800;
+      }
+    });
+  }
+  if (_origH && typeof _origH.get === "function") {
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      get: function() {
+        var h = _origH.get.call(window);
+        return h > 0 ? h : (document.documentElement && document.documentElement.clientHeight) || 600;
+      }
+    });
+  }
   var _kv = Object.create(null);
   var _sensorListeners = [];
   var _latestSensor = { tiltX: 0, tiltY: 0, accelX: 0, accelY: 0, accelZ: 0, pointerX: 0, pointerY: 0, timestampMs: 0 };

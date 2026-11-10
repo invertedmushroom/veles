@@ -1443,6 +1443,7 @@ export class AgentKernelRuntime {
         gatewayInstanceId: this.toolAdapter.currentGatewayInstanceId,
       },
     });
+    this.emit({ type: "STATE_CHANGED", runId, state: "executing_tool" });
 
     const outcome = await this.executeToolWithSafeFallback({
       runId,
@@ -1474,6 +1475,7 @@ export class AgentKernelRuntime {
       },
       fileUpdates: outcome.fileUpdates,
     });
+    this.emit({ type: "STATE_CHANGED", runId, state: "inferring" });
     return "inferring";
   }
 

@@ -29,10 +29,17 @@ import {
     createSubagentTools,
     normalizePublicFetchUrl,
 } from "../src/kernel/tools.ts";
-import type { ServiceCapabilitiesConfigSpec } from "../src/protocol/types.ts";
+import { KernelWorkerHost } from "../src/kernel/worker-host.ts";
+import type {
+    ServiceCapabilitiesConfigSpec,
+    WorkerPortLike,
+} from "../src/protocol/types.ts";
+import { VelesAppClient } from "../src/ui/app-client.ts";
 import {
     compileMultiFileSrcdoc,
+    pickDefaultWorkspaceFile,
     PreviewSandboxHost,
+    resolvePreviewEntryPath,
     type MessageEventLike,
     type PreviewRuntimeDiagnostic,
     type SandboxEnvironmentLike,
@@ -930,5 +937,143 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         } finally {
             globalThis.fetch = originalFetch;
         }
+    });
+
+    it("optimistically clears pendingApproval during slow multi-tool batches and guards preview entry/viewport sizing", async () => {
+        // 1. Verify pickDefaultWorkspaceFile and resolvePreviewEntryPath prioritize preview/index.html over assets/*
+        const ws5Files = {
+            "assets/block.png": "data:image/png;base64,AAA",
+            "assets/mario.png": "data:image/png;base64,BBB",
+            "preview/index.html": "<!doctype html><canvas id='gameCanvas'></canvas><script src='script.js'></script>",
+            "preview/script.js": "canvas.width = window.innerWidth; canvas.height = window.innerHeight * 0.9;",
+        };
+        assert.equal(pickDefaultWorkspaceFile(ws5Files), "preview/index.html");
+        assert.equal(resolvePreviewEntryPath(ws5Files, "assets/block.png"), "preview/index.html");
+        assert.equal(
+            resolvePreviewEntryPath({ "assets/image-100.jpg": "data:image/jpeg;base64,CCC" }, "assets/image-100.jpg"),
+            "assets/image-100.jpg",
+        );
+
+        // 2. Verify compileMultiFileSrcdoc injects non-zero window.innerWidth/innerHeight fallback guard
+        const ws4Srcdoc = compileMultiFileSrcdoc({
+            entryHtml: ws5Files["preview/index.html"],
+            entryPath: "preview/index.html",
+            workspaceSeq: 31,
+            files: ws5Files,
+        });
+        assert.ok(ws4Srcdoc.includes('Object.defineProperty(window, "innerWidth"'));
+        assert.ok(ws4Srcdoc.includes('Object.defineProperty(window, "innerHeight"'));
+
+        // 3. Verify VelesAppClient.resolveApproval optimistically clears pendingApproval before slow follow-up tools finish
+        const { store } = await createSliceWorkspace("ws-approval-race");
+        await store.writeWorkspaceFile("assets/image-100-color.jpg", "old-image");
+
+        let resolveSlowTransform = null as (() => void) | null;
+        const slowTransformPromise = new Promise<void>((res) => {
+            resolveSlowTransform = res;
+        });
+
+        let round = 0;
+        const inf: InferenceAdapter = {
+            async *streamChat(): AsyncIterable<NormalizedStreamChunk> {
+                round += 1;
+                if (round === 1) {
+                    yield {
+                        providerId: "openai",
+                        model: "gpt-4o",
+                        deltaText: "Deleting old image and transforming...",
+                        toolCalls: [
+                            {
+                                id: "call_del_1",
+                                name: "workspace.delete_file",
+                                argumentsJson: JSON.stringify({ path: "assets/image-100-color.jpg" }),
+                            },
+                            {
+                                id: "call_slow_2",
+                                name: "workspace.write_file",
+                                argumentsJson: JSON.stringify({ path: "assets/image-100-color.jpg", content: "new-image" }),
+                            },
+                        ],
+                        usage: null,
+                        finishReason: "tool_calls",
+                    };
+                    return;
+                }
+                yield {
+                    providerId: "openai",
+                    model: "gpt-4o",
+                    deltaText: "Done!",
+                    toolCalls: [],
+                    usage: null,
+                    finishReason: "stop",
+                };
+            },
+        };
+
+        const baseTools = new BrowserToolRegistry(store);
+        const slowAdapter = {
+            currentGatewayInstanceId: "gw-race-1",
+            async executeTool(req: Parameters<typeof baseTools.executeTool>[0]) {
+                if (req.toolName === "workspace.write_file") {
+                    await slowTransformPromise;
+                }
+                return baseTools.executeTool(req);
+            },
+            async queryOperationStatus() {
+                return { completed: false };
+            },
+        };
+        const runtime = new AgentKernelRuntime(store, inf, slowAdapter, baseTools.getToolDefinitions());
+
+        const uiListeners = new Set<(ev: { readonly data: unknown }) => void>();
+        const workerListeners = new Set<(ev: { readonly data: unknown }) => void>();
+        const uiPort: WorkerPortLike = {
+            postMessage(msg) {
+                for (const l of workerListeners) l({ data: msg });
+            },
+            addEventListener(_t, h) {
+                uiListeners.add(h);
+            },
+            removeEventListener(_t, h) {
+                uiListeners.delete(h);
+            },
+        };
+        const workerPort: WorkerPortLike = {
+            postMessage(msg) {
+                for (const l of uiListeners) l({ data: msg });
+            },
+            addEventListener(_t, h) {
+                workerListeners.add(h);
+            },
+            removeEventListener(_t, h) {
+                workerListeners.delete(h);
+            },
+        };
+
+        const workerHost = new KernelWorkerHost(store, runtime, workerPort);
+        const client = new VelesAppClient(uiPort, TEST_CONFIG);
+        await client.initWorkspace("Workspace 2");
+
+        const snapPaused = await client.startRun("run-race-1", "delete and regenerate");
+        assert.equal(snapPaused.runState, "awaiting_approval");
+        assert.ok(snapPaused.pendingApproval !== null);
+
+        // Start resolveApproval without awaiting yet (simulating the 22s DALL-E wait)
+        const approvalPromise = client.resolveApproval("run-race-1", true);
+
+        // Immediately after clicking Approve, pendingApproval MUST be null and runState MUST be executing_tool
+        const immediateView = client.getStateView();
+        assert.equal(immediateView.snapshot?.pendingApproval, null);
+        assert.equal(immediateView.snapshot?.runState, "executing_tool");
+
+        // Unblock the slow follow-up tool and verify clean completion
+        resolveSlowTransform?.();
+        const finalSnap = await approvalPromise;
+        assert.equal(finalSnap.runState, "completed");
+        assert.equal(finalSnap.pendingApproval, null);
+        assert.equal(finalSnap.files["assets/image-100-color.jpg"], "data:image/jpeg;base64,bmV3LWltYWdl");
+
+        client.dispose();
+        workerHost.dispose();
     });
 });
