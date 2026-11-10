@@ -300,11 +300,74 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
                 }),
             ]);
             assert.equal(result.source, "tier0_deterministic");
+            assert.equal(result.fallbackReason, "timeout");
             assert.equal(result.profiles[0]?.id, "preview-debugger");
             assert.equal(classifierSignal?.aborted, true);
         } finally {
             clearTimeout(watchdog);
         }
+    });
+
+    it("routes vector, raster, app, diagram, and article tasks without adding unrelated game guidance", () => {
+        const router = new VelesHarnessRouter();
+        const cases: readonly [string, readonly string[], readonly string[]][] = [
+            ["create 4 images of a horse and then create simple horse tinder app", [], ["raster-image-designer", "preview-app-builder"]],
+            ['change the color of the subject on this picture "https://github.com/yavuzceliker/sample-images/blob/main/docs/image-100.jpg"', [], ["raster-image-designer"]],
+            ["Edit assets/mark.svg to simplify its paths", ["assets/mark.svg"], ["svg-multimodal-designer"]],
+            ["Draw an SVG architecture diagram", [], ["diagram-design", "svg-multimodal-designer"]],
+            ["Write a technical article with architecture diagrams explaining transactions", [], ["concept-article", "diagram-design"]],
+            ["Use concept-article for an explanation of browser storage", [], ["concept-article"]],
+            ["Create an interactive explanation with a scatter plot", [], ["concept-article", "data-script-compute"]],
+            ["Fix the form in preview/index.html", ["preview/index.html"], ["preview-debugger", "preview-app-builder"]],
+            ["Build a playable Mario game with keyboard controls", [], ["canvas-game-builder"]],
+            ["Correct this paragraph", [], []],
+        ];
+        for (const [prompt, paths, expected] of cases) {
+            assert.deepEqual(router.selectTier0Capsules(prompt, paths).map((p) => p.id), expected, prompt);
+        }
+    });
+
+    it("exports each inference round's classifier source and fallback without service credentials", async () => {
+        const { store } = await createSliceWorkspace("ws-routing-evidence");
+        const tools = new BrowserToolRegistry(store);
+        let rounds = 0;
+        let classified = 0;
+        const inference: InferenceAdapter = {
+            async *streamChat(req) {
+                rounds += 1;
+                assert.match(String(req.messages[0]?.content), /Editable SVG & Vector Designer/);
+                assert.doesNotMatch(String(req.messages[0]?.content), /HTML5 Canvas & Game Builder/);
+                yield {
+                    providerId: req.config.providerId, model: req.config.model,
+                    deltaText: "Done", usage: null, finishReason: rounds === 1 ? "tool_calls" : "stop",
+                    toolCalls: rounds === 1 ? [{
+                        id: "save-vector", name: "workspace.write_file",
+                        argumentsJson: JSON.stringify({ path: "assets/mark.svg", content: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"/>' }),
+                    }] : [],
+                };
+            },
+        };
+        const runtime = new AgentKernelRuntime(store, inference, tools, tools.getToolDefinitions(), {
+            classifier: async () => ++classified === 1
+                ? { status: "matched", specialistIds: ["svg-multimodal-designer"] }
+                : { status: "undecided", reason: "below_threshold" },
+        });
+        runtime.setServiceConfig({
+            ...runtime.getServiceConfig(),
+            decision: { mode: "typesafe", endpointUrl: "https://api.typesafe.ai/v1/systemone", model: "jev-1.14.0", apiKey: "private-test-credential" },
+        });
+        assert.equal(await runtime.startRun("run-vector", "Create an editable SVG logo", TEST_CONFIG, {
+            sessionId: "session-main", allowedTools: ["workspace.write_file"], unrestrictedTools: false,
+        }), "completed");
+        const exported = await store.exportWorkspaceBundle();
+        const routing = exported.journal.filter((r) => r.payload.harnessRouting).map((r) => r.payload.harnessRouting);
+        assert.deepEqual(routing, [
+            { source: "tier1_classifier", specialistIds: ["svg-multimodal-designer"], configuredMode: "typesafe" },
+            { source: "tier0_deterministic", specialistIds: ["svg-multimodal-designer"], configuredMode: "typesafe", fallbackReason: "below_threshold" },
+        ]);
+        assert.equal(rounds, 2);
+        assert.ok(!JSON.stringify(exported).includes("private-test-credential"));
+        assert.ok((await store.readFileText("assets/mark.svg")).includes("<svg"));
     });
 
     it("VelesHarnessRouter falls back deterministically to Tier-0 when optional classifier returns undecided or times out", async () => {
@@ -323,12 +386,13 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             ["preview/index.html"],
         );
         assert.equal(res.source, "tier0_deterministic");
+        assert.equal(res.fallbackReason, "timeout");
         assert.equal(res.profiles[0]?.id, "preview-debugger");
 
         const undecidedRouter = new VelesHarnessRouter(undefined, async () => ({
             status: "undecided", reason: "low_confidence",
         }));
-        assert.equal((await undecidedRouter.routeWithOptionalClassifier("Fix error", [])).source, "tier0_deterministic");
+        assert.equal((await undecidedRouter.routeWithOptionalClassifier("Fix error", [])).fallbackReason, "low_confidence");
         const matchedRouter = new VelesHarnessRouter(undefined, async () => ({
             status: "matched", specialistIds: ["svg-multimodal-designer"],
         }));
@@ -336,7 +400,10 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         const rejectedRouter = new VelesHarnessRouter(undefined, async () => {
             throw new Error("network unavailable");
         });
-        assert.equal((await rejectedRouter.routeWithOptionalClassifier("Fix error", [])).source, "tier0_deterministic");
+        assert.equal((await rejectedRouter.routeWithOptionalClassifier("Fix error", [])).fallbackReason, "classifier_error");
+        assert.equal((await new VelesHarnessRouter().routeWithOptionalClassifier("Fix error", [])).fallbackReason, "not_configured");
+        const unknownRouter = new VelesHarnessRouter(undefined, async () => ({ status: "matched", specialistIds: ["missing-profile"] }));
+        assert.equal((await unknownRouter.routeWithOptionalClassifier("Fix error", [])).fallbackReason, "unknown_specialist");
     });
 
     it("PreviewSandboxHost fences diagnostics by both (generation, workspaceSeq) so stale errors are ignored", () => {
@@ -582,8 +649,8 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
                 },
             };
             const resTypesafe = await adapter(
-                "create a sprite",
-                ["assets/hero.png"],
+                "create an editable SVG icon",
+                ["assets/mark.svg"],
                 DEFAULT_BROWSER_SPECIALISTS,
                 new AbortController().signal,
             );
@@ -592,7 +659,7 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
                 specialistIds: ["svg-multimodal-designer"],
             });
             assert.equal(capturedRequests[0]?.url, "https://api.typesafe.ai/v1/systemone");
-            assert.match(String(capturedRequests[0]?.body.state), /create a sprite/);
+            assert.match(String(capturedRequests[0]?.body.state), /editable SVG icon/);
             const questions = capturedRequests[0]?.body.questions as Record<string, { type: string; instructions: string }>;
             assert.equal(questions["svg-multimodal-designer"]?.type, "noul");
             assert.ok(questions["svg-multimodal-designer"]?.instructions.includes("SVG"));

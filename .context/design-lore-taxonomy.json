@@ -58,5 +58,17 @@
     "canonical_evidence": "tests/worker-bridge-e2e.test.ts; tests/gateway.test.ts; tests/browser/boundaries.spec.ts",
     "decision_status": "accepted",
     "verification_status": "48 Node tests, 8 offline Chromium tests plus live OpenAI SSE/tool/OPFS/preview and TypeSafe frontend classification, production build/type-check, and static architecture validation pass."
+  },
+  {
+    "lore_id": "DL-0006",
+    "subsystem": "SYS-KERNEL",
+    "quality_tradeoff": "Focused specialist guidance and routing traceability vs. broader prompts and fewer journal writes",
+    "context": "Combining SVG authoring with raster services or generic app keywords with game rules dilutes specialist guidance, and omitting routing checkpoints prevents verifying whether Tier-1 or Tier-0 selected the active capsules.",
+    "chosen_decision": "Separate vector, diagram, article, raster, app, and game specialist profiles under a two-capsule budget, keep capsule instructions concise and browser-native, and commit credential-free harnessRouting checkpoints before each inference round.",
+    "rejected_alternative": "Bundle raster and vector rules into one profile, trigger game instructions on generic preview paths, or discard routing provenance after prompt assembly.",
+    "failure_if_violated": "Unrelated instructions compete for context, generic app prompts trigger game rules, and exported journals cannot distinguish Tier-1 classifier matches from Tier-0 fallbacks.",
+    "canonical_evidence": "tests/harness-slices.test.ts; tests/browser/workbench.spec.ts",
+    "decision_status": "accepted",
+    "verification_status": "50 Node tests and all 10 Chromium cases pass across offline/live runs, including live TypeSafe System One specialist selection and live OpenAI durable routing/usage checkpoints."
   }
 ]

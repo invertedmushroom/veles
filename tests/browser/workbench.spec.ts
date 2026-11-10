@@ -1,7 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 test("executes live browser-only TypeSafe specialist classification through the frontend proxy", async ({ page }) => {
-  test.setTimeout(30_000);
+  test.setTimeout(60_000);
   await page.goto("/");
   await page.getByRole("button", { name: "⚙️ Services", exact: true }).click();
   await page.locator("#svc-decision-mode").selectOption("typesafe");
@@ -20,21 +20,35 @@ test("executes live browser-only TypeSafe specialist classification through the 
       mode: "typesafe", endpointUrl: read("svc-decision-url"), model: read("svc-decision-model"),
       apiKey: read("svc-decision-key"), threshold: 0.75,
     } }));
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15_000);
-    try {
-      return await classifier(
-        "Compute the mean and median from assets/data.csv and render a histogram scatter plot.",
-        ["assets/data.csv"], DEFAULT_BROWSER_SPECIALISTS, controller.signal,
-      );
-    } finally {
-      clearTimeout(timer);
+    const cases = [
+      { prompt: "Compute the mean and median from assets/data.csv and render a histogram scatter plot.", paths: ["assets/data.csv"] },
+      { prompt: "Draw an editable SVG icon for a compass with simple vector paths.", paths: [] },
+      { prompt: "Write a self-contained technical HTML article with architecture diagrams explaining database transactions.", paths: [] },
+      { prompt: "Change the horse in this photograph to rainbow colors, preserving its pose and the original scene.", paths: ["assets/horse.png"] },
+    ];
+    const results = [];
+    for (const entry of cases) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15_000);
+      try {
+        results.push(await classifier(entry.prompt, entry.paths, DEFAULT_BROWSER_SPECIALISTS, controller.signal));
+      } finally {
+        clearTimeout(timer);
+      }
     }
+    return results;
   });
   const response = await responsePromise;
   expect(response.status()).toBe(200);
-  expect(result.status).toBe("matched");
-  expect(result.specialistIds).toContain("data-script-compute");
+  const expectedIds = [
+    ["data-script-compute"], ["svg-multimodal-designer"],
+    ["concept-article", "diagram-design"], ["raster-image-designer"],
+  ];
+  for (const [index, ids] of expectedIds.entries()) {
+    expect(result[index].status).toBe("matched");
+    expect(result[index].specialistIds).toEqual(expect.arrayContaining(ids));
+    expect(result[index].specialistIds).not.toContain("canvas-game-builder");
+  }
   const body = response.request().postDataJSON();
   expect(body.state).toContain("Compute the mean");
   expect(body.questions["data-script-compute"].type).toBe("noul");
@@ -274,12 +288,25 @@ test.describe("Veles 3-Pane Browser Workbench E2E (Real Chromium Web Locks, IDB,
     // Inspect the durable records through the workbench's existing journal view.
     await page.getByRole("button", { name: "Code / Journal" }).click();
     const journalRecord = page.locator(".section-box").filter({ hasText: "Journal Record #" }).locator("pre");
-    await page.locator(".item-row", { hasText: "CheckpointCommitted" }).first().click();
-    const checkpoint = JSON.parse(await journalRecord.innerText());
-    expect(checkpoint.payload.inferenceUsage.totalTokens).toBeGreaterThan(0);
+    const checkpoints = page.locator(".item-row", { hasText: "CheckpointCommitted" });
+    let requestTokens = 0;
+    let routingSeen = false;
+    for (let index = 0; index < await checkpoints.count(); index += 1) {
+      await checkpoints.nth(index).click();
+      const checkpoint = JSON.parse(await journalRecord.innerText());
+      if (checkpoint.payload.inferenceUsage) requestTokens = checkpoint.payload.inferenceUsage.totalTokens;
+      if (checkpoint.payload.harnessRouting) {
+        expect(checkpoint.payload.harnessRouting.source).toBe("tier0_deterministic");
+        expect(checkpoint.payload.harnessRouting.configuredMode).toBe("tier0-only");
+        expect(checkpoint.payload.harnessRouting.fallbackReason).toBe("tier0_only");
+        routingSeen = true;
+      }
+    }
+    expect(requestTokens).toBeGreaterThan(0);
+    expect(routingSeen).toBe(true);
     await page.locator(".item-row", { hasText: "RunCompleted" }).click();
     const completed = JSON.parse(await journalRecord.innerText());
     expect(completed.payload.durationMs).toBeGreaterThan(0);
-    expect(completed.payload.usage.totalTokens).toBeGreaterThan(checkpoint.payload.inferenceUsage.totalTokens);
+    expect(completed.payload.usage.totalTokens).toBeGreaterThan(requestTokens);
   });
 });

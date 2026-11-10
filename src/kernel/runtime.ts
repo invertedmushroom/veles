@@ -315,6 +315,7 @@ export class ContextBuilder {
       "You are the Veles Browser-Native Agent.",
       "Workspace folders: `preview/` (live HTML/CSS/JS/SVG rendered in sandbox), `assets/` (images/media), `scripts/` (CLI/gateway scripts), `notes/` (plans/memory).",
       "Preview sandbox (`origin === \"null\"`): `localStorage`/`sessionStorage` are blocked; `window.veles` provides `kv.get(k)`, `kv.set(k, v)`, `kv.remove(k)`, `log(msg, detail?)`, and `sensors.latest` / `sensors.onUpdate(cb)`.",
+      "kv.get(k) returns a value or null synchronously; await is safe, but .then() on its result is invalid. Keep the real host bridge intact.",
       "Current Committed OPFS Workspace Tree:",
       treeLines,
     ];
@@ -1182,10 +1183,25 @@ export class AgentKernelRuntime {
           .reverse()
           .find((r) => r.runId === runId && r.type === "RunCreated")?.payload
           .prompt ?? "";
+      const configuredMode = this.serviceConfig.decision.mode;
       const routed = await this.router.routeWithOptionalClassifier(
         String(latestPrompt),
         Object.keys(fileTree),
       );
+      await this.store.appendEvent({
+        eventId: this.nextEventId(runId, "harness-routing"),
+        runId,
+        type: "CheckpointCommitted",
+        nextState: "inferring",
+        payload: {
+          harnessRouting: {
+            source: routed.source,
+            specialistIds: routed.profiles.map((p) => p.id),
+            configuredMode,
+            ...(routed.fallbackReason ? { fallbackReason: routed.fallbackReason } : {}),
+          },
+        },
+      });
       return ContextBuilder.buildMessages(journal, {
         sessionId: resolvedOpts.sessionId,
         fileTree,

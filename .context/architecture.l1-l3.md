@@ -21,7 +21,7 @@ its browser client adapter (`GatewayToolExecutionAdapter`), the Data-Coupled
 Worker `MessagePort` host, Worker entrypoint, and UI client (`KernelWorkerHost` +
 `bootBrowserKernelWorker` + `VelesAppClient`), and the 3-Pane Workbench UI
 (`WorkbenchLayout` + `VelesWorkbenchApp` + `main.tsx`).
-All eight Node application test suites execute and pass (48 tests), alongside ten
+All eight Node application test suites execute and pass (50 tests), alongside ten
 Chromium tests across the workbench and boundary suites (eight offline plus live OpenAI and TypeSafe).
 
 ```sh
@@ -66,7 +66,7 @@ retains raw output. This harness flow is separate from application verification.
 - **Data coupling:** UI accesses durable stores through typed kernel ports.
 - **Run telemetry:** Elapsed time starts at committed `RunCreated`; per-request usage checkpoints survive approval pauses and Worker restarts. Completion sums those checkpoints with the final request's usage.
 - **Preview repair:** Each checkbox activation permits one repair. The mounted generation and workspace file hashes identify the rendered revision independently of journal-only head advancement.
-- **Classifier deadline:** Routing falls back at its deadline even when the optional adapter ignores cancellation; late results cannot replace the selected fallback.
+- **Classifier deadline & routing provenance:** Routing falls back at its deadline even when the optional adapter ignores cancellation; each inference round checkpoints credential-free `harnessRouting` metadata (`source`, `specialistIds` $\le 2$, `configuredMode`, `fallbackReason?`) without granting tool authority (`DL-0006`).
 - **Explicit authority:** Session and run records preserve explicit unrestricted-tool authority, including denial, through Worker updates and recovery.
 - **Protected browser services:** Local script computation and public fetching use the Vite dev/preview protected worker and validating proxy. Missing services return errors without less-restricted fallback execution. See `DL-0005`.
 

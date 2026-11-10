@@ -17,11 +17,18 @@ export interface InBrowserSpecialistProfile {
     readonly keywords: readonly string[];
     readonly pathPatterns: readonly RegExp[];
     readonly capsulePrompt: string;
+    readonly routingHint?: string;
 }
 
 export type ClassifierDecision =
     | { readonly status: "matched"; readonly specialistIds: readonly string[] }
     | { readonly status: "undecided"; readonly reason: string };
+
+export interface SpecialistRoutingResult {
+    readonly source: "tier1_classifier" | "tier0_deterministic";
+    readonly profiles: readonly InBrowserSpecialistProfile[];
+    readonly fallbackReason?: string;
+}
 
 export type OptionalClassifierAdapter = (
     prompt: string,
@@ -39,24 +46,34 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
             "game",
             "mario",
             "platformer",
-            "canvas",
-            "physics",
-            "sprite",
+            "canvas game",
+            "game physics",
             "collision",
             "arcade",
-            "controls",
             "jump",
-            "app",
-            "page",
-            "layout",
         ],
-        pathPatterns: [/^preview\/.*\.(html|js|css)$/i],
+        pathPatterns: [],
+        routingHint: "Playable games and game loops; ordinary apps, articles, charts, or standalone sprites do not need game mechanics.",
         capsulePrompt: [
             "[Specialist: HTML5 Canvas & Game Builder]",
             "- Organize multi-file apps/games under `preview/index.html`, `preview/style.css`, and `preview/script.js` (ensure `<link href=\"style.css\">` and `<script src=\"script.js\">` match your saved file paths).",
             "- Always reference workspace images by their exact workspace path (e.g. `<img src=\"assets/horse.png\">`) in both HTML and JS.",
-            "- Never write empty `gameLoop()` or placeholder render stubs: always deliver a complete, playable game on the first turn (visible background/ground, player physics/jumping, keyboard controls Arrow/WASD, obstacles/coins, and HUD score).",
-            "- Use `requestAnimationFrame` with delta-time clamping for games, and attach DOM listeners safely.",
+            "- Deliver working gameplay for the requested genre, with visible state and usable controls; implement requested mechanics rather than placeholder gameLoop/render stubs.",
+            "- Use `requestAnimationFrame` with delta-time clamping for games, attach DOM listeners safely, and persist high scores or settings via `window.veles.kv.get(k)` / `window.veles.kv.set(k, v)` (never `localStorage`).",
+        ].join("\n"),
+    },
+    {
+        id: "preview-app-builder",
+        title: "Browser Preview App Specialist",
+        priority: 70,
+        keywords: ["app", "page", "website", "layout", "dashboard", "form", "tinder"],
+        pathPatterns: [/^preview\/.*\.(html|js|css)$/i],
+        routingHint: "General browser apps and interfaces; games, diagrams, and articles have more specific specialists.",
+        capsulePrompt: [
+            "[Specialist: Browser Preview App Builder]",
+            "- Build the requested interface under preview/index.html, with matching workspace CSS/JS paths and exact assets/ paths for images.",
+            "- Implement the requested interactions with clear empty/end states, keyboard-accessible controls, and responsive layout; keep unrelated game mechanics out of ordinary apps.",
+            "- window.veles.kv.get(k) returns a value or null synchronously (await is also valid); do not call .then() on it. Use kv.set/remove for preferences and update visible state in-place.",
         ].join("\n"),
     },
     {
@@ -131,25 +148,70 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
     },
     {
         id: "svg-multimodal-designer",
-        title: "SVG & Multimodal Asset Specialist",
+        title: "Editable SVG & Vector Asset Specialist",
         priority: 90,
+        keywords: ["svg", "vector", "icon", "logo"],
+        pathPatterns: [/\.svg$/i],
+        routingHint: "Editable vector source, SVG artwork, icons, and logos. Raster photography and image recoloring use the raster specialist.",
+        capsulePrompt: [
+            "[Specialist: Editable SVG & Vector Designer]",
+            "- Author editable SVG XML directly with `workspace.write_file` or `workspace.edit_file` under `assets/` (or inline in `preview/index.html`); read existing SVG source before editing, and reserve `image.generate` / `image.transform` for raster requests.",
+            "- Include `xmlns` and `viewBox`, clean semantic groups (`<g>`), a cohesive palette, and planned geometry/text padding so strokes and labels never clip at small sizes.",
+            "- Provide `<title>`/`<desc>` for informative SVGs (or `aria-hidden=\"true\"` for decorative inline icons), keep IDs unique across inline SVGs, and verify all `href`/`url(#id)` references resolve.",
+        ].join("\n"),
+    },
+    {
+        id: "raster-image-designer",
+        title: "Raster Image & Multimodal Asset Specialist",
+        priority: 88,
         keywords: [
-            "svg",
             "image",
+            "images",
+            "picture",
+            "photo",
+            "photograph",
             "sprite",
-            "icon",
             "lora",
             "flux",
             "transform",
             "describe",
-            "diagram",
-            "presentation",
         ],
-        pathPatterns: [/^assets\/.*\.(svg|png|jpe?g|webp|gif)$/i],
+        pathPatterns: [/^assets\/.*\.(png|jpe?g|webp|gif)$/i],
+        routingHint: "Generated raster illustrations, photos, sprites, and edits of existing images; editable SVG and technical diagrams use their own specialists.",
         capsulePrompt: [
-            "[Specialist: SVG & Multimodal Asset Designer]",
-            "- Store generated or transformed media under `assets/` using `image.generate` or `image.transform`.",
+            "[Specialist: Raster Image & Multimodal Asset Designer]",
+            "- Store generated or transformed media under `assets/` using `image.generate` or `image.transform`. For an edit, preserve the source subject/composition and change only the requested attributes.",
             "- Use `workspace.inspect_image` to load existing workspace images into vision context before describing or transforming them.",
+            "- Read tool diagnostics: raster success, GPT SVG fallback, and deterministic placeholder output are distinct outcomes—report any fallback honestly.",
+        ].join("\n"),
+    },
+    {
+        id: "diagram-design",
+        title: "Technical Diagram & SVG Layout Specialist",
+        priority: 104,
+        keywords: ["diagram-design", "diagram", "diagrams", "flowchart", "state machine", "sequence diagram", "architecture diagram", "data layout", "wire frame", "wire-frame"],
+        pathPatterns: [],
+        routingHint: "Technical topology, protocol, state, and data-layout diagrams. Ordinary SVG icons and scientific plot curves do not need orthogonal connector rules.",
+        capsulePrompt: [
+            "[Specialist: Technical Diagram Design]",
+            "- Ground nodes, states, and edges in supplied evidence (distinguishing observed vs. proposed behavior). Use a clear left-to-right or top-to-bottom topology and split dense flows into overview + detail (at most ~9 nodes per figure).",
+            "- Plan node boxes on a 4px grid with text padding before writing SVG. Keep foreground boxes disjoint and route topology connectors orthogonally (horizontal/vertical with rounded elbows and >=12px spacing).",
+            "- Layer background zones -> connectors -> label masks -> foreground nodes/labels. Use `viewBox`, `<title>`/`<desc>`, system fonts, line styles/labels alongside color, and save via `workspace.write_file` or `workspace.edit_file`.",
+        ].join("\n"),
+    },
+    {
+        id: "concept-article",
+        title: "Concept Article & Interactive Explanation Specialist",
+        priority: 106,
+        keywords: ["concept-article", "article", "explainer", "tutorial", "essay", "technical article", "concept article", "scrolling article", "html article", "visual essay", "interactive explanation", "interactive explainer", "explorable explanation", "long-form explanation"],
+        pathPatterns: [],
+        routingHint: "A scrolling technical HTML article or visual essay combining prose and explanatory figures; ordinary app pages, slides, and short prose edits do not need this capsule.",
+        capsulePrompt: [
+            "[Specialist: Concept Article & Interactive Explanation]",
+            "- Build a self-contained scrolling semantic HTML article in `preview/index.html` that opens with a concrete question/prediction, interleaves prose with equations/figures/interactive experiments, reuses consistent notation, and covers a meaningful failure or boundary case.",
+            "- Ground claims in supplied material or verified `web.*` / `workspace.run_script` outputs; distinguish measured, simulated, and theoretical results, and never invent citations or unrun experiments.",
+            "- Keep essential prose, caveats, and default figures visible in static HTML using system fonts, inline SVG (with labeled axes/units), and native MathML.",
+            "- Make interactive controls update both the figure and nearby explanation in-place while preserving keyboard access, reduced-motion support, and narrow-screen/print readability.",
         ].join("\n"),
     },
 ];
@@ -197,7 +259,7 @@ function buildDecisionRequestPayload(
         for (const p of profiles) {
             questions[p.id] = {
                 type: "noul",
-                instructions: `Does this task need ${p.title} expertise? Relevant topics: ${p.keywords.join(", ")}.`,
+                instructions: `Does this task need ${p.title} expertise? ${p.routingHint ?? ""} Relevant topics: ${p.keywords.join(", ")}.`,
             };
         }
         return {
@@ -214,7 +276,7 @@ function buildDecisionRequestPayload(
         questions: profiles.map((p) => ({
             type: "predicate",
             name: p.id,
-            instructions: `${p.title} (${p.keywords.join(", ")})`,
+            instructions: `${p.title}. ${p.routingHint ?? ""} (${p.keywords.join(", ")})`,
         })),
     };
 }
@@ -395,46 +457,47 @@ export class VelesHarnessRouter {
         return matchDeterministicTier0(prompt, filePaths, this.profiles);
     }
 
+    private async classifyWithinDeadline(
+        prompt: string,
+        filePaths: readonly string[],
+    ): Promise<ClassifierDecision> {
+        const classifier = this.classifier;
+        if (!classifier) return { status: "undecided", reason: "not_configured" };
+        const ctrl = new AbortController();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<ClassifierDecision>((resolve) => {
+            timer = setTimeout(() => {
+                resolve({ status: "undecided", reason: "timeout" });
+                ctrl.abort();
+            }, this.resolveTimeoutMs());
+        });
+        try {
+            return await Promise.race([
+                classifier(prompt, filePaths, this.profiles, ctrl.signal),
+                deadline,
+            ]);
+        } catch {
+            return { status: "undecided", reason: "classifier_error" };
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     public async routeWithOptionalClassifier(
         prompt: string,
         filePaths: readonly string[],
-    ): Promise<{
-        readonly source: "tier1_classifier" | "tier0_deterministic";
-        readonly profiles: readonly InBrowserSpecialistProfile[];
-    }> {
-        if (this.classifier) {
-            const ctrl = new AbortController();
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            const timeoutMs = this.resolveTimeoutMs();
-            const deadline = new Promise<ClassifierDecision>((resolve) => {
-                timer = setTimeout(() => {
-                    resolve({ status: "undecided", reason: "timeout" });
-                    ctrl.abort();
-                }, timeoutMs);
-            });
-            try {
-                const res = await Promise.race([
-                    this.classifier(prompt, filePaths, this.profiles, ctrl.signal),
-                    deadline,
-                ]);
-                if (res.status === "matched" && res.specialistIds.length > 0) {
-                    const picked = this.profiles.filter((p) =>
-                        res.specialistIds.includes(p.id),
-                    );
-                    if (picked.length > 0) {
-                        return { source: "tier1_classifier", profiles: picked.slice(0, 2) };
-                    }
-                }
-            } catch {
-                // Explicit "undecided" fallback on timeout or network failure
-            } finally {
-                clearTimeout(timer);
+    ): Promise<SpecialistRoutingResult> {
+        const res = await this.classifyWithinDeadline(prompt, filePaths);
+        if (res.status === "matched") {
+            const picked = this.profiles.filter((p) => res.specialistIds.includes(p.id));
+            if (picked.length > 0) {
+                return { source: "tier1_classifier", profiles: picked.slice(0, 2) };
             }
         }
-
         return {
             source: "tier0_deterministic",
             profiles: this.selectTier0Capsules(prompt, filePaths),
+            fallbackReason: res.status === "undecided" ? res.reason : "unknown_specialist",
         };
     }
 }
