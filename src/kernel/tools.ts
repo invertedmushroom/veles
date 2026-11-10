@@ -312,7 +312,7 @@ function applySingleFileEdit(
   const trimmedMatch = findLineTrimmedMatchRange(content, normTarget);
   if (!trimmedMatch) {
     throw new Error(
-      `ERR_EDIT_TARGET_NOT_FOUND: edit #${index + 1} target block not found in '${safePath}'; read the file first to verify exact contents`,
+      `ERR_EDIT_TARGET_NOT_FOUND: edit #${index + 1} target block not found in '${safePath}'; call workspace.read_file to verify exact contents`,
     );
   }
   if (trimmedMatch.matchCount > 1) {
@@ -331,7 +331,7 @@ const editWorkspaceFileTool: RegisteredBrowserTool = {
   spec: {
     name: "workspace.edit_file",
     description:
-      "Apply targeted search-and-replace edits to an existing UTF-8 file in the browser workspace without rewriting the entire file. Pass either (`path`, `target`, `replacement`) for a single edit or (`path`, `edits: [{ target, replacement }]`) for multiple edits. Each `target` must uniquely match the existing text (include 2-3 surrounding context lines if needed).",
+      "Apply targeted search-and-replace edits to an existing UTF-8 file in the browser workspace without rewriting the entire file. If the file's exact current text is not visible in recent messages (or was `<folded ...>`), call `workspace.read_file` first instead of guessing. Pass either (`path`, `target`, `replacement`) for a single edit or (`path`, `edits: [{ target, replacement }]`) for multiple edits. Each `target` must uniquely match the existing text.",
     effectClass: "idempotent_write",
     requiresApproval: false,
     parametersSchema: {

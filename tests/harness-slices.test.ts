@@ -1379,7 +1379,7 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         assert.ok(afterBatch.includes("window.veles.kv.set('bins', bins);"));
         await store.writeWorkspaceFile("preview/app.js", afterBatch);
 
-        // 3. Reject missing target with ERR_EDIT_TARGET_NOT_FOUND
+        // 3. Reject missing target with concise ERR_EDIT_TARGET_NOT_FOUND (no duplicate file dump bloat)
         await assert.rejects(
             () =>
                 tools.executeTool({
@@ -1434,6 +1434,100 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             String(replaceAllRes.fileUpdates?.["preview/app.js"]).includes(
                 "drawHistogram(bins);",
             ),
+        );
+
+        // 5. Verify ContextBuilder keeps the last 2 tool-bearing runs hot even when a chat-only run occurs in between
+        const longHtml = `<!DOCTYPE html><html><head><style>body { font-family: Arial, sans-serif; }</style></head><body>${"x".repeat(200)}</body></html>`;
+        const msgsAfterChatTurn = ContextBuilder.buildMessages([
+            {
+                seq: 1,
+                eventId: "e1",
+                workspaceId: "ws-edit-file",
+                runId: "run-1-tools",
+                type: "RunCreated",
+                schemaVersion: 1,
+                relatedOperationId: null,
+                committedState: "created",
+                timestampMs: 1,
+                payload: { prompt: "Build chart" },
+            },
+            {
+                seq: 2,
+                eventId: "e2",
+                workspaceId: "ws-edit-file",
+                runId: "run-1-tools",
+                type: "ToolIntentLogged",
+                schemaVersion: 1,
+                relatedOperationId: "op-1",
+                committedState: "awaiting_tool",
+                timestampMs: 2,
+                payload: {
+                    toolCallId: "c1",
+                    toolName: "workspace.write_file",
+                    args: { path: "preview/index.html", content: longHtml },
+                },
+            },
+            {
+                seq: 3,
+                eventId: "e3",
+                workspaceId: "ws-edit-file",
+                runId: "run-1-tools",
+                type: "ToolResultCommitted",
+                schemaVersion: 1,
+                relatedOperationId: "op-1",
+                committedState: "inferring",
+                timestampMs: 3,
+                payload: {
+                    toolCallId: "c1",
+                    toolName: "workspace.write_file",
+                    outputText: "Updated preview/index.html",
+                },
+            },
+            {
+                seq: 4,
+                eventId: "e4",
+                workspaceId: "ws-edit-file",
+                runId: "run-2-chat-only",
+                type: "RunCreated",
+                schemaVersion: 1,
+                relatedOperationId: null,
+                committedState: "created",
+                timestampMs: 4,
+                payload: { prompt: "let's test edit file" },
+            },
+            {
+                seq: 5,
+                eventId: "e5",
+                workspaceId: "ws-edit-file",
+                runId: "run-2-chat-only",
+                type: "RunCompleted",
+                schemaVersion: 1,
+                relatedOperationId: null,
+                committedState: "completed",
+                timestampMs: 5,
+                payload: { assistantText: "Sure, what would you like to edit?" },
+            },
+            {
+                seq: 6,
+                eventId: "e6",
+                workspaceId: "ws-edit-file",
+                runId: "run-3-edit",
+                type: "RunCreated",
+                schemaVersion: 1,
+                relatedOperationId: null,
+                committedState: "created",
+                timestampMs: 6,
+                payload: { prompt: "change background color" },
+            },
+        ]);
+        const writeCallMsg = msgsAfterChatTurn.find(
+            (m) => m.role === "assistant" && m.toolCalls?.[0]?.name === "workspace.write_file",
+        );
+        assert.ok(
+            writeCallMsg?.toolCalls?.[0]?.argumentsJson.includes(
+                "body { font-family: Arial, sans-serif; }",
+            ),
+            "Tool-bearing run-1 must remain un-folded across chat-only run-2",
         );
     });
 });

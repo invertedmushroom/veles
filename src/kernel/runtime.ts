@@ -145,8 +145,11 @@ export class ContextBuilder {
   ): ChatMessage[] {
     const opts = ContextBuilder.normalizeOptions(runIdOrOptions);
     const { runOrder, byRun } = ContextBuilder.groupRecordsByRun(records, opts);
-    const hotWindow = opts.hotRunWindow ?? 2;
-    const hotRunIds = new Set(runOrder.slice(-hotWindow));
+    const hotRunIds = ContextBuilder.selectHotRunIds(
+      runOrder,
+      byRun,
+      opts.hotRunWindow,
+    );
     const messages: ChatMessage[] = [];
 
     const sysHeader = ContextBuilder.formatWorkspaceHeader(
@@ -169,6 +172,28 @@ export class ContextBuilder {
       return ContextBuilder.enforceCharBudget(messages, opts.maxCharBudget);
     }
     return messages;
+  }
+
+  private static selectHotRunIds(
+    runOrder: readonly RunId[],
+    byRun: ReadonlyMap<RunId, readonly RunJournalRecord[]>,
+    explicitHotWindow?: number,
+  ): Set<RunId> {
+    const windowSize = explicitHotWindow ?? 2;
+    const hot = new Set<RunId>(runOrder.slice(-windowSize));
+    if (explicitHotWindow !== undefined) {
+      return hot;
+    }
+    let toolRunsKept = 0;
+    for (let i = runOrder.length - 1; i >= 0 && toolRunsKept < windowSize; i--) {
+      const rId = runOrder[i]!;
+      const recs = byRun.get(rId) ?? [];
+      if (recs.some((r) => r.type === "ToolIntentLogged" || r.type === "ToolResultCommitted")) {
+        hot.add(rId);
+        toolRunsKept += 1;
+      }
+    }
+    return hot;
   }
 
   private static groupRecordsByRun(
