@@ -15,6 +15,7 @@ import type {
   GatewayInstanceId,
   ImageServiceMode,
   OperationId,
+  RunId,
   ServiceCapabilitiesConfigSpec,
   ToolEffectClass,
   WebSearchServiceMode,
@@ -30,10 +31,15 @@ import type {
 
 export const LOCAL_BROWSER_INSTANCE_ID: GatewayInstanceId = "browser-local-v1";
 
+export interface LocalToolExecutionContext {
+  readonly runId: RunId;
+}
+
 export type LocalToolHandler = (
   args: Record<string, unknown>,
   store: WorkspaceKernelStore,
   signal?: AbortSignal,
+  context?: LocalToolExecutionContext,
 ) => Promise<{
   readonly outputText: string;
   readonly fileUpdates?: Readonly<Record<string, Uint8Array | string | null>>;
@@ -233,9 +239,18 @@ function normalizeRequestedToolName(rawName: string): string {
   return rawName.trim().replace(/^functions\./, "").replaceAll("__", ".");
 }
 
+function getSessionToolCeiling(session?: AgentSession): readonly string[] | null {
+  if (!session) return null;
+  if (session.delegatableTools !== undefined) {
+    return session.delegatableTools;
+  }
+  return session.allowedTools.length > 0 ? session.allowedTools : null;
+}
+
 function resolveSafeChildTools(
   args: Record<string, unknown>,
   parentSession?: AgentSession,
+  coordinatorSession?: AgentSession,
 ): string[] {
   const requested = Array.isArray(args.allowedTools)
     ? args.allowedTools
@@ -245,14 +260,13 @@ function resolveSafeChildTools(
   const withoutDelegation = requested.filter(
     (t) => t !== "agent.delegate" && t !== "agent.spawn",
   );
-  const ceiling = parentSession?.delegatableTools
-    ? parentSession.delegatableTools
-    : parentSession?.allowedTools && parentSession.allowedTools.length > 0
-      ? parentSession.allowedTools
-      : null;
-  return ceiling
-    ? withoutDelegation.filter((t) => ceiling.includes(t))
-    : withoutDelegation;
+  const parentCeiling = getSessionToolCeiling(parentSession);
+  const coordCeiling = getSessionToolCeiling(coordinatorSession);
+  return withoutDelegation.filter(
+    (t) =>
+      (parentCeiling === null || parentCeiling.includes(t)) &&
+      (coordCeiling === null || coordCeiling.includes(t)),
+  );
 }
 
 export interface ImageGenerationProvider {
@@ -799,6 +813,108 @@ export function createWebSearchTool(
   };
 }
 
+function parseIpv4Octets(host: string): [number, number, number, number] | null {
+  const parts = host.split(".");
+  if (parts.length !== 4) return null;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    octets.push(n);
+  }
+  return octets as [number, number, number, number];
+}
+
+function isPrivateIpv4Octets(
+  [a, b, c]: readonly [number, number, number, number],
+): boolean {
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)))) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100));
+}
+
+function expandIpv6Words(rawIpv6: string): number[] | null {
+  let normalized = rawIpv6;
+  const lastColon = normalized.lastIndexOf(":");
+  if (lastColon !== -1 && normalized.slice(lastColon + 1).includes(".")) {
+    const v4 = parseIpv4Octets(normalized.slice(lastColon + 1));
+    if (!v4) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    normalized = `${normalized.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = normalized.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const fill = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if ((halves.length === 1 && left.length !== 8) || fill < 0) return null;
+  const groups = [...left, ...Array.from({ length: fill }, () => "0"), ...right];
+  if (groups.length !== 8) return null;
+  const words = groups.map((g) => (/^[0-9a-f]{1,4}$/i.test(g) ? parseInt(g, 16) : -1));
+  return words.some((w) => w < 0) ? null : words;
+}
+
+function extractEmbeddedIpv4FromIpv6(
+  w: readonly number[],
+): [number, number, number, number] | null {
+  const isV4MappedOrCompat =
+    w[0] === 0 &&
+    w[1] === 0 &&
+    w[2] === 0 &&
+    w[3] === 0 &&
+    ((w[4] === 0 && (w[5] === 0xffff || w[5] === 0)) ||
+      (w[4] === 0xffff && w[5] === 0));
+  const isNat64 = w[0] === 0x0064 && w[1] === 0xff9b;
+  if (isV4MappedOrCompat || isNat64) {
+    return [(w[6]! >> 8) & 0xff, w[6]! & 0xff, (w[7]! >> 8) & 0xff, w[7]! & 0xff];
+  }
+  if (w[0] === 0x2002) {
+    return [(w[1]! >> 8) & 0xff, w[1]! & 0xff, (w[2]! >> 8) & 0xff, w[2]! & 0xff];
+  }
+  return null;
+}
+
+function isPrivateIpv6Words(w: readonly number[]): boolean {
+  const allZeroPrefix = w.slice(0, 7).every((x) => x === 0);
+  if (allZeroPrefix && (w[7] === 0 || w[7] === 1)) return true;
+  const embeddedV4 = extractEmbeddedIpv4FromIpv6(w);
+  if (embeddedV4) return isPrivateIpv4Octets(embeddedV4);
+  const w0 = w[0]!;
+  if ((w0 & 0xfe00) === 0xfc00 || (w0 & 0xffc0) === 0xfe80) return true;
+  if ((w0 & 0xffc0) === 0xfec0 || (w0 & 0xff00) === 0xff00) return true;
+  return w0 === 0x2001 && w[1] === 0x0db8;
+}
+
+export function isBlockedPrivateHost(rawHost: string): boolean {
+  const host = rawHost
+    .trim()
+    .replace(/^\[|\]$/g, "")
+    .replace(/%.*$/, "")
+    .replace(/\.+$/, "")
+    .toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    /^(0x[0-9a-f]+|\d+)$/i.test(host)
+  ) {
+    return true;
+  }
+  if (host.includes(":")) {
+    const words = expandIpv6Words(host);
+    return words === null ? true : isPrivateIpv6Words(words);
+  }
+  const v4 = parseIpv4Octets(host);
+  return v4 ? isPrivateIpv4Octets(v4) : false;
+}
+
 function assertPublicFetchUrl(rawUrl: unknown): string {
   const str = nonEmptyString(rawUrl);
   if (!str) {
@@ -808,17 +924,10 @@ function assertPublicFetchUrl(rawUrl: unknown): string {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error("ERR_FETCH_UNSAFE_PROTOCOL: Only http/https URLs are allowed");
   }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === "localhost" ||
-    host === "127.0.0.1" ||
-    host === "0.0.0.0" ||
-    host === "[::1]" ||
-    host.startsWith("169.254.") ||
-    host.startsWith("10.") ||
-    host.startsWith("192.168.")
-  ) {
-    throw new Error(`ERR_FETCH_PRIVATE_HOST_BLOCKED: Host '${host}' is not permitted`);
+  if (isBlockedPrivateHost(parsed.hostname)) {
+    throw new Error(
+      `ERR_FETCH_PRIVATE_HOST_BLOCKED: Host '${parsed.hostname}' is not permitted`,
+    );
   }
   return parsed.toString();
 }
@@ -833,13 +942,44 @@ export function normalizePublicFetchUrl(rawUrl: unknown): string {
   return safe;
 }
 
+async function fetchDirectFollowingSafeRedirects(
+  initialUrl: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  let currentUrl = assertPublicFetchUrl(initialUrl);
+  for (let hop = 0; hop <= 5; hop++) {
+    const resp = await globalThis.fetch(currentUrl, {
+      method: "GET",
+      redirect: "manual",
+      signal,
+    });
+    if (resp.url) {
+      assertPublicFetchUrl(resp.url);
+    }
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers?.get?.("location");
+      if (!location) return resp;
+      currentUrl = assertPublicFetchUrl(new URL(location, currentUrl).toString());
+      continue;
+    }
+    return resp;
+  }
+  throw new Error("ERR_FETCH_TOO_MANY_REDIRECTS");
+}
+
 async function fetchWithCorsFallback(
   safeUrl: string,
   signal?: AbortSignal,
 ): Promise<Response> {
   try {
-    return await globalThis.fetch(safeUrl, { method: "GET", signal });
+    return await fetchDirectFollowingSafeRedirects(safeUrl, signal);
   } catch (err) {
+    if (
+      err instanceof Error &&
+      err.message.startsWith("ERR_FETCH_")
+    ) {
+      throw err;
+    }
     const browserOrigin = (globalThis as { location?: { origin?: string } })
       .location?.origin;
     if (!browserOrigin || signal?.aborted) {
@@ -964,12 +1104,6 @@ async function loadWorkspaceTextMap(
   return files;
 }
 
-function formatScriptLogArgs(args: readonly unknown[]): string {
-  return args
-    .map((a) => (typeof a === "string" ? a : JSON.stringify(a)))
-    .join(" ");
-}
-
 function formatScriptOutcomeText(logs: readonly string[], result: unknown): string {
   const parts: string[] = [];
   if (logs.length > 0) {
@@ -984,10 +1118,246 @@ function formatScriptOutcomeText(logs: readonly string[], result: unknown): stri
   return (combined || "Script completed (no output).").slice(0, 8_000);
 }
 
-const AsyncFunctionCtor = Object.getPrototypeOf(async function () {})
-  .constructor as new (
-  ...args: string[]
-) => (...callArgs: unknown[]) => Promise<unknown>;
+interface IsolatedScriptExecutionResult {
+  readonly logs: string[];
+  readonly hasResult: boolean;
+  readonly result: unknown;
+  readonly stagedUpdates: Record<string, string>;
+}
+
+const SANDBOX_SCRIPT_RUNNER_BODY = `
+const files = JSON.parse(__initialFilesJson);
+const initialSnapshot = Object.assign(Object.create(null), files);
+const stagedUpdates = Object.create(null);
+const logs = [];
+function fmt(args) {
+  return args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ");
+}
+function normPath(raw) {
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new Error("ERR_TOOL_INVALID_PATH: Path must be a non-empty string");
+  }
+  const clean = raw.trim();
+  if (clean.startsWith("/") || clean.includes("\\\\") || clean.split("/").some((p) => p === ".." || p === "." || p.length === 0)) {
+    throw new Error("ERR_TOOL_UNSAFE_PATH: Path '" + raw + "' must be a clean relative workspace path");
+  }
+  return clean;
+}
+const readFile = (p) => {
+  const safe = normPath(p);
+  const val = files[safe];
+  if (typeof val !== "string") throw new Error("ERR_FILE_NOT_FOUND: '" + safe + "'");
+  return val;
+};
+const writeFile = (p, content) => {
+  const safe = normPath(p);
+  const text = typeof content === "string" ? content : JSON.stringify(content, null, 2);
+  files[safe] = text;
+  stagedUpdates[safe] = text;
+};
+const scriptConsole = {
+  log: (...a) => logs.push(fmt(a)),
+  info: (...a) => logs.push(fmt(a)),
+  warn: (...a) => logs.push(fmt(a)),
+  error: (...a) => logs.push(fmt(a)),
+};
+const result = await (async function(files, readFile, writeFile, console) {
+  "use strict";
+  return await (__runUserScript(files, readFile, writeFile, console));
+})(files, readFile, writeFile, scriptConsole);
+for (const [k, v] of Object.entries(files)) {
+  if (typeof v === "string" && initialSnapshot[k] !== v) {
+    stagedUpdates[normPath(k)] = v;
+  }
+}
+`;
+
+const WORKER_SCRUBBED_GLOBALS = [
+  "indexedDB", "IDBFactory", "IDBDatabase", "IDBTransaction", "IDBObjectStore",
+  "IDBIndex", "IDBCursor", "IDBCursorWithValue", "IDBKeyRange", "IDBRequest",
+  "IDBOpenDBRequest", "IDBVersionChangeEvent", "navigator", "WorkerNavigator",
+  "StorageManager", "FileSystemHandle", "FileSystemFileHandle",
+  "FileSystemDirectoryHandle", "FileSystemWritableFileStream",
+  "FileSystemSyncAccessHandle", "caches", "CacheStorage", "Cache", "fetch",
+  "Request", "Response", "Headers", "XMLHttpRequest", "WebSocket", "EventSource",
+  "WebTransport", "BroadcastChannel", "SharedWorker", "Worker", "importScripts",
+  "cookieStore", "CookieStore", "localStorage", "sessionStorage", "origin",
+  "location", "postMessage", "close",
+];
+
+function buildIsolatedWorkerBootstrapSource(): string {
+  return `
+const __postToHost = self.postMessage.bind(self);
+const __BLOCKED = ${JSON.stringify(WORKER_SCRUBBED_GLOBALS)};
+let __proto = self;
+while (__proto && __proto !== Object.prototype) {
+  for (const k of __BLOCKED) {
+    try { delete __proto[k]; } catch {}
+  }
+  __proto = Object.getPrototypeOf(__proto);
+}
+for (const k of __BLOCKED) {
+  try {
+    Object.defineProperty(self, k, { value: undefined, writable: false, configurable: false });
+  } catch {}
+}
+self.onmessage = async (ev) => {
+  self.onmessage = null;
+  try {
+    const { code, initialFilesJson } = ev.data;
+    const AsyncFn = Object.getPrototypeOf(async function(){}).constructor;
+    const __runUserScript = new AsyncFn("files", "readFile", "writeFile", "console", "'use strict';\\n" + code);
+    const blockedCtor = () => { throw new Error("ERR_SCRIPT_SANDBOX_VIOLATION: Dynamic Function construction is disabled"); };
+    try { Object.defineProperty(Function.prototype, "constructor", { value: blockedCtor, writable: false, configurable: false }); } catch {}
+    try { Object.defineProperty(AsyncFn.prototype, "constructor", { value: blockedCtor, writable: false, configurable: false }); } catch {}
+    const __initialFilesJson = initialFilesJson;
+    ${SANDBOX_SCRIPT_RUNNER_BODY}
+    __postToHost({
+      ok: true,
+      logs,
+      hasResult: result !== undefined,
+      resultJson: result === undefined ? null : JSON.stringify(result),
+      resultString: typeof result === "string" ? result : null,
+      stagedUpdates,
+    });
+  } catch (err) {
+    __postToHost({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+};
+`;
+}
+
+async function runScriptInBrowserWorker(
+  code: string,
+  initialFiles: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<IsolatedScriptExecutionResult> {
+  const blob = new Blob([buildIsolatedWorkerBootstrapSource()], {
+    type: "application/javascript",
+  });
+  const blobUrl = URL.createObjectURL(blob);
+  const worker = new Worker(blobUrl);
+  return new Promise<IsolatedScriptExecutionResult>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      worker.terminate();
+      URL.revokeObjectURL(blobUrl);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error("ERR_SCRIPT_TIMEOUT: Script execution timed out"));
+    }, 5_000);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        cleanup();
+        reject(new Error("ERR_TOOL_ABORTED: Script execution cancelled"));
+      },
+      { once: true },
+    );
+    worker.onmessage = (ev: MessageEvent) => {
+      cleanup();
+      const data = ev.data as Record<string, unknown>;
+      if (!data?.ok) {
+        reject(new Error(String(data?.error ?? "ERR_SCRIPT_FAILED")));
+        return;
+      }
+      const hasResult = Boolean(data.hasResult);
+      const result = !hasResult
+        ? undefined
+        : typeof data.resultString === "string"
+          ? data.resultString
+          : typeof data.resultJson === "string"
+            ? JSON.parse(data.resultJson)
+            : undefined;
+      resolve({
+        logs: Array.isArray(data.logs) ? data.logs.map(String) : [],
+        hasResult,
+        result,
+        stagedUpdates: (data.stagedUpdates as Record<string, string>) ?? {},
+      });
+    };
+    worker.onerror = (err) => {
+      cleanup();
+      reject(new Error(err.message || "ERR_SCRIPT_WORKER_ERROR"));
+    };
+    worker.postMessage({
+      code,
+      initialFilesJson: JSON.stringify(initialFiles),
+    });
+  });
+}
+
+async function runScriptInNodeVm(
+  code: string,
+  initialFiles: Record<string, string>,
+): Promise<IsolatedScriptExecutionResult> {
+  const vm = await import("node:vm");
+  const context = vm.createContext(Object.create(null), {
+    codeGeneration: { strings: false, wasm: false },
+  });
+  const escapedFilesJson = JSON.stringify(JSON.stringify(initialFiles));
+  const fullVmSource = `(async () => {
+    "use strict";
+    const __initialFilesJson = ${escapedFilesJson};
+    const __runUserScript = async function(files, readFile, writeFile, console) {
+      "use strict";
+      ${code}
+    };
+    ${SANDBOX_SCRIPT_RUNNER_BODY}
+    return JSON.stringify({
+      logs,
+      hasResult: result !== undefined,
+      resultJson: result === undefined ? null : JSON.stringify(result),
+      resultString: typeof result === "string" ? result : null,
+      stagedUpdates,
+    });
+  })()`;
+  const script = new vm.Script(fullVmSource, { filename: "workspace-script.vm.js" });
+  const rawPromise = script.runInContext(context, { timeout: 5_000 }) as Promise<string>;
+  const rawJson = await rawPromise;
+  const parsed = JSON.parse(rawJson) as {
+    logs: string[];
+    hasResult: boolean;
+    resultJson: string | null;
+    resultString: string | null;
+    stagedUpdates: Record<string, string>;
+  };
+  const result = !parsed.hasResult
+    ? undefined
+    : typeof parsed.resultString === "string"
+      ? parsed.resultString
+      : typeof parsed.resultJson === "string"
+        ? JSON.parse(parsed.resultJson)
+        : undefined;
+  return {
+    logs: parsed.logs,
+    hasResult: parsed.hasResult,
+    result,
+    stagedUpdates: parsed.stagedUpdates ?? {},
+  };
+}
+
+async function executeIsolatedWorkspaceScript(
+  code: string,
+  initialFiles: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<IsolatedScriptExecutionResult> {
+  if (/\bimport\s*\(/.test(code)) {
+    throw new Error("ERR_SCRIPT_SANDBOX_VIOLATION: Dynamic import() is not permitted");
+  }
+  const isNodeEnv =
+    typeof process !== "undefined" && Boolean(process.versions?.node);
+  if (
+    !isNodeEnv &&
+    typeof Worker === "function" &&
+    typeof Blob === "function" &&
+    typeof URL?.createObjectURL === "function"
+  ) {
+    return runScriptInBrowserWorker(code, initialFiles, signal);
+  }
+  return runScriptInNodeVm(code, initialFiles);
+}
 
 const runWorkspaceScriptTool: RegisteredBrowserTool = {
   spec: {
@@ -1005,51 +1375,35 @@ const runWorkspaceScriptTool: RegisteredBrowserTool = {
       required: ["code"],
     },
   },
-  async handler(args, store) {
+  async handler(args, store, signal) {
     const code = nonEmptyString(args.code);
     if (!code) {
       throw new Error("ERR_SCRIPT_CODE_REQUIRED: 'code' must be a non-empty string");
     }
-    const files = await loadWorkspaceTextMap(store);
+    const initialFiles = await loadWorkspaceTextMap(store);
+    const { logs, hasResult, result, stagedUpdates: rawStaged } =
+      await executeIsolatedWorkspaceScript(code, initialFiles, signal);
     const stagedUpdates: Record<string, Uint8Array | string | null> = {};
-    const logs: string[] = [];
-
-    const readFile = (p: string): string => {
-      const safe = assertSafeWorkspacePath(p);
-      const val = files[safe];
-      if (typeof val !== "string") {
-        throw new Error(`ERR_FILE_NOT_FOUND: '${safe}'`);
-      }
-      return val;
-    };
-    const writeFile = (p: string, content: unknown): void => {
-      const safe = assertSafeWorkspacePath(p);
-      const text =
-        typeof content === "string" ? content : JSON.stringify(content, null, 2);
-      files[safe] = text;
-      stagedUpdates[safe] = text;
-    };
-    const scriptConsole = {
-      log: (...a: unknown[]) => logs.push(formatScriptLogArgs(a)),
-      info: (...a: unknown[]) => logs.push(formatScriptLogArgs(a)),
-      warn: (...a: unknown[]) => logs.push(formatScriptLogArgs(a)),
-      error: (...a: unknown[]) => logs.push(formatScriptLogArgs(a)),
-    };
-
-    const fn = new AsyncFunctionCtor(
-      "files",
-      "readFile",
-      "writeFile",
-      "console",
-      code,
-    );
-    const result = await fn(files, readFile, writeFile, scriptConsole);
+    for (const [rawPath, content] of Object.entries(rawStaged)) {
+      const safePath = assertSafeWorkspacePath(rawPath);
+      stagedUpdates[safePath] = String(content);
+    }
     const saveResultRaw = nonEmptyString(args.saveResultToPath);
-    if (saveResultRaw && result !== undefined) {
-      writeFile(saveResultRaw, result);
+    if (saveResultRaw && hasResult) {
+      const safeTarget = assertSafeWorkspacePath(saveResultRaw);
+      stagedUpdates[safeTarget] =
+        typeof result === "string" ? result : JSON.stringify(result, null, 2);
+    }
+    const meta = await store.getMetadata();
+    if (meta?.runState !== "executing_tool") {
+      for (const [safePath, content] of Object.entries(stagedUpdates)) {
+        if (typeof content === "string" || content instanceof Uint8Array) {
+          await store.writeWorkspaceFile(safePath, content);
+        }
+      }
     }
     return {
-      outputText: formatScriptOutcomeText(logs, result),
+      outputText: formatScriptOutcomeText(logs, hasResult ? result : undefined),
       fileUpdates:
         Object.keys(stagedUpdates).length > 0 ? stagedUpdates : undefined,
     };
@@ -1177,7 +1531,7 @@ export function createSubagentDelegationTool(
         required: ["task"],
       },
     },
-    async handler(args, store) {
+    async handler(args, store, _signal, context) {
       const task = nonEmptyString(args.task);
       if (!task) {
         throw new Error("ERR_DELEGATE_EMPTY_TASK: 'task' must be a non-empty string");
@@ -1188,10 +1542,21 @@ export function createSubagentDelegationTool(
       const explicitId = nonEmptyString(args.sessionId);
       const childSessionId =
         explicitId ?? `sub-${role}-${childCounter}-${Date.now().toString(36).slice(-4)}`;
+      const callerSession = context?.runId
+        ? agentManager.resolveSessionForRun(context.runId, await store.getJournal())
+        : undefined;
+      const coordinatorSession = options.parentSessionId
+        ? agentManager.getSession(options.parentSessionId)
+        : undefined;
       const parentId =
-        nonEmptyString(args.parentSessionId) ?? options.parentSessionId ?? "session-main";
-      const parentSession = agentManager.getSession(parentId);
-      const baseModel: ProviderModelConfig = parentSession?.model ??
+        callerSession?.id ??
+        options.parentSessionId ??
+        nonEmptyString(args.parentSessionId) ??
+        "session-main";
+      const parentSession = callerSession ?? agentManager.getSession(parentId);
+      const baseModel: ProviderModelConfig =
+        parentSession?.model ??
+        coordinatorSession?.model ??
         options.defaultModelProvider?.() ?? {
           providerId: "openai",
           baseUrl: "https://api.openai.com/v1",
@@ -1203,7 +1568,7 @@ export function createSubagentDelegationTool(
         parentSessionId: parentId,
         workspaceId: store.getActiveWorkspaceId(),
         model: resolveChildModelConfig(args, baseModel),
-        allowedTools: resolveSafeChildTools(args, parentSession),
+        allowedTools: resolveSafeChildTools(args, parentSession, coordinatorSession),
         status: "idle",
       });
 
@@ -1343,6 +1708,7 @@ export class BrowserToolRegistry implements ToolExecutionAdapter {
       request.args,
       this.store,
       request.signal,
+      { runId: request.runId },
     );
     return {
       gatewayInstanceId: this.currentGatewayInstanceId,

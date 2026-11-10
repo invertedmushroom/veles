@@ -1,17 +1,50 @@
+import { lookup } from "node:dns/promises";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { isBlockedPrivateHost } from "./src/kernel/tools.ts";
 
-function isBlockedPrivateHost(host: string): boolean {
-  const h = host.toLowerCase();
-  return (
-    h === "localhost" ||
-    h === "127.0.0.1" ||
-    h === "0.0.0.0" ||
-    h === "[::1]" ||
-    h.startsWith("169.254.") ||
-    h.startsWith("10.") ||
-    h.startsWith("192.168.")
-  );
+async function assertPublicProxyDestination(parsed: URL): Promise<void> {
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("ERR_FETCH_PRIVATE_HOST_BLOCKED");
+  }
+  const rawHost = parsed.hostname;
+  if (isBlockedPrivateHost(rawHost)) {
+    throw new Error("ERR_FETCH_PRIVATE_HOST_BLOCKED");
+  }
+  const lookupHost = rawHost.replace(/^\[|\]$/g, "");
+  let resolved: Array<{ address: string }>;
+  try {
+    resolved = await lookup(lookupHost, { all: true, verbatim: true });
+  } catch {
+    throw new Error("ERR_FETCH_DNS_RESOLUTION_FAILED");
+  }
+  if (
+    resolved.length === 0 ||
+    resolved.some((entry) => isBlockedPrivateHost(entry.address))
+  ) {
+    throw new Error("ERR_FETCH_PRIVATE_HOST_BLOCKED");
+  }
+}
+
+async function fetchPublicUpstreamWithManualRedirects(
+  initialTarget: string,
+): Promise<Response> {
+  let currentUrl = new URL(initialTarget);
+  for (let hop = 0; hop <= 5; hop++) {
+    await assertPublicProxyDestination(currentUrl);
+    const upstream = await fetch(currentUrl.toString(), {
+      method: "GET",
+      redirect: "manual",
+    });
+    if (upstream.status >= 300 && upstream.status < 400) {
+      const location = upstream.headers.get("location");
+      if (!location) return upstream;
+      currentUrl = new URL(location, currentUrl);
+      continue;
+    }
+    return upstream;
+  }
+  throw new Error("ERR_FETCH_TOO_MANY_REDIRECTS");
 }
 
 function velesCorsFetchProxyPlugin(): Plugin {
@@ -22,24 +55,16 @@ function velesCorsFetchProxyPlugin(): Plugin {
         try {
           const reqUrl = new URL(req.url ?? "", "http://127.0.0.1");
           const targetRaw = reqUrl.searchParams.get("url") ?? "";
-          const parsed = new URL(targetRaw);
-          if (
-            (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
-            isBlockedPrivateHost(parsed.hostname)
-          ) {
-            res.statusCode = 403;
-            res.end("ERR_FETCH_PRIVATE_HOST_BLOCKED");
-            return;
-          }
-          const upstream = await fetch(parsed.toString(), { method: "GET" });
+          const upstream = await fetchPublicUpstreamWithManualRedirects(targetRaw);
           res.statusCode = upstream.status;
           const ct = upstream.headers.get("content-type");
           if (ct) res.setHeader("Content-Type", ct);
           const buf = Buffer.from(await upstream.arrayBuffer());
           res.end(buf);
         } catch (err) {
-          res.statusCode = 502;
-          res.end(err instanceof Error ? err.message : "Bad Gateway");
+          const msg = err instanceof Error ? err.message : "Bad Gateway";
+          res.statusCode = msg === "ERR_FETCH_PRIVATE_HOST_BLOCKED" ? 403 : 502;
+          res.end(msg);
         }
       });
     },

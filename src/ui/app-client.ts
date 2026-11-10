@@ -405,6 +405,7 @@ export class VelesAppClient {
       files[resolvedPath] ??
       "<!doctype html><html><body><div id=\"app\">Veles Preview</div></body></html>";
     return sandboxHost.mountPreview({
+      workspaceId: this.snapshot.workspaceId,
       entryHtml,
       entryPath: resolvedPath,
       workspaceSeq: this.snapshot.headSeq,

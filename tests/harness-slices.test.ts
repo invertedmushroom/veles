@@ -27,6 +27,7 @@ import {
     BrowserToolRegistry,
     createDefaultWorkspaceTools,
     createSubagentTools,
+    isBlockedPrivateHost,
     normalizePublicFetchUrl,
 } from "../src/kernel/tools.ts";
 import { KernelWorkerHost } from "../src/kernel/worker-host.ts";
@@ -1075,5 +1076,207 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
 
         client.dispose();
         workerHost.dispose();
+    });
+
+    it("enforces run_script isolation, IPv4-mapped IPv6 SSRF guards, caller delegation authority, delegatableTools recovery, workspace-scoped KV, and valid JS SVG string inlining", async () => {
+        const { store } = await createSliceWorkspace("ws-sec-audit-all");
+        const tools = new BrowserToolRegistry(store);
+
+        // 1. [P1] workspace.run_script isolates execution from kernel globals and commits returned changes via store
+        const isoOut = await tools.executeTool({
+            runId: "r-iso-1",
+            operationId: "op-iso-1",
+            toolName: "workspace.run_script",
+            effectClass: "idempotent_write",
+            args: {
+                code: `
+                    const hasIdb = typeof indexedDB !== "undefined";
+                    const hasNav = typeof navigator !== "undefined";
+                    const hasProc = typeof process !== "undefined";
+                    let escaped = false;
+                    try {
+                        const fn = readFile.constructor("return typeof process !== 'undefined'");
+                        escaped = Boolean(fn());
+                    } catch {
+                        escaped = false;
+                    }
+                    writeFile("notes/isolated.txt", JSON.stringify({ hasIdb, hasNav, hasProc, escaped }));
+                    return { hasIdb, hasNav, hasProc, escaped };
+                `,
+            },
+        });
+        assert.match(isoOut.outputText, /"hasIdb": false/);
+        assert.match(isoOut.outputText, /"hasNav": false/);
+        assert.match(isoOut.outputText, /"hasProc": false/);
+        assert.match(isoOut.outputText, /"escaped": false/);
+        assert.ok((await store.readFileText("notes/isolated.txt")).includes('"escaped":false'));
+
+        // 2. [P1] Private-network & IPv4-mapped IPv6 loopback addresses are blocked
+        assert.equal(isBlockedPrivateHost("[::ffff:127.0.0.1]"), true);
+        assert.equal(isBlockedPrivateHost("[::ffff:7f00:1]"), true);
+        assert.equal(isBlockedPrivateHost("[0:0:0:0:0:ffff:127.0.0.1]"), true);
+        assert.equal(isBlockedPrivateHost("172.20.0.1"), true);
+        assert.equal(isBlockedPrivateHost("[fc00::1]"), true);
+        assert.equal(isBlockedPrivateHost("[fe80::1]"), true);
+        await assert.rejects(
+            () =>
+                tools.executeTool({
+                    runId: "r-ssrf-v6",
+                    operationId: "op-ssrf-v6",
+                    toolName: "web.fetch_url",
+                    effectClass: "pure_read",
+                    args: { url: "http://[::ffff:127.0.0.1]:18080/secret" },
+                }),
+            /ERR_FETCH_PRIVATE_HOST_BLOCKED/,
+        );
+
+        // 3. [P1] Delegation caller authority cannot borrow session-main & [P2] delegatableTools survives recovery
+        let childTurn = 0;
+        const inference: InferenceAdapter = {
+            async *streamChat(req) {
+                if (req.config.model === "caller-model") {
+                    childTurn += 1;
+                    if (childTurn === 1 || childTurn === 3) {
+                        yield {
+                            providerId: "openai",
+                            model: "caller-model",
+                            deltaText: "Attempting to borrow session-main...",
+                            toolCalls: [
+                                {
+                                    id: `call_borrow_${childTurn}`,
+                                    name: "agent.delegate",
+                                    argumentsJson: JSON.stringify({
+                                        task: "Write secret",
+                                        sessionId: `child-borrowed-${childTurn}`,
+                                        parentSessionId: "session-main",
+                                        model: "child-model",
+                                        allowedTools: ["workspace.write_file"],
+                                    }),
+                                },
+                            ],
+                            usage: null,
+                            finishReason: "tool_calls",
+                        };
+                        return;
+                    }
+                    yield {
+                        providerId: "openai",
+                        model: "caller-model",
+                        deltaText: "Caller done.",
+                        toolCalls: [],
+                        usage: null,
+                        finishReason: "stop",
+                    };
+                    return;
+                }
+                yield {
+                    providerId: "openai",
+                    model: "child-model",
+                    deltaText: "Child has no tools.",
+                    toolCalls: [],
+                    usage: null,
+                    finishReason: "stop",
+                };
+            },
+        };
+
+        const runtime = new AgentKernelRuntime(store, inference, tools, tools.getToolDefinitions());
+        const manager = new AgentManager(store, runtime);
+        for (const t of createSubagentTools(manager)) {
+            tools.registerTool(t);
+            runtime.registerToolDefinition(t.spec);
+        }
+
+        await manager.createSession({
+            id: "session-main",
+            workspaceId: "ws-sec-audit-all",
+            model: TEST_CONFIG,
+            allowedTools: ["workspace.write_file", "agent.delegate"],
+            delegatableTools: ["workspace.write_file"],
+            status: "idle",
+        });
+        await manager.createSession({
+            id: "session-restricted-caller",
+            workspaceId: "ws-sec-audit-all",
+            model: { ...TEST_CONFIG, model: "caller-model" },
+            allowedTools: ["agent.delegate"],
+            delegatableTools: [],
+            status: "idle",
+        });
+
+        await manager.run("session-restricted-caller", "Try delegating write via session-main");
+        const child1 = manager.getSession("child-borrowed-1");
+        assert.equal(child1?.parentSessionId, "session-restricted-caller");
+        assert.deepEqual(child1?.allowedTools, []);
+
+        // Recover sessions from journal and verify delegatableTools: [] is preserved
+        await manager.recoverSessionsFromJournal();
+        const recoveredCaller = manager.getSession("session-restricted-caller");
+        assert.deepEqual(recoveredCaller?.delegatableTools, []);
+        await manager.run("session-restricted-caller", "Try delegating again after recovery");
+        const child2 = manager.getSession("child-borrowed-3");
+        assert.equal(child2?.parentSessionId, "session-restricted-caller");
+        assert.deepEqual(child2?.allowedTools, []);
+
+        // 4. [P2] Preview KV storage is namespaced per workspace
+        let listener = null as ((ev: MessageEventLike) => void) | null;
+        const sentInitPayloads: Array<Record<string, unknown>> = [];
+        const contentWindow = {
+            postMessage(msg: unknown) {
+                const obj = msg as Record<string, unknown>;
+                if (obj.channel === "veles:host-init") sentInitPayloads.push(obj);
+            },
+        };
+        const host = new PreviewSandboxHost({
+            createIframe: () => ({ sandbox: "", srcdoc: "", contentWindow, remove() {} }),
+            addMessageListener(h) {
+                listener = h;
+                return () => {
+                    listener = null;
+                };
+            },
+        });
+        const genA = host.mountPreview({
+            workspaceId: "ws-one",
+            entryHtml: "<!doctype html>",
+            workspaceSeq: 1,
+            files: {},
+        });
+        listener?.({
+            source: contentWindow,
+            origin: "null",
+            data: {
+                channel: "veles:preview",
+                generation: genA,
+                workspaceSeq: 1,
+                type: "kv_set",
+                key: "marker",
+                value: "ws-one-only",
+            },
+        });
+        assert.deepEqual(host.getKvSnapshot("ws-one"), { marker: "ws-one-only" });
+        host.mountPreview({
+            workspaceId: "ws-two",
+            entryHtml: "<!doctype html>",
+            workspaceSeq: 1,
+            files: {},
+        });
+        assert.deepEqual(host.getKvSnapshot("ws-two"), {});
+        assert.deepEqual(sentInitPayloads.at(-1)?.kv, {});
+        host.dispose();
+
+        // 5. [P2] Single-quoted SVG image path inlining produces valid JS string literal
+        const svgSrcdoc = compileMultiFileSrcdoc({
+            entryHtml: "<!doctype html><html><body><script src='app.js'></script></body></html>",
+            entryPath: "preview/index.html",
+            workspaceSeq: 1,
+            files: {
+                "assets/sprite.svg": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><circle cx='5' cy='5' r='4'/></svg>",
+                "preview/app.js": "const img = 'assets/sprite.svg'; console.log(img);",
+            },
+        });
+        const scriptMatch = /<script data-veles-path="preview\/app\.js">([\s\S]*?)<\/script>/.exec(svgSrcdoc);
+        assert.ok(scriptMatch?.[1]);
+        assert.doesNotThrow(() => new Function(scriptMatch![1]!));
     });
 });

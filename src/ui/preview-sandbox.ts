@@ -47,6 +47,7 @@ export interface MessageEventLike {
 }
 
 export interface PreviewArtifactBundle {
+  readonly workspaceId?: string;
   readonly entryHtml: string;
   readonly entryPath?: string;
   readonly workspaceSeq?: number;
@@ -144,7 +145,7 @@ function toImageDataUrl(path: string, content: string): string | null {
   const trimmed = content.trim();
   if (trimmed.startsWith("data:")) return trimmed;
   if (path.endsWith(".svg") || trimmed.startsWith("<svg")) {
-    return `data:image/svg+xml;utf8,${encodeURIComponent(content)}`;
+    return `data:image/svg+xml;utf8,${encodeURIComponent(content).replace(/'/g, "%27")}`;
   }
   return null;
 }
@@ -156,11 +157,13 @@ function inlineScriptImagePaths(
 ): string {
   return scriptContent.replace(
     /(['"])([^'"\r\n]+\.(?:png|jpe?g|webp|gif|svg))\1/gi,
-    (fullMatch, quote, rawPath) => {
+    (fullMatch, _quote, rawPath) => {
       const asset = lookupWorkspaceAsset(String(rawPath), files, baseDir);
       if (!asset) return fullMatch;
       const dataUrl = toImageDataUrl(asset.path, asset.content);
-      return dataUrl ? `${String(quote)}${dataUrl}${String(quote)}` : fullMatch;
+      return dataUrl
+        ? JSON.stringify(dataUrl).replace(/<\/script/gi, "<\\/script")
+        : fullMatch;
     },
   );
 }
@@ -409,7 +412,8 @@ function validatePreviewDiagnosticPayload(
 export class PreviewSandboxHost {
   private readonly env: SandboxEnvironmentLike;
   private readonly onDiagnostic: (diag: PreviewRuntimeDiagnostic) => void;
-  private readonly kvStore = new Map<string, unknown>();
+  private readonly kvStoresByWorkspace = new Map<string, Map<string, unknown>>();
+  private activeWorkspaceId = "default";
   private iframe: SandboxIframeLike | null = null;
   private removeListener: (() => void) | null = null;
   private sensorsEnabled = false;
@@ -436,8 +440,22 @@ export class PreviewSandboxHost {
     return this.sensorsEnabled;
   }
 
-  public getKvSnapshot(): Readonly<Record<string, unknown>> {
-    return Object.fromEntries(this.kvStore);
+  private getWorkspaceKvStore(
+    workspaceId = this.activeWorkspaceId,
+  ): Map<string, unknown> {
+    const cleanId = workspaceId.trim() || "default";
+    let store = this.kvStoresByWorkspace.get(cleanId);
+    if (!store) {
+      store = new Map<string, unknown>();
+      this.kvStoresByWorkspace.set(cleanId, store);
+    }
+    return store;
+  }
+
+  public getKvSnapshot(
+    workspaceId = this.activeWorkspaceId,
+  ): Readonly<Record<string, unknown>> {
+    return Object.fromEntries(this.getWorkspaceKvStore(workspaceId));
   }
 
   public setSensorsEnabled(enabled: boolean): void {
@@ -458,7 +476,11 @@ export class PreviewSandboxHost {
     );
   }
 
-  private recordKvUpdate(raw: unknown, expectedGen: number): void {
+  private recordKvUpdate(
+    raw: unknown,
+    expectedGen: number,
+    workspaceKv: Map<string, unknown>,
+  ): void {
     if (typeof raw !== "object" || raw === null) return;
     const obj = raw as Record<string, unknown>;
     if (
@@ -467,7 +489,7 @@ export class PreviewSandboxHost {
       obj.type === "kv_set" &&
       typeof obj.key === "string"
     ) {
-      this.kvStore.set(obj.key, obj.value);
+      workspaceKv.set(obj.key, obj.value);
     }
   }
 
@@ -478,6 +500,9 @@ export class PreviewSandboxHost {
     this.teardownCurrentFrame();
     this.generation += 1;
     const activeGen = this.generation;
+    const workspaceKey = bundle.workspaceId?.trim() || "default";
+    this.activeWorkspaceId = workspaceKey;
+    const workspaceKv = this.getWorkspaceKvStore(workspaceKey);
 
     const frame = this.env.createIframe();
     frame.sandbox = REQUIRED_SANDBOX_FLAGS;
@@ -491,7 +516,7 @@ export class PreviewSandboxHost {
       if (ev.origin !== "null" && ev.origin !== "") {
         return;
       }
-      this.recordKvUpdate(ev.data, activeGen);
+      this.recordKvUpdate(ev.data, activeGen, workspaceKv);
       const diag = validatePreviewDiagnosticPayload(
         ev.data,
         activeGen,
@@ -510,7 +535,7 @@ export class PreviewSandboxHost {
           generation: activeGen,
           workspaceSeq: bundle.workspaceSeq ?? 0,
           files: { ...bundle.files },
-          kv: Object.fromEntries(this.kvStore),
+          kv: Object.fromEntries(workspaceKv),
         },
         "*",
       );

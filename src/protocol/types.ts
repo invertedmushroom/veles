@@ -237,6 +237,7 @@ export interface AgentSessionSpec {
   readonly model: ProviderModelConfigSpec;
   readonly systemPrompt?: string;
   readonly allowedTools?: readonly string[];
+  readonly delegatableTools?: readonly string[];
   readonly status: AgentSessionStatus;
   readonly activeRunId?: RunId | null;
 }

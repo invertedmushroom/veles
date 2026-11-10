@@ -1500,6 +1500,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   const mountedPreviewRef = useRef<{
     readonly generation: number;
     readonly assetsSignature: string;
+    readonly entryPath: string;
   } | null>(null);
 
   const iframeHostContainerRef = useRef<HTMLDivElement | null>(null);
@@ -1563,7 +1564,11 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
       sandboxHostRef.current,
       candidateEntry,
     );
-    mountedPreviewRef.current = { generation: gen, assetsSignature: workspaceAssetsSignature };
+    mountedPreviewRef.current = {
+      generation: gen,
+      assetsSignature: workspaceAssetsSignature,
+      entryPath: candidateEntry,
+    };
     setPreviewGen(gen);
   };
 
@@ -1585,6 +1590,18 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
       return;
     }
     if (rightTab !== "preview") {
+      return;
+    }
+    const candidateEntry = resolvePreviewEntryPath(
+      view.snapshot?.files ?? {},
+      selectedFile,
+    );
+    const mounted = mountedPreviewRef.current;
+    if (
+      mounted &&
+      mounted.assetsSignature === workspaceAssetsSignature &&
+      mounted.entryPath === candidateEntry
+    ) {
       return;
     }
     mountPreviewNow();

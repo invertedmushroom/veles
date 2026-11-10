@@ -112,6 +112,7 @@ export interface StartRunOptions {
   readonly sessionId?: string;
   readonly parentSessionId?: string;
   readonly allowedTools?: readonly string[];
+  readonly delegatableTools?: readonly string[];
 }
 
 export interface AgentKernelRuntimeOptions {
@@ -1071,6 +1072,13 @@ export class AgentKernelRuntime {
             ),
           }
         : {}),
+      ...(Array.isArray(p.delegatableTools)
+        ? {
+            delegatableTools: p.delegatableTools.filter(
+              (t): t is string => typeof t === "string",
+            ),
+          }
+        : {}),
     };
     this.runOptions.set(runId, opts);
     return opts;
@@ -1095,6 +1103,9 @@ export class AgentKernelRuntime {
         ...(runOpts.sessionId ? { sessionId: runOpts.sessionId } : {}),
         ...(runOpts.parentSessionId ? { parentSessionId: runOpts.parentSessionId } : {}),
         ...(runOpts.allowedTools ? { allowedTools: [...runOpts.allowedTools] } : {}),
+        ...(runOpts.delegatableTools !== undefined
+          ? { delegatableTools: [...runOpts.delegatableTools] }
+          : {}),
       },
     });
     await this.store.appendEvent({

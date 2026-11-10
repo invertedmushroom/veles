@@ -88,9 +88,10 @@ export class AgentManager implements AgentManagerContract {
       workspaceId: config.workspaceId,
       model: { ...config.model },
       allowedTools: [...config.allowedTools],
-      delegatableTools: config.delegatableTools
-        ? [...config.delegatableTools]
-        : undefined,
+      delegatableTools:
+        config.delegatableTools !== undefined
+          ? [...config.delegatableTools]
+          : undefined,
       status: config.status ?? "idle",
     };
     this.sessions.set(cleanId, normalized);
@@ -107,6 +108,9 @@ export class AgentManager implements AgentManagerContract {
       baseUrl: normalized.model.baseUrl,
       model: normalized.model.model,
       allowedTools: [...normalized.allowedTools],
+      ...(normalized.delegatableTools !== undefined
+        ? { delegatableTools: [...normalized.delegatableTools] }
+        : {}),
       status: normalized.status,
     });
   }
@@ -118,6 +122,9 @@ export class AgentManager implements AgentManagerContract {
       ...s,
       model: { ...s.model },
       allowedTools: [...s.allowedTools],
+      ...(s.delegatableTools !== undefined
+        ? { delegatableTools: [...s.delegatableTools] }
+        : {}),
     };
   }
 
@@ -126,7 +133,33 @@ export class AgentManager implements AgentManagerContract {
       ...s,
       model: { ...s.model },
       allowedTools: [...s.allowedTools],
+      ...(s.delegatableTools !== undefined
+        ? { delegatableTools: [...s.delegatableTools] }
+        : {}),
     }));
+  }
+
+  public resolveSessionForRun(
+    runId: RunId,
+    journal?: readonly RunJournalRecord[],
+  ): AgentSession | undefined {
+    for (const [sessionId, activeRunId] of this.activeRunBySession.entries()) {
+      if (activeRunId === runId) {
+        return this.getSession(sessionId);
+      }
+    }
+    if (!journal) return undefined;
+    for (let i = journal.length - 1; i >= 0; i--) {
+      const rec = journal[i]!;
+      if (
+        rec.runId === runId &&
+        rec.type === "RunCreated" &&
+        typeof rec.payload.sessionId === "string"
+      ) {
+        return this.getSession(rec.payload.sessionId);
+      }
+    }
+    return undefined;
   }
 
   public async run(sessionId: string, prompt: string): Promise<string> {
@@ -174,6 +207,7 @@ export class AgentManager implements AgentManagerContract {
           sessionId: session.id,
           parentSessionId: session.parentSessionId,
           allowedTools: effectiveAllowedTools,
+          delegatableTools: session.delegatableTools,
         },
       );
 
@@ -275,6 +309,11 @@ export class AgentManager implements AgentManagerContract {
     const allowedTools = Array.isArray(p.allowedTools)
       ? p.allowedTools.filter((t): t is string => typeof t === "string")
       : (existing?.allowedTools ?? []);
+    const delegatableTools = Array.isArray(p.delegatableTools)
+      ? p.delegatableTools.filter((t): t is string => typeof t === "string")
+      : existing?.delegatableTools !== undefined
+        ? [...existing.delegatableTools]
+        : undefined;
     const status: AgentSessionStatus =
       rec.type === "CheckpointCommitted"
         ? "idle"
@@ -293,6 +332,7 @@ export class AgentManager implements AgentManagerContract {
         model: String(p.model ?? "gpt-4o-mini"),
       },
       allowedTools,
+      ...(delegatableTools !== undefined ? { delegatableTools } : {}),
       status,
     };
   }

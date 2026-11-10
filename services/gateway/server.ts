@@ -69,6 +69,7 @@ export interface EphemeralGatewayOptions {
   readonly maxTtlMs?: number;
   readonly registeredTools?: readonly string[];
   readonly toolRunner?: GatewayToolRunner;
+  readonly allowUnrestrictedExec?: boolean;
 }
 
 function isCleanRelativePath(relPath: string): boolean {
@@ -104,6 +105,9 @@ function assertSafeExecArgv(sandboxDir: string, argv: readonly string[]): void {
   const rootWithSep =
     resolvePath(sandboxDir) + (process.platform === "win32" ? "\\" : "/");
   for (const arg of argv.slice(1)) {
+    if (/^--(?:allow-|permission|experimental-permission|insecure-)/i.test(arg)) {
+      throw new Error(`ERR_GATEWAY_SANDBOX_ESCAPE: Forbidden runtime flag ${arg}`);
+    }
     if (/(^|[\\/])\.\.([\\/]|$)/.test(arg)) {
       throw new Error(`ERR_GATEWAY_PATH_TRAVERSAL: ${arg}`);
     }
@@ -115,48 +119,100 @@ function assertSafeExecArgv(sandboxDir: string, argv: readonly string[]): void {
   }
 }
 
+function isNodeExecutable(bin: string): boolean {
+  if (bin === process.execPath) return true;
+  const base = bin.split(/[\\/]/).pop() ?? "";
+  return /^(node|nodejs)(\.exe)?$/i.test(base);
+}
+
+async function buildConfinedExecArgv(
+  sandboxDir: string,
+  cleanArgv: readonly string[],
+  scope: CapabilityScope,
+  allowUnrestrictedExec: boolean,
+): Promise<string[]> {
+  assertSafeExecArgv(sandboxDir, cleanArgv);
+  if (allowUnrestrictedExec) {
+    return [...cleanArgv];
+  }
+  if (!isNodeExecutable(cleanArgv[0]!)) {
+    throw new Error(
+      `ERR_GATEWAY_SANDBOX_ESCAPE: Binary '${cleanArgv[0]}' requires explicit allowUnrestrictedExec mode`,
+    );
+  }
+  const absSandbox = resolvePath(sandboxDir);
+  const permFlags: string[] = [
+    "--permission",
+    `--allow-fs-read=${absSandbox}`,
+    `--allow-fs-read=${absSandbox}/*`,
+    `--allow-fs-read=${absSandbox}\\*`,
+  ];
+  for (const relWritable of scope.writablePaths) {
+    if (!isCleanRelativePath(relWritable)) continue;
+    const absWritable = resolvePath(sandboxDir, relWritable);
+    await mkdir(absWritable, { recursive: true });
+    permFlags.push(
+      `--allow-fs-write=${absWritable}`,
+      `--allow-fs-write=${absWritable}/*`,
+      `--allow-fs-write=${absWritable}\\*`,
+    );
+  }
+  return [process.execPath, ...permFlags, ...cleanArgv.slice(1)];
+}
+
+export function createSandboxedToolRunner(
+  opts: { readonly allowUnrestrictedExec?: boolean } = {},
+): GatewayToolRunner {
+  const allowUnrestricted = Boolean(opts.allowUnrestrictedExec);
+  return async (sandboxDir, payload, scope, limits, signal) => {
+    if (payload.toolName === "sandbox.WriteFile") {
+      const relPath = String(payload.args.path ?? "");
+      const content = String(payload.args.content ?? "");
+      const target = assertConfinementInSandbox(
+        sandboxDir,
+        relPath,
+        scope.writablePaths,
+      );
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, content, "utf-8");
+      const verified = await readFile(target, "utf-8");
+      return {
+        exitCode: 0,
+        outputText: `Sandboxed write ok: ${relPath}`,
+        modifiedFiles: { [relPath]: verified },
+      };
+    }
+
+    if (payload.toolName === "sandbox.exec") {
+      const cmdArgv = payload.args.argv;
+      if (
+        !Array.isArray(cmdArgv) ||
+        cmdArgv.length === 0 ||
+        typeof cmdArgv[0] !== "string"
+      ) {
+        throw new Error(
+          "ERR_GATEWAY_INVALID_ARGV: sandbox.exec requires non-empty argv[]",
+        );
+      }
+      const confinedArgv = await buildConfinedExecArgv(
+        sandboxDir,
+        cmdArgv.map(String),
+        scope,
+        allowUnrestricted,
+      );
+      return runBoundedSubprocess(confinedArgv, sandboxDir, limits, signal);
+    }
+
+    throw new Error(`ERR_GATEWAY_UNSUPPORTED_TOOL: ${payload.toolName}`);
+  };
+}
+
 /**
  * Default sandboxed tool runner executing inside a temporary directory that is
  * wiped immediately upon completion, cancellation, or timeout.
  */
-export const defaultSandboxedToolRunner: GatewayToolRunner = async (
-  sandboxDir,
-  payload,
-  scope,
-  limits,
-  signal,
-) => {
-  if (payload.toolName === "sandbox.WriteFile") {
-    const relPath = String(payload.args.path ?? "");
-    const content = String(payload.args.content ?? "");
-    const target = assertConfinementInSandbox(sandboxDir, relPath, scope.writablePaths);
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, content, "utf-8");
-    const verified = await readFile(target, "utf-8");
-    return {
-      exitCode: 0,
-      outputText: `Sandboxed write ok: ${relPath}`,
-      modifiedFiles: { [relPath]: verified },
-    };
-  }
-
-  if (payload.toolName === "sandbox.exec") {
-    const cmdArgv = payload.args.argv;
-    if (!Array.isArray(cmdArgv) || cmdArgv.length === 0 || typeof cmdArgv[0] !== "string") {
-      throw new Error("ERR_GATEWAY_INVALID_ARGV: sandbox.exec requires non-empty argv[]");
-    }
-    const cleanArgv = cmdArgv.map(String);
-    assertSafeExecArgv(sandboxDir, cleanArgv);
-    return runBoundedSubprocess(
-      cleanArgv,
-      sandboxDir,
-      limits,
-      signal,
-    );
-  }
-
-  throw new Error(`ERR_GATEWAY_UNSUPPORTED_TOOL: ${payload.toolName}`);
-};
+export const defaultSandboxedToolRunner: GatewayToolRunner =
+  createSandboxedToolRunner({ allowUnrestrictedExec: false });
 
 function runBoundedSubprocess(
   argv: string[],
@@ -187,6 +243,14 @@ function runBoundedSubprocess(
         return;
       }
       const rawText = Buffer.concat(chunks).toString("utf-8");
+      if (rawText.includes("ERR_ACCESS_DENIED")) {
+        reject(
+          new Error(
+            "ERR_GATEWAY_SANDBOX_ESCAPE: Subprocess attempted unauthorized access outside sandbox",
+          ),
+        );
+        return;
+      }
       resolve({ exitCode, outputText: redactGatewayOutput(rawText) });
     };
 
@@ -228,7 +292,11 @@ export class EphemeralExecutionGateway {
     this.registeredTools = new Set(
       options.registeredTools ?? ["sandbox.exec", "sandbox.WriteFile", "inference.stream"],
     );
-    this.toolRunner = options.toolRunner ?? defaultSandboxedToolRunner;
+    this.toolRunner =
+      options.toolRunner ??
+      createSandboxedToolRunner({
+        allowUnrestrictedExec: options.allowUnrestrictedExec,
+      });
   }
 
   public get activeSandboxCount(): number {

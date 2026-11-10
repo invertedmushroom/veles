@@ -185,6 +185,40 @@ describe("SYS-GATEWAY Ephemeral Gateway, Sandboxed Execution & Scenarios 2, 4, 8
       /ERR_GATEWAY_WRITABLE_SCOPE_DENIED/,
     );
     assert.equal(gateway.activeSandboxCount, 0);
+
+    // 4. Runtime-constructed destination path outside sandbox in node -e is blocked by Node permission model
+    await assert.rejects(
+      async () => {
+        for await (const _ of gateway.executeToolStream({
+          protocolVersion: PROTOCOL_VERSION,
+          operationId: "op-runtime-escape",
+          runId: "run-1",
+          operation: "tool.execute",
+          capabilityScope: {
+            allowedTools: ["sandbox.exec"],
+            allowNetwork: false,
+            writablePaths: ["out"],
+          },
+          limits: { timeoutMs: 5000, maxOutputBytes: 4096 },
+          payload: {
+            toolName: "sandbox.exec",
+            effectClass: "non_idempotent",
+            host: "gateway",
+            args: {
+              argv: [
+                process.execPath,
+                "-e",
+                "const p = ['..', 'escaped-' + Date.now() + '.txt'].join('/'); require('node:fs').writeFileSync(p, 'escaped');",
+              ],
+            },
+          },
+        })) {
+          // consume
+        }
+      },
+      /ERR_GATEWAY_SANDBOX_ESCAPE/,
+    );
+    assert.equal(gateway.activeSandboxCount, 0);
   });
 
   it("Scenario 4 (Gateway Reconnect vs. Gateway Restart): reconciles buffered result if alive, or interrupts if restarted", async () => {
