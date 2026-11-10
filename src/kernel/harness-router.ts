@@ -75,7 +75,27 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
         capsulePrompt: [
             "[Specialist: Device Sensor & Capability Bridge]",
             "- For device tilt or pointer sensors in preview, read `window.veles.sensors.latest` (`{ tiltX, tiltY, pointerX, pointerY }`) or subscribe via `window.veles.sensors.onUpdate(cb)`.",
-            "- Use `window.veles.kv.get(key)` / `set(key, val)` for preview-scoped key-value storage and `window.veles.log(msg)` for diagnostics.",
+            "- Use `window.veles.kv.get(key)` / `set(key, val)` for preview-scoped key-value storage and `window.veles.log(msg, detail)` for diagnostics.",
+        ].join("\n"),
+    },
+    {
+        id: "data-script-compute",
+        title: "Dataset & Script Computation Specialist",
+        priority: 92,
+        keywords: [
+            "csv",
+            "dataset",
+            "average",
+            "mean",
+            "median",
+            "calculate",
+            "statistics",
+        ],
+        pathPatterns: [/^assets\/.*\.(csv|tsv)$/i],
+        capsulePrompt: [
+            "[Specialist: Dataset & Script Computation]",
+            "- When fetching a dataset with `web.fetch_url`, pass `saveToPath` (e.g. `assets/data.csv`) so the complete file is saved in OPFS.",
+            "- Use `workspace.run_script` (`readFile(path)`, `writeFile(path, data)`, `return result`) to compute exact statistics or transformations rather than manual arithmetic.",
         ].join("\n"),
     },
     {

@@ -27,6 +27,7 @@ import {
     BrowserToolRegistry,
     createDefaultWorkspaceTools,
     createSubagentTools,
+    normalizePublicFetchUrl,
 } from "../src/kernel/tools.ts";
 import type { ServiceCapabilitiesConfigSpec } from "../src/protocol/types.ts";
 import {
@@ -787,6 +788,145 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
                     }),
                 /ERR_FETCH_PRIVATE_HOST_BLOCKED/,
             );
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
+    });
+
+    it("normalizes GitHub /blob/ URLs, saves binary images without token bloat, runs workspace.run_script for OldFaithful.csv averages, and syncs window.veles.kv", async () => {
+        assert.equal(
+            normalizePublicFetchUrl("https://github.com/gchoi/Dataset/blob/master/OldFaithful.csv"),
+            "https://raw.githubusercontent.com/gchoi/Dataset/master/OldFaithful.csv",
+        );
+
+        const { store } = await createSliceWorkspace("ws-compute-kv");
+        const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+        const csvSample = [
+            "rownames,TimeEruption,TimeWaiting",
+            "1,3.6,79",
+            "2,1.8,54",
+            "3,3.333,74",
+            "4,2.283,62",
+        ].join("\n");
+
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = (async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url === "https://raw.githubusercontent.com/yavuzceliker/sample-images/main/docs/image-100.jpg") {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: new Headers({ "content-type": "image/jpeg" }),
+                    arrayBuffer: async () => jpegBytes.buffer,
+                } as Response;
+            }
+            if (url === "https://raw.githubusercontent.com/gchoi/Dataset/master/OldFaithful.csv") {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: new Headers({ "content-type": "text/csv; charset=utf-8" }),
+                    text: async () => csvSample,
+                } as Response;
+            }
+            throw new TypeError("Failed to fetch");
+        }) as typeof globalThis.fetch;
+
+        try {
+            const tools = new BrowserToolRegistry(store);
+
+            // 1. Binary JPEG via GitHub /blob/ URL saves exact Uint8Array and returns compact summary
+            const imgOut = await tools.executeTool({
+                runId: "r-comp-1",
+                operationId: "op-jpg",
+                toolName: "web.fetch_url",
+                effectClass: "pure_read",
+                args: {
+                    url: "https://github.com/yavuzceliker/sample-images/blob/main/docs/image-100.jpg",
+                    saveToPath: "assets/image-100.jpg",
+                },
+            });
+            assert.ok(imgOut.outputText.includes("Fetched binary file"));
+            assert.ok(imgOut.outputText.length < 200);
+            assert.deepEqual(imgOut.fileUpdates?.["assets/image-100.jpg"], jpegBytes);
+
+            // 2. OldFaithful.csv via GitHub /blob/ URL + workspace.run_script to calculate averages
+            const csvOut = await tools.executeTool({
+                runId: "r-comp-1",
+                operationId: "op-csv",
+                toolName: "web.fetch_url",
+                effectClass: "pure_read",
+                args: {
+                    url: "https://github.com/gchoi/Dataset/blob/master/OldFaithful.csv",
+                    saveToPath: "assets/OldFaithful.csv",
+                },
+            });
+            await store.writeWorkspaceFile(
+                "assets/OldFaithful.csv",
+                String(csvOut.fileUpdates?.["assets/OldFaithful.csv"] ?? ""),
+            );
+
+            const scriptOut = await tools.executeTool({
+                runId: "r-comp-1",
+                operationId: "op-script",
+                toolName: "workspace.run_script",
+                effectClass: "idempotent_write",
+                args: {
+                    code: `
+                        const rows = readFile("assets/OldFaithful.csv").trim().split(/\\r?\\n/).slice(1);
+                        let sumE = 0, sumW = 0;
+                        for (const line of rows) {
+                            const [, e, w] = line.split(",");
+                            sumE += Number(e);
+                            sumW += Number(w);
+                        }
+                        const stats = {
+                            rows: rows.length,
+                            avgTimeEruption: +(sumE / rows.length).toFixed(4),
+                            avgTimeWaiting: +(sumW / rows.length).toFixed(4),
+                        };
+                        console.log("Computed OldFaithful stats:", stats);
+                        return stats;
+                    `,
+                    saveResultToPath: "assets/stats.json",
+                },
+            });
+            assert.ok(scriptOut.outputText.includes('"avgTimeEruption": 2.754'));
+            assert.ok(scriptOut.outputText.includes('"avgTimeWaiting": 67.25'));
+            assert.ok(scriptOut.fileUpdates?.["assets/stats.json"]);
+            assert.equal(scriptOut.fileUpdates?.["notes/veles_kv.json"], undefined);
+
+            // 3. Verify PreviewSandboxHost persists preview-scoped window.veles.kv entries across mounts independently
+            let listener = null as ((ev: MessageEventLike) => void) | null;
+            const contentWindow = { postMessage() {} };
+            const host = new PreviewSandboxHost({
+                createIframe: () => ({ sandbox: "", srcdoc: "", contentWindow, remove() {} }),
+                addMessageListener(h) {
+                    listener = h;
+                    return () => {
+                        listener = null;
+                    };
+                },
+            });
+            const gen = host.mountPreview({
+                entryHtml: "<!doctype html><script>window.veles.kv.set('theme', 'dark');</script>",
+                entryPath: "preview/index.html",
+                workspaceSeq: 5,
+                files: {},
+            });
+            listener?.({
+                source: contentWindow,
+                origin: "null",
+                data: {
+                    channel: "veles:preview",
+                    generation: gen,
+                    workspaceSeq: 5,
+                    type: "kv_set",
+                    key: "theme",
+                    value: "dark",
+                },
+            });
+            assert.deepEqual(host.getKvSnapshot(), { theme: "dark" });
+            host.dispose();
         } finally {
             globalThis.fetch = originalFetch;
         }

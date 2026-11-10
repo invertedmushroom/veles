@@ -68,7 +68,10 @@ All thirty-three kernel, inference, session, tool, preview, multimodal, harness,
 - OpenAI requests opt into `stream_options.include_usage`; the adapter accepts the terminal usage chunk with empty `choices`. See the [official streaming usage contract](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). Interrupted streams may omit usage, so these totals describe successfully reported usage rather than a billing ledger.
 - `VelesWorkbenchApp` consumes `Auto-Repair (1x)` by clearing the checkbox before dispatch. A failed repair cannot rearm itself; another attempt requires an explicit activation.
 - Repair eligibility requires the active mounted generation and unchanged workspace/file-hash signature. Journal-only advancement (including approval denial) does not invalidate a preview of the same files. Replacing files or switching workspace invalidates old diagnostics before another repair can start. `PreviewSandboxHost` retains its per-mount `(generation, workspaceSeq)` message fence.
-- Regression evidence: `tests/harness-slices.test.ts` exercises ignored classifier cancellation and two approval pauses with runtime recreation; `tests/browser/workbench.spec.ts` exercises one-shot repair, explicit retry, journal-only approval completion, and live OpenAI token aggregation through the journal inspector. Decision: `DL-0004`.
+- `web.fetch_url` (`src/kernel/tools.ts`) automatically normalizes GitHub `/blob/` URLs to `raw.githubusercontent.com`, falls back to `/api/proxy/fetch?url=...` on browser CORS errors, preserves raw `Uint8Array` bytes for binary images/files without polluting `outputText` with binary noise, and saves full un-truncated text to OPFS (`saveToPath`) while returning a compact 20-line preview in `outputText`.
+- `workspace.run_script` (`src/kernel/tools.ts`) executes deterministic JavaScript calculations against workspace text files (`files`, `readFile`, `writeFile`, `console.log`), while `window.veles.kv` in `PreviewSandboxHost` (`src/ui/preview-sandbox.ts`) provides independent preview-scoped key-value persistence across iframe remounts inside `<iframe sandbox="allow-scripts">`.
+- `AgentKernelRuntime.executeToolWithSafeFallback` (`src/kernel/runtime.ts`) converts non-abort errors from `pure_read` and `idempotent_write` tools into recoverable `ToolResultCommitted` (`ToolError: ...`) records so the agent self-corrects on the next turn instead of halting with `uncertain_tool_outcome` (which remains strictly reserved for `non_idempotent` tools per `KERN-INV-02`).
+- Regression evidence: `tests/harness-slices.test.ts` exercises ignored classifier cancellation, two approval pauses with runtime recreation, GitHub `/blob/` normalization, binary image `web.fetch_url`, and `OldFaithful.csv` calculation via `workspace.run_script` + `window.veles.kv`; `tests/browser/workbench.spec.ts` exercises one-shot repair, explicit retry, journal-only approval completion, and live OpenAI token aggregation through the journal inspector. Decision: `DL-0004`.
 
 ## Verification
 
@@ -77,4 +80,4 @@ rtk proxy npm test
 rtk proxy npm run test:browser
 ```
 
-Verified: 38/38 Node application tests and 5/5 Chromium tests, including live OpenAI tool execution and cumulative token telemetry. `npm run build` and static architecture validation also pass.
+Verified: 43/43 Node application tests and 5/5 Chromium tests, including live OpenAI tool execution and cumulative token telemetry. `npm run build` and static architecture validation also pass.

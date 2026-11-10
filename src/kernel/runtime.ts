@@ -1444,7 +1444,7 @@ export class AgentKernelRuntime {
       },
     });
 
-    const outcome = await this.toolAdapter.executeTool({
+    const outcome = await this.executeToolWithSafeFallback({
       runId,
       operationId,
       toolName,
@@ -1475,6 +1475,24 @@ export class AgentKernelRuntime {
       fileUpdates: outcome.fileUpdates,
     });
     return "inferring";
+  }
+
+  private async executeToolWithSafeFallback(
+    req: ToolExecutionRequest,
+  ): Promise<ToolExecutionOutcome> {
+    try {
+      return await this.toolAdapter.executeTool(req);
+    } catch (err) {
+      if (req.signal?.aborted || req.effectClass === "non_idempotent") {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        gatewayInstanceId:
+          this.toolAdapter.currentGatewayInstanceId ?? "browser-local-v1",
+        outputText: `ToolError (${req.toolName}): ${msg}`,
+      };
+    }
   }
 
   private async captureObservedFileHashes(

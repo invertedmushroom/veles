@@ -143,10 +143,16 @@ function buildErrorBridgeScript(
   window.veles = {
     kv: {
       get: function(k) { return Promise.resolve(_kv[String(k)] !== undefined ? _kv[String(k)] : null); },
-      set: function(k, v) { _kv[String(k)] = String(v); return Promise.resolve(); }
+      set: function(k, v) {
+        _kv[String(k)] = v;
+        parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "kv_set", key: String(k), value: v }, "*");
+        return Promise.resolve();
+      },
+      keys: function() { return Promise.resolve(Object.keys(_kv)); }
     },
-    log: function(msg) {
-      parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "preview_log", message: String(msg) }, "*");
+    log: function(msg, detail) {
+      var extra = detail !== undefined ? " " + (typeof detail === "string" ? detail : JSON.stringify(detail)) : "";
+      parent.postMessage({ channel: "veles:preview", generation: ${generation}, workspaceSeq: ${workspaceSeq}, type: "preview_log", message: String(msg) + extra }, "*");
     },
     sensors: {
       get latest() { return _latestSensor; },
@@ -159,6 +165,9 @@ function buildErrorBridgeScript(
   window.addEventListener("message", function(ev) {
     var d = ev.data;
     if (!d || typeof d !== "object" || d.generation !== ${generation}) return;
+    if (d.channel === "veles:host-init" && d.kv && typeof d.kv === "object") {
+      Object.assign(_kv, d.kv);
+    }
     if (d.channel === "veles:host-sensor" && d.sample) {
       _latestSensor = d.sample;
       for (var j = 0; j < _sensorListeners.length; j++) {
@@ -346,6 +355,7 @@ function validatePreviewDiagnosticPayload(
 export class PreviewSandboxHost {
   private readonly env: SandboxEnvironmentLike;
   private readonly onDiagnostic: (diag: PreviewRuntimeDiagnostic) => void;
+  private readonly kvStore = new Map<string, unknown>();
   private iframe: SandboxIframeLike | null = null;
   private removeListener: (() => void) | null = null;
   private sensorsEnabled = false;
@@ -372,6 +382,10 @@ export class PreviewSandboxHost {
     return this.sensorsEnabled;
   }
 
+  public getKvSnapshot(): Readonly<Record<string, unknown>> {
+    return Object.fromEntries(this.kvStore);
+  }
+
   public setSensorsEnabled(enabled: boolean): void {
     this.sensorsEnabled = Boolean(enabled) && !this.disposed;
   }
@@ -388,6 +402,19 @@ export class PreviewSandboxHost {
       },
       "*",
     );
+  }
+
+  private recordKvUpdate(raw: unknown, expectedGen: number): void {
+    if (typeof raw !== "object" || raw === null) return;
+    const obj = raw as Record<string, unknown>;
+    if (
+      obj.channel === "veles:preview" &&
+      obj.generation === expectedGen &&
+      obj.type === "kv_set" &&
+      typeof obj.key === "string"
+    ) {
+      this.kvStore.set(obj.key, obj.value);
+    }
   }
 
   public mountPreview(bundle: PreviewArtifactBundle): number {
@@ -410,6 +437,7 @@ export class PreviewSandboxHost {
       if (ev.origin !== "null" && ev.origin !== "") {
         return;
       }
+      this.recordKvUpdate(ev.data, activeGen);
       const diag = validatePreviewDiagnosticPayload(
         ev.data,
         activeGen,
@@ -428,6 +456,7 @@ export class PreviewSandboxHost {
           generation: activeGen,
           workspaceSeq: bundle.workspaceSeq ?? 0,
           files: { ...bundle.files },
+          kv: Object.fromEntries(this.kvStore),
         },
         "*",
       );

@@ -1,5 +1,50 @@
-import { defineConfig, loadEnv } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+
+function isBlockedPrivateHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return (
+    h === "localhost" ||
+    h === "127.0.0.1" ||
+    h === "0.0.0.0" ||
+    h === "[::1]" ||
+    h.startsWith("169.254.") ||
+    h.startsWith("10.") ||
+    h.startsWith("192.168.")
+  );
+}
+
+function velesCorsFetchProxyPlugin(): Plugin {
+  return {
+    name: "veles-cors-fetch-proxy",
+    configureServer(server) {
+      server.middlewares.use("/api/proxy/fetch", async (req, res) => {
+        try {
+          const reqUrl = new URL(req.url ?? "", "http://127.0.0.1");
+          const targetRaw = reqUrl.searchParams.get("url") ?? "";
+          const parsed = new URL(targetRaw);
+          if (
+            (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+            isBlockedPrivateHost(parsed.hostname)
+          ) {
+            res.statusCode = 403;
+            res.end("ERR_FETCH_PRIVATE_HOST_BLOCKED");
+            return;
+          }
+          const upstream = await fetch(parsed.toString(), { method: "GET" });
+          res.statusCode = upstream.status;
+          const ct = upstream.headers.get("content-type");
+          if (ct) res.setHeader("Content-Type", ct);
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          res.end(buf);
+        } catch (err) {
+          res.statusCode = 502;
+          res.end(err instanceof Error ? err.message : "Bad Gateway");
+        }
+      });
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   const allEnv = loadEnv(mode, ".", "");
@@ -37,7 +82,7 @@ export default defineConfig(({ mode }) => {
         ).trim(),
       ),
     },
-    plugins: [react()],
+    plugins: [react(), velesCorsFetchProxyPlugin()],
     server: {
       port: 5173,
       strictPort: true,

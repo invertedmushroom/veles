@@ -194,6 +194,7 @@ const DEFAULT_CHILD_TOOLS: readonly string[] = [
   "workspace.read_file",
   "workspace.list_files",
   "workspace.write_file",
+  "workspace.run_script",
   "workspace.inspect_image",
   "image.generate",
   "image.transform",
@@ -822,11 +823,93 @@ function assertPublicFetchUrl(rawUrl: unknown): string {
   return parsed.toString();
 }
 
+export function normalizePublicFetchUrl(rawUrl: unknown): string {
+  const safe = assertPublicFetchUrl(rawUrl);
+  const ghBlobMatch =
+    /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/(.+)$/i.exec(safe);
+  if (ghBlobMatch) {
+    return `https://raw.githubusercontent.com/${ghBlobMatch[1]}/${ghBlobMatch[2]}/${ghBlobMatch[3]}`;
+  }
+  return safe;
+}
+
+async function fetchWithCorsFallback(
+  safeUrl: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  try {
+    return await globalThis.fetch(safeUrl, { method: "GET", signal });
+  } catch (err) {
+    const browserOrigin = (globalThis as { location?: { origin?: string } })
+      .location?.origin;
+    if (!browserOrigin || signal?.aborted) {
+      throw err;
+    }
+    const proxyUrl = `${browserOrigin}/api/proxy/fetch?url=${encodeURIComponent(safeUrl)}`;
+    return globalThis.fetch(proxyUrl, { method: "GET", signal });
+  }
+}
+
+const BINARY_EXT_RE =
+  /\.(png|jpe?g|webp|gif|bmp|ico|pdf|zip|wasm|mp3|wav|ogg|mp4)(\?.*)?$/i;
+const BINARY_MIME_RE =
+  /^(image\/(?!svg\+xml)|audio\/|video\/|application\/(octet-stream|pdf|zip|wasm))/i;
+
+function isBinaryFetchResource(
+  resp: Response,
+  url: string,
+  saveToPath: string | null,
+): boolean {
+  const mime = resp.headers?.get?.("content-type")?.trim() ?? "";
+  if (BINARY_MIME_RE.test(mime)) return true;
+  return BINARY_EXT_RE.test(saveToPath ?? url);
+}
+
+async function handleBinaryFetchResponse(
+  resp: Response,
+  safeUrl: string,
+  targetPath: string | null,
+): Promise<{
+  readonly outputText: string;
+  readonly fileUpdates?: Readonly<Record<string, Uint8Array>>;
+}> {
+  const buf =
+    typeof resp.arrayBuffer === "function"
+      ? await resp.arrayBuffer()
+      : new TextEncoder().encode(await resp.text()).buffer;
+  const bytes = new Uint8Array(buf);
+  if (!targetPath) {
+    return {
+      outputText: `Fetched binary resource from ${safeUrl} (${bytes.byteLength} bytes). Pass 'saveToPath' (e.g. 'assets/image.jpg') to save it into the workspace.`,
+    };
+  }
+  return {
+    outputText: `Fetched binary file from ${safeUrl} (${bytes.byteLength} bytes) and saved to '${targetPath}'.`,
+    fileUpdates: { [targetPath]: bytes },
+  };
+}
+
+function formatSavedTextFetchOutput(
+  safeUrl: string,
+  targetPath: string,
+  fullText: string,
+): string {
+  if (fullText.length <= 1_800) {
+    return fullText;
+  }
+  const lines = fullText.split(/\r?\n/);
+  const preview = lines.slice(0, 20).join("\n").slice(0, 1_500);
+  return (
+    `Saved ${fullText.length} chars (${lines.length} lines) from ${safeUrl} to '${targetPath}'.\n` +
+    `Preview (first ${Math.min(20, lines.length)} lines):\n${preview}`
+  );
+}
+
 const fetchUrlWorkspaceTool: RegisteredBrowserTool = {
   spec: {
     name: "web.fetch_url",
     description:
-      "Fetch text, JSON, or documentation from a public HTTP/HTTPS URL (CORS-permitting) and return its bounded content (optionally saving to `saveToPath`).",
+      "Fetch a dataset (.csv, .json), text/documentation, or binary image (.png, .jpg, .webp, .gif, .svg) from a public HTTP/HTTPS URL (auto-normalizes GitHub /blob/ links to raw content) and optionally save it to `saveToPath` in OPFS.",
     effectClass: "pure_read",
     requiresApproval: false,
     parametersSchema: {
@@ -839,23 +922,136 @@ const fetchUrlWorkspaceTool: RegisteredBrowserTool = {
     },
   },
   async handler(args, _store, signal) {
-    const safeUrl = assertPublicFetchUrl(args.url);
-    const resp = await globalThis.fetch(safeUrl, { method: "GET", signal });
+    const safeUrl = normalizePublicFetchUrl(args.url);
+    const saveToRaw = nonEmptyString(args.saveToPath);
+    const targetPath = saveToRaw ? assertSafeWorkspacePath(saveToRaw) : null;
+    const resp = await fetchWithCorsFallback(safeUrl, signal);
     if (!resp.ok) {
       throw new Error(`ERR_FETCH_HTTP_${resp.status}: Failed to fetch ${safeUrl}`);
     }
+    if (isBinaryFetchResource(resp, safeUrl, targetPath)) {
+      return handleBinaryFetchResponse(resp, safeUrl, targetPath);
+    }
     const rawText = await resp.text();
-    const cleaned = rawText
+    const cleanedFull = rawText
       .replace(/<script[\s\S]*?<\/script>/gi, "")
       .replace(/<style[\s\S]*?<\/style>/gi, "")
-      .slice(0, 12_000);
-    const saveToRaw = nonEmptyString(args.saveToPath);
-    const fileUpdates = saveToRaw
-      ? { [assertSafeWorkspacePath(saveToRaw)]: cleaned }
-      : undefined;
+      .slice(0, 500_000);
+    if (targetPath) {
+      return {
+        outputText: formatSavedTextFetchOutput(safeUrl, targetPath, cleanedFull),
+        fileUpdates: { [targetPath]: cleanedFull },
+      };
+    }
     return {
-      outputText: cleaned,
-      fileUpdates,
+      outputText: cleanedFull.slice(0, 12_000),
+    };
+  },
+};
+
+async function loadWorkspaceTextMap(
+  store: WorkspaceKernelStore,
+): Promise<Record<string, string>> {
+  const paths = await store.listFiles();
+  const files: Record<string, string> = {};
+  for (const p of paths) {
+    try {
+      files[p] = await store.readFileText(p);
+    } catch {
+      // Ignore binary blobs that are not UTF-8 text
+    }
+  }
+  return files;
+}
+
+function formatScriptLogArgs(args: readonly unknown[]): string {
+  return args
+    .map((a) => (typeof a === "string" ? a : JSON.stringify(a)))
+    .join(" ");
+}
+
+function formatScriptOutcomeText(logs: readonly string[], result: unknown): string {
+  const parts: string[] = [];
+  if (logs.length > 0) {
+    parts.push(logs.join("\n"));
+  }
+  if (result !== undefined) {
+    const serialized =
+      typeof result === "string" ? result : JSON.stringify(result, null, 2);
+    parts.push(serialized);
+  }
+  const combined = parts.join("\n").trim();
+  return (combined || "Script completed (no output).").slice(0, 8_000);
+}
+
+const AsyncFunctionCtor = Object.getPrototypeOf(async function () {})
+  .constructor as new (
+  ...args: string[]
+) => (...callArgs: unknown[]) => Promise<unknown>;
+
+const runWorkspaceScriptTool: RegisteredBrowserTool = {
+  spec: {
+    name: "workspace.run_script",
+    description:
+      "Execute a JavaScript calculation or data-processing script against workspace files. Provides `files` (path -> text map), `readFile(path)`, `writeFile(path, data)`, and `console.log(...)`.",
+    effectClass: "idempotent_write",
+    requiresApproval: false,
+    parametersSchema: {
+      type: "object",
+      properties: {
+        code: { type: "string" },
+        saveResultToPath: { type: "string" },
+      },
+      required: ["code"],
+    },
+  },
+  async handler(args, store) {
+    const code = nonEmptyString(args.code);
+    if (!code) {
+      throw new Error("ERR_SCRIPT_CODE_REQUIRED: 'code' must be a non-empty string");
+    }
+    const files = await loadWorkspaceTextMap(store);
+    const stagedUpdates: Record<string, Uint8Array | string | null> = {};
+    const logs: string[] = [];
+
+    const readFile = (p: string): string => {
+      const safe = assertSafeWorkspacePath(p);
+      const val = files[safe];
+      if (typeof val !== "string") {
+        throw new Error(`ERR_FILE_NOT_FOUND: '${safe}'`);
+      }
+      return val;
+    };
+    const writeFile = (p: string, content: unknown): void => {
+      const safe = assertSafeWorkspacePath(p);
+      const text =
+        typeof content === "string" ? content : JSON.stringify(content, null, 2);
+      files[safe] = text;
+      stagedUpdates[safe] = text;
+    };
+    const scriptConsole = {
+      log: (...a: unknown[]) => logs.push(formatScriptLogArgs(a)),
+      info: (...a: unknown[]) => logs.push(formatScriptLogArgs(a)),
+      warn: (...a: unknown[]) => logs.push(formatScriptLogArgs(a)),
+      error: (...a: unknown[]) => logs.push(formatScriptLogArgs(a)),
+    };
+
+    const fn = new AsyncFunctionCtor(
+      "files",
+      "readFile",
+      "writeFile",
+      "console",
+      code,
+    );
+    const result = await fn(files, readFile, writeFile, scriptConsole);
+    const saveResultRaw = nonEmptyString(args.saveResultToPath);
+    if (saveResultRaw && result !== undefined) {
+      writeFile(saveResultRaw, result);
+    }
+    return {
+      outputText: formatScriptOutcomeText(logs, result),
+      fileUpdates:
+        Object.keys(stagedUpdates).length > 0 ? stagedUpdates : undefined,
     };
   },
 };
@@ -1064,6 +1260,7 @@ export function createDefaultWorkspaceTools(
     inspectWorkspaceImageTool,
     listWorkspaceFilesTool,
     writeWorkspaceFileTool,
+    runWorkspaceScriptTool,
     deleteWorkspaceFileTool,
     fetchUrlWorkspaceTool,
     createWebSearchTool(
