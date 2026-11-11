@@ -19,10 +19,11 @@ registry (`BrowserToolRegistry`), the origin-isolated preview sandbox host
 (`PreviewSandboxHost` + `compileMultiFileSrcdoc`), the Ephemeral Execution Gateway (`EphemeralExecutionGateway`),
 its browser client adapter (`GatewayToolExecutionAdapter`), the Data-Coupled
 Worker `MessagePort` host, Worker entrypoint, and UI client (`KernelWorkerHost` +
-`bootBrowserKernelWorker` + `VelesAppClient`), and the chat-and-inspector workbench UI
+`bootBrowserKernelWorker` + `VelesAppClient`), the PWA & device session controller
+(`usePwaDeviceSession`), and the chat-and-inspector workbench UI
 (`WorkbenchLayout` + `VelesWorkbenchApp` + `main.tsx`).
-The Node application suites and run-control regressions pass (63 tests), alongside 13
-Chromium tests across the workbench and boundary suites (11 offline plus live OpenAI and TypeSafe).
+The Node application suites and run-control regressions pass (63 tests), alongside 14
+Chromium tests across the workbench and boundary suites (12 offline plus live OpenAI and TypeSafe).
 
 ```sh
 rtk proxy uv run --locked python .autoresearch/prepare_and_eval.py --check-only
@@ -38,7 +39,7 @@ rtk proxy npm test
 | SYS-KERNEL | `src/kernel/journal.ts`, `blobs.ts`, `lock.ts`, `idb-storage.ts`, `opfs-blobs.ts`, `abort.ts`, `run-cancellation.ts`, `runtime.ts`, `harness-router.ts`, `agent-session.ts`, `tools.ts`, `gateway-client.ts`, `worker-host.ts`, `worker-entry.ts` | Injected backends and workspace lease | Verified; [kernel](subsystems/browser-kernel.md) |
 | SYS-INFERENCE | `src/inference/openai-compatible.ts`; SSE streaming and provider isolation | Stateless per-run stream | Verified; [kernel](subsystems/browser-kernel.md) |
 | SYS-GATEWAY | `services/gateway/server.ts`; ephemeral HTTP/SSE execution, status reconciliation, sandbox cleanup | Ephemeral process (`gw-<uuid>`) | Verified; [protocol](subsystems/execution-protocol.md) |
-| SYS-UI | `src/ui/app-client.ts`, `src/ui/service-presets.ts`, `src/ui/preview-sandbox.ts`, `src/ui/chat-timeline.ts`, `src/ui/ChatTimeline.tsx`, `src/ui/WorkspaceBrowsers.tsx`, `src/ui/WorkbenchLayout.tsx`, `src/ui/VelesWorkbenchApp.tsx`, `src/ui/main.tsx`; `MessagePort` client, chat-and-inspector workbench, and isolated preview | Ephemeral view / opaque-origin iframe | Verified; [kernel](subsystems/browser-kernel.md) |
+| SYS-UI | `src/ui/app-client.ts`, `src/ui/service-presets.ts`, `src/ui/pwa-device-session.ts`, `src/ui/preview-sandbox.ts`, `src/ui/chat-timeline.ts`, `src/ui/ChatTimeline.tsx`, `src/ui/WorkspaceBrowsers.tsx`, `src/ui/WorkbenchLayout.tsx`, `src/ui/VelesWorkbenchApp.tsx`, `src/ui/main.tsx`; `MessagePort` client, PWA/device session controls, chat-and-inspector workbench, and isolated preview | Ephemeral view / opaque-origin iframe | Verified; [kernel](subsystems/browser-kernel.md) |
 | DEV-HARNESS | `.harness/`, context server, evaluator | Versioned instructions/configuration | [Tooling](subsystems/tooling.md), [gates](subsystems/decision-gates.md) |
 
 Domain reference pages describe conditional guidance, not implemented features.

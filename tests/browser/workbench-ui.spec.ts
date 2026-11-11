@@ -100,3 +100,136 @@ test("mobile browsers, exclusive inspector, and fullscreen preserve the preview"
   await expect(page.locator(".inspector-pane")).toBeVisible();
 });
 
+test("exposes PWA manifest, install prompt, screen wake lock, document fullscreen, and update controls", async ({
+  page,
+  request,
+}) => {
+  await page.addInitScript(() => {
+    const wakeState = {
+      requests: 0,
+      currentSentinel: null as { release: () => Promise<void> } | null,
+    };
+
+    class FakeWakeLockSentinel extends EventTarget {
+      released = false;
+
+      async release(): Promise<void> {
+        if (this.released) return;
+        this.released = true;
+        this.dispatchEvent(new Event("release"));
+      }
+    }
+
+    Object.defineProperty(window, "__VELES_WAKE_TEST__", {
+      configurable: true,
+      value: wakeState,
+    });
+
+    Object.defineProperty(navigator, "wakeLock", {
+      configurable: true,
+      value: {
+        request: async (type: string) => {
+          if (type !== "screen") throw new Error(`Unsupported wake lock type: ${type}`);
+          wakeState.requests += 1;
+          const sentinel = new FakeWakeLockSentinel();
+          wakeState.currentSentinel = sentinel;
+          return sentinel;
+        },
+      },
+    });
+  });
+
+  const manifestResponse = await request.get("/manifest.webmanifest");
+  expect(manifestResponse.ok()).toBeTruthy();
+  const manifest = (await manifestResponse.json()) as {
+    name?: string;
+    short_name?: string;
+    display?: string;
+    icons?: Array<{ src?: string; sizes?: string; purpose?: string }>;
+  };
+  expect(manifest.short_name).toBe("Veles");
+  expect(manifest.display).toBe("standalone");
+  expect(manifest.icons?.length ?? 0).toBeGreaterThanOrEqual(3);
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Services", exact: true }).click();
+  await expect(page.getByTestId("pwa-display-mode")).toHaveText("browser tab");
+  await expect(page.getByTestId("pwa-network-status")).toHaveText("online");
+  await expect(page.getByTestId("pwa-install")).toBeDisabled();
+
+  await page.evaluate(() => {
+    const promptEvent = new Event("beforeinstallprompt", { cancelable: true }) as Event & {
+      prompt: () => Promise<void>;
+      userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+    };
+    promptEvent.prompt = async () => undefined;
+    promptEvent.userChoice = Promise.resolve({ outcome: "accepted", platform: "web" });
+    window.dispatchEvent(promptEvent);
+  });
+
+  await expect(page.getByTestId("pwa-install")).toBeEnabled();
+  await expect(page.getByTestId("pwa-install")).toHaveText("Install app");
+  await page.getByTestId("pwa-install").click();
+  await expect(page.getByTestId("pwa-status")).toContainText("Install accepted");
+
+  const wakeToggle = page.getByTestId("wake-lock-toggle");
+  await expect(wakeToggle).toBeEnabled();
+  await expect(wakeToggle).toHaveText("Keep screen awake");
+  await wakeToggle.click();
+
+  await expect(wakeToggle).toHaveAttribute("aria-pressed", "true");
+  await expect(wakeToggle).toHaveText("Allow screen sleep");
+  await expect(page.getByTestId("wake-lock-status")).toContainText("Screen will stay awake");
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __VELES_WAKE_TEST__: { requests: number } }).__VELES_WAKE_TEST__.requests,
+    ),
+  ).toBe(1);
+
+  await page.evaluate(async () => {
+    const wakeTest = (
+      window as unknown as {
+        __VELES_WAKE_TEST__: { currentSentinel: { release: () => Promise<void> } | null };
+      }
+    ).__VELES_WAKE_TEST__;
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await wakeTest.currentSentinel?.release();
+  });
+
+  await expect(page.getByTestId("wake-lock-status")).toContainText(
+    "Wake lock paused while hidden; it will restore on return.",
+  );
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+
+  await expect(wakeToggle).toHaveAttribute("aria-pressed", "true");
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __VELES_WAKE_TEST__: { requests: number } }).__VELES_WAKE_TEST__.requests,
+    ),
+  ).toBe(2);
+
+  await wakeToggle.click();
+  await expect(wakeToggle).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("wake-lock-status")).toContainText("Screen wake lock is off.");
+
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("veles:sw-update-ready"));
+  });
+  await expect(page.getByTestId("pwa-update")).toBeVisible();
+  await expect(page.getByTestId("pwa-status")).toContainText("An app update is ready");
+  await page.getByTestId("pwa-update").click();
+  await expect(page.getByTestId("pwa-status")).toContainText("Applying update");
+});
+
+

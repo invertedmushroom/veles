@@ -188,7 +188,7 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
     },
     {
         id: "diagram-design",
-        title: "Technical Diagram & SVG Layout Specialist",
+        title: "Technical Topology & Diagram Specialist",
         priority: 104,
         keywords: ["diagram-design", "diagram", "diagrams", "flowchart", "state machine", "sequence diagram", "architecture diagram", "data layout", "wire frame", "wire-frame"],
         pathPatterns: [],
@@ -277,7 +277,7 @@ function buildDecisionRequestPayload(
         questions: profiles.map((p) => ({
             type: "predicate",
             name: p.id,
-            instructions: `${p.title}. ${p.routingHint ?? ""} (${p.keywords.join(", ")})`,
+            instructions: `Does this task need ${p.title} expertise? ${p.routingHint ?? ""} Relevant topics: ${p.keywords.join(", ")}.`,
         })),
     };
 }

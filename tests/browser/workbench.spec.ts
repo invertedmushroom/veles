@@ -6,10 +6,12 @@ test("executes live browser-only TypeSafe specialist classification through the 
   test.setTimeout(60_000);
   await page.goto("/");
   await page.getByRole("button", { name: "Services", exact: true }).click();
-  await expect(page.locator("#svc-decision-mode")).toHaveValue("typesafe");
-  await expect(page.locator("#svc-decision-model")).toHaveValue("jev-1.14.0");
+  await expect(page.locator("#svc-decision-mode")).toHaveValue("openai-decisions");
+  await expect(page.locator("#svc-decision-model")).toHaveValue("gpt-6-luna");
   await expect(page.locator("#svc-chat-provider")).toHaveValue("openai");
   await expect(page.locator("#svc-chat-model")).toHaveValue("gpt-4o");
+  await page.locator("#svc-decision-mode").selectOption("typesafe");
+  await expect(page.locator("#svc-decision-model")).toHaveValue("jev-1.14.0");
   const configured = await page.locator("#svc-decision-key").evaluate(
     (input) => (input as HTMLInputElement).value.length > 10,
   );
@@ -258,7 +260,8 @@ test.describe("Veles Browser Workbench E2E (Real Chromium Web Locks, IDB, OPFS, 
     await page.getByRole("button", { name: "Services", exact: true }).click();
     await expect(page.locator("#svc-chat-provider")).toHaveValue("openai");
     await expect(page.locator("#svc-chat-model")).toHaveValue("gpt-4o");
-    await expect(page.locator("#svc-decision-mode")).toHaveValue("typesafe");
+    await expect(page.locator("#svc-decision-mode")).toHaveValue("openai-decisions");
+    await expect(page.locator("#svc-decision-model")).toHaveValue("gpt-6-luna");
     const apiKeyInput = page.locator("#svc-chat-key");
     expect((await apiKeyInput.inputValue()).length).toBeGreaterThan(10);
     await page.getByRole("button", { name: "✕ Close Services" }).click();
@@ -311,7 +314,7 @@ test.describe("Veles Browser Workbench E2E (Real Chromium Web Locks, IDB, OPFS, 
       if (checkpoint.payload.inferenceUsage) requestTokens = checkpoint.payload.inferenceUsage.totalTokens;
       if (checkpoint.payload.harnessRouting) {
         const routing = checkpoint.payload.harnessRouting;
-        expect(routing.configuredMode).toBe("typesafe");
+        expect(routing.configuredMode).toBe("openai-decisions");
         expect(["tier0_deterministic", "tier1_classifier"]).toContain(routing.source);
         if (routing.source === "tier1_classifier") expect(routing.specialistIds.length).toBeGreaterThan(0);
         else expect(routing.fallbackReason).toBeTruthy();

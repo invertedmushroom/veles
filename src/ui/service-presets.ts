@@ -28,6 +28,8 @@ const ENV_LAYA_URL =
     ? __VELES_LAYA_URL__
     : "http://127.0.0.1:11434/v1/decisions";
 
+export const OPENAI_DECISIONS_ENDPOINT = "https://api.openai.com/v1/decisions";
+
 export const DECISION_MODE_PRESETS: Record<
   DecisionServiceMode,
   { readonly label: string; readonly endpointUrl: string; readonly model: string; readonly apiKey?: string }
@@ -46,7 +48,7 @@ export const DECISION_MODE_PRESETS: Record<
   "openai-decisions": {
     label: "OpenAI Decisions API (gpt-6-luna)",
     apiKey: ENV_OPENAI_KEY,
-    endpointUrl: "https://api.openai.com/v1/decisions",
+    endpointUrl: OPENAI_DECISIONS_ENDPOINT,
     model: "gpt-6-luna",
   },
   "local-laya": {
@@ -84,6 +86,9 @@ export const DEFAULT_BROWSER_SERVICES: ServiceCapabilitiesConfigSpec = {
   ...DEFAULT_SERVICE_CAPABILITIES_CONFIG,
   decision: {
     ...DEFAULT_SERVICE_CAPABILITIES_CONFIG.decision,
-    mode: "typesafe", endpointUrl: TYPESAFE_SYSTEM_ONE_ENDPOINT, model: "jev-1.14.0", apiKey: ENV_TYPESAFE_KEY,
+    mode: "openai-decisions",
+    endpointUrl: OPENAI_DECISIONS_ENDPOINT,
+    model: "gpt-6-luna",
+    apiKey: ENV_OPENAI_KEY,
   },
 };

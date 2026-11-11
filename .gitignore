@@ -24,3 +24,4 @@ wheels/
 node_modules/
 
 .context/explorations/*
+.certs/

@@ -37,6 +37,10 @@ import { WorkbenchLayout, type ExpandedPane } from "./WorkbenchLayout.tsx";
 import { ChatTimeline } from "./ChatTimeline.tsx";
 import { projectChatRuns } from "./chat-timeline.ts";
 import { WorkspaceBrowser, type BrowserPanel } from "./WorkspaceBrowsers.tsx";
+import {
+  usePwaDeviceSession,
+  type PwaDeviceSessionView,
+} from "./pwa-device-session.ts";
 import "./workbench.css";
 
 function createDomSandboxEnvironment(
@@ -384,8 +388,101 @@ function MediaAndSearchServiceCard({
   );
 }
 
+function WorkspaceAndDeviceCard({
+  snap,
+  pwa,
+}: {
+  readonly snap: WorkspaceStateSnapshot | null;
+  readonly pwa: PwaDeviceSessionView;
+}) {
+  const isLeader = snap?.leaseMode !== "ReadOnly_Observer";
+  return (
+    <div className="service-card" aria-label="Workspace status">
+      <div className="service-card-title">
+        <span>Workspace status · {snap?.title ?? "Initializing…"}</span>
+        <span data-testid="pwa-display-mode" className="hash-badge">
+          {pwa.displayMode}
+        </span>
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+        <span className={`telemetry-pill ${isLeader ? "leader" : "observer"}`}>
+          {isLeader
+            ? "ReadWrite_Leader"
+            : "ReadOnly_Observer (Locked by other tab)"}
+        </span>
+        <span className="telemetry-pill">
+          Head Seq: <strong>#{snap?.headSeq ?? 0}</strong> ·{" "}
+          {pwa.persisted ? "Persisted" : "Best-Effort"}
+        </span>
+        <span className="telemetry-pill gateway">
+          Gateway:{" "}
+          <code>{(snap?.gatewayInstanceId ?? "browser-local-v1").slice(0, 18)}</code>
+        </span>
+        <span data-testid="pwa-network-status" className="telemetry-pill">
+          {pwa.networkOnline ? "online" : "offline"}
+        </span>
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+        <button
+          type="button"
+          data-testid="pwa-install"
+          className="wb-btn"
+          disabled={!pwa.canInstall}
+          onClick={() => void pwa.triggerInstall()}
+        >
+          {pwa.installButtonLabel}
+        </button>
+        <button
+          type="button"
+          data-testid="wake-lock-toggle"
+          className="wb-btn"
+          disabled={!pwa.wakeLockSupported || pwa.wakeLockPending}
+          aria-pressed={pwa.wakeLockActive}
+          onClick={() => void pwa.toggleWakeLock()}
+        >
+          {pwa.wakeLockButtonLabel}
+        </button>
+        <button
+          type="button"
+          data-testid="app-fullscreen-toggle"
+          className="wb-btn"
+          aria-pressed={pwa.fullscreenActive}
+          onClick={() => void pwa.toggleAppFullscreen()}
+        >
+          {pwa.fullscreenButtonLabel}
+        </button>
+        {pwa.updateAvailable && (
+          <button
+            type="button"
+            data-testid="pwa-update"
+            className="wb-btn"
+            disabled={pwa.applyingUpdate}
+            onClick={pwa.triggerUpdate}
+          >
+            {pwa.applyingUpdate ? "Applying update…" : "Apply update"}
+          </button>
+        )}
+      </div>
+      <div
+        data-testid="pwa-status"
+        style={{ fontSize: 11, color: "#90a8a0", marginTop: 4 }}
+      >
+        {pwa.pwaStatus}
+      </div>
+      <div
+        data-testid="wake-lock-status"
+        style={{ fontSize: 11, color: "#90a8a0" }}
+      >
+        {pwa.wakeLockStatus}
+      </div>
+    </div>
+  );
+}
+
 function ServiceConfigPanel({
-  provider, snap, persisted,
+  provider,
+  snap,
+  pwa,
   serviceConfig,
   isObserver,
   onChangeProvider,
@@ -394,7 +491,7 @@ function ServiceConfigPanel({
 }: {
   readonly provider: ProviderModelConfigSpec;
   readonly snap: WorkspaceStateSnapshot | null;
-  readonly persisted: boolean;
+  readonly pwa: PwaDeviceSessionView;
   readonly serviceConfig: ServiceCapabilitiesConfigSpec;
   readonly isObserver: boolean;
   readonly onChangeProvider: (next: ProviderModelConfigSpec) => void;
@@ -414,7 +511,6 @@ function ServiceConfigPanel({
       if (previousFocus.current instanceof HTMLElement && previousFocus.current.isConnected) previousFocus.current.focus();
     };
   }, [onClose]);
-  const isLeader = snap?.leaseMode !== "ReadOnly_Observer";
   return (
     <section
       id="service-config-panel"
@@ -426,7 +522,7 @@ function ServiceConfigPanel({
         <div>
           <strong>⚙️ Veles Capability &amp; Service Configuration</strong>{" "}
           <span style={{ color: "#90a8a0", marginLeft: 8 }}>
-            Configure Chat LLM, System-1 Decision API (TypeSafe Jev / OpenAI / Local Laya),
+            Configure Chat LLM, System-1 Decision API (OpenAI Decisions / TypeSafe Jev / Local Laya),
             Image Generation, and Live Web Search.
           </span>
         </div>
@@ -447,12 +543,7 @@ function ServiceConfigPanel({
             onChangeServiceConfig({ ...serviceConfig, decision })
           }
         />
-        <div className="service-card" aria-label="Workspace status">
-          <div className="service-card-title">Workspace status · {snap?.title ?? "Initializing…"}</div>
-          <span className={`telemetry-pill ${isLeader ? "leader" : "observer"}`}>{isLeader ? "ReadWrite_Leader" : "ReadOnly_Observer (Locked by other tab)"}</span>
-          <span className="telemetry-pill">Head Seq: <strong>#{snap?.headSeq ?? 0}</strong> · {persisted ? "Persisted" : "Best-Effort"}</span>
-          <span className="telemetry-pill gateway">Gateway: <code>{(snap?.gatewayInstanceId ?? "browser-local-v1").slice(0, 18)}</code></span>
-        </div>
+        <WorkspaceAndDeviceCard snap={snap} pwa={pwa} />
         <MediaAndSearchServiceCard
           serviceConfig={serviceConfig}
           isObserver={isObserver}
@@ -1080,7 +1171,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   );
   const [diagnostics, setDiagnostics] = useState<PreviewRuntimeDiagnostic[]>([]);
   const [previewGen, setPreviewGen] = useState(0);
-  const [persisted, setPersisted] = useState(false);
+  const pwa = usePwaDeviceSession();
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [autoRepairEnabled, setAutoRepairEnabled] = useState(false);
   const [sensorsEnabled, setSensorsEnabled] = useState(false);
@@ -1125,7 +1216,6 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
         }
       });
     });
-    void navigator.storage?.persisted?.().then(setPersisted).catch(() => {});
     return () => {
       unsub();
       sandboxHostRef.current?.dispose();
@@ -1343,7 +1433,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           {showServicesPanel && (
             <ServiceConfigPanel
               snap={snap}
-              persisted={persisted}
+              pwa={pwa}
               provider={view.selectedProvider}
               serviceConfig={view.serviceConfig}
               isObserver={Boolean(isObserver)}
