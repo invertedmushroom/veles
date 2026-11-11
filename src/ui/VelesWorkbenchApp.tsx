@@ -466,20 +466,18 @@ function ServiceConfigPanel({
 function TopAuthorityBar({
   snap, newWorkspaceName, showServicesPanel, browserPanel,
   onToggleBrowser, onChangeNewWorkspaceName, onToggleServicesPanel,
-  onSwitchWorkspace, onCreateWorkspace, onDeleteWorkspace, onExport, onImportJson,
+  onSwitchWorkspace, onCreateWorkspace, onDeleteWorkspace,
 }: {
   readonly snap: WorkspaceStateSnapshot | null;
   readonly newWorkspaceName: string;
   readonly showServicesPanel: boolean;
   readonly browserPanel: BrowserPanel | null;
-  readonly onToggleBrowser: (panel: BrowserPanel) => void;
+  readonly onToggleBrowser: () => void;
   readonly onChangeNewWorkspaceName: (val: string) => void;
   readonly onToggleServicesPanel: () => void;
   readonly onSwitchWorkspace: (workspaceId: string, title?: string) => void;
   readonly onCreateWorkspace: () => void;
   readonly onDeleteWorkspace: () => void;
-  readonly onExport: () => void;
-  readonly onImportJson: () => void;
 }) {
   const isLeader = snap?.leaseMode !== "ReadOnly_Observer";
   const workspaces = snap?.workspaces ?? [];
@@ -524,12 +522,8 @@ function TopAuthorityBar({
         </form>
       </details>
       <button type="button" className="workspace-action" aria-label="Delete workspace" title="Delete workspace" disabled={!isLeader} onClick={onDeleteWorkspace}><span aria-hidden="true">🗑</span><span className="action-label">Delete</span></button>
-      <button type="button" className="workspace-action" aria-label="Export workspace" title="Export workspace" onClick={onExport}><span aria-hidden="true">↥</span><span className="action-label">Export</span></button>
-      <button type="button" className="workspace-action" aria-label="Import workspace" title="Import workspace" disabled={!isLeader} onClick={onImportJson}><span aria-hidden="true">↧</span><span className="action-label">Import</span></button>
-    </div>
-    <div className="browser-toggles">
-      <button type="button" data-browser-toggle aria-label="Browse files" title="Files" aria-expanded={browserPanel === "files"} onClick={() => onToggleBrowser("files")}>📁</button>
-      <button type="button" data-browser-toggle aria-label="Browse journal" title="Run journal" aria-expanded={browserPanel === "journal"} onClick={() => onToggleBrowser("journal")}>📜</button>
+      <button type="button" data-browser-toggle aria-label="Browse files" title="Files, journal and project"
+        aria-expanded={browserPanel !== null} aria-controls="workspace-browser" onClick={onToggleBrowser}>📁</button>
     </div>
     <button type="button" className="services-toggle" aria-label="Services" title="Services and workspace status"
       aria-expanded={showServicesPanel} aria-controls="service-config-panel" onClick={onToggleServicesPanel}>⚙️</button>
@@ -1317,7 +1311,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   };
 
   const handleImportPrompt = () => {
-    const raw = window.prompt("Paste exported Veles WorkspaceArchiveBundle JSON:");
+    const raw = window.prompt("Paste your exported project JSON:");
     if (!raw) return;
     try {
       const parsed: unknown = JSON.parse(raw);
@@ -1334,7 +1328,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
         <TopAuthorityBar
           snap={snap}
           browserPanel={browserPanel}
-          onToggleBrowser={(panel) => { setShowServicesPanel(false); setBrowserPanel((current) => current === panel ? null : panel); }}
+          onToggleBrowser={() => { setShowServicesPanel(false); setBrowserPanel((current) => current === null ? "files" : null); }}
           newWorkspaceName={newWorkspaceName}
           showServicesPanel={showServicesPanel}
           onChangeNewWorkspaceName={setNewWorkspaceName}
@@ -1342,8 +1336,6 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           onSwitchWorkspace={handleSwitchWorkspace}
           onCreateWorkspace={handleCreateWorkspace}
           onDeleteWorkspace={handleDeleteWorkspace}
-          onExport={handleExport}
-          onImportJson={handleImportPrompt}
         />
       }
       banner={
@@ -1370,6 +1362,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
       overlay={browserPanel && <WorkspaceBrowser panel={browserPanel} snapshot={snap} selectedFile={activeFilePath}
         selectedRecord={selectedRecord} onClose={closeBrowser} onChangePanel={setBrowserPanel}
         onSelectFile={inspectFile} onSelectRecord={inspectRecord}
+        onImport={handleImportPrompt} onExport={handleExport}
         onUpload={(path, content) => { void client.uploadWorkspaceFile(path, content).catch(() => {}); }} />}
       chatPane={
         <CenterRunStreamPane

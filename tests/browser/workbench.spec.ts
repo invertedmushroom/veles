@@ -1,5 +1,6 @@
+import { readFile } from "node:fs/promises";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
-import { configureOfflineRun, expectWorkspaceStatus } from "./workbench-helpers.ts";
+import { configureOfflineRun, expectWorkspaceStatus, openWorkspacePanel } from "./workbench-helpers.ts";
 
 test("executes live browser-only TypeSafe specialist classification through the frontend proxy", async ({ page }) => {
   test.setTimeout(60_000);
@@ -157,8 +158,18 @@ test.describe("Veles Browser Workbench E2E (Real Chromium Web Locks, IDB, OPFS, 
     await page.getByRole("button", { name: "Remount Preview" }).click();
     await expect(frame.locator("#count-val")).toHaveText("42");
 
-    // 4c. Create a second workspace, verify full isolation (0 files, Head Seq #0), and delete it to return to Alpha
-      await page.getByRole("button", { name: "New workspace", exact: true }).click();
+    // Project archives are accessible from the same browser as files and the journal.
+    const originalWorkspaceId = await page.getByLabel("Switch Workspace").inputValue();
+    await openWorkspacePanel(page, "project");
+    const downloaded = page.waitForEvent("download");
+    await page.getByRole("button", { name: "↥ Export project", exact: true }).click();
+    const downloadPath = await (await downloaded).path();
+    expect(downloadPath).not.toBeNull();
+    const archive = await readFile(downloadPath!, "utf8");
+    await page.getByRole("button", { name: "Close browser" }).click();
+
+    // Create an isolated target, import the archive there, then delete the copy.
+    await page.getByRole("button", { name: "New workspace", exact: true }).click();
     await page.getByLabel("New Workspace Name").fill("Sandbox Beta");
     await page.getByRole("button", { name: "Create workspace", exact: true }).click();
     await expect(page.getByLabel("Switch Workspace")).toContainText("Sandbox Beta");
@@ -166,8 +177,15 @@ test.describe("Veles Browser Workbench E2E (Real Chromium Web Locks, IDB, OPFS, 
     await page.getByRole("button", { name: "Browse files", exact: true }).click();
     await expect(page.getByRole("button", { name: "📁 Files (0)" })).toBeVisible();
     await page.getByRole("button", { name: "Close browser" }).click();
-      await page.getByRole("button", { name: "Delete workspace", exact: true }).click();
-    await expect(page.getByLabel("Switch Workspace")).toContainText("Alpha");
+    await openWorkspacePanel(page, "project");
+    page.once("dialog", (dialog) => { void dialog.accept(archive); });
+    await page.getByRole("button", { name: "↧ Import project", exact: true }).click();
+    await expect(page.getByLabel("Switch Workspace").locator("option:checked")).toHaveText("Alpha");
+    await page.getByRole("button", { name: /^📁 Files/ }).click();
+    await expect(page.locator(".item-row", { hasText: "index.html" })).toBeVisible();
+    await page.getByRole("button", { name: "Close browser" }).click();
+    await page.getByRole("button", { name: "Delete workspace", exact: true }).click();
+    await expect(page.getByLabel("Switch Workspace")).toHaveValue(originalWorkspaceId);
 
     // 5. Scenario 3: Reload page and verify IndexedDB journal + OPFS index.html persist
     await page.reload();
@@ -177,7 +195,7 @@ test.describe("Veles Browser Workbench E2E (Real Chromium Web Locks, IDB, OPFS, 
     await page.getByRole("button", { name: "✕ Close Services" }).click();
     await page.getByRole("button", { name: "Browse files", exact: true }).click();
     await expect(page.locator(".item-row", { hasText: "index.html" })).toBeVisible();
-    await page.getByRole("button", { name: "Browse journal", exact: true }).click();
+    await openWorkspacePanel(page, "journal");
     await expect(page.locator(".item-row", { hasText: "RunCompleted" })).toBeVisible();
   });
 
@@ -197,6 +215,9 @@ test.describe("Veles Browser Workbench E2E (Real Chromium Web Locks, IDB, OPFS, 
     await expect(
       observerPage.getByRole("button", { name: "Run Prompt" }),
     ).toBeDisabled();
+    await openWorkspacePanel(observerPage, "project");
+    await expect(observerPage.getByRole("button", { name: "↧ Import project", exact: true })).toBeDisabled();
+    await expect(observerPage.getByRole("button", { name: "↥ Export project", exact: true })).toBeEnabled();
     await observerPage.close();
 
     await expect(leaderPage.getByRole("button", { name: /Simulate Quota|Gateway Restart|Drop Stream/i })).toHaveCount(0);
@@ -259,7 +280,7 @@ test.describe("Veles Browser Workbench E2E (Real Chromium Web Locks, IDB, OPFS, 
     await expect(
       page.locator(".item-row", { hasText: "index.html" }),
     ).toBeVisible();
-    await page.getByRole("button", { name: "Browse journal", exact: true }).click();
+    await openWorkspacePanel(page, "journal");
     await expect(
       page.locator(".item-row", { hasText: "ToolResultCommitted" }),
     ).toBeVisible();
@@ -278,13 +299,13 @@ test.describe("Veles Browser Workbench E2E (Real Chromium Web Locks, IDB, OPFS, 
     // Inspect the durable records through the workbench's existing journal view.
     await page.getByRole("button", { name: "Code", exact: true }).click();
     const journalRecord = page.locator(".section-box").filter({ hasText: "Journal Record #" }).locator("pre");
-    await page.getByRole("button", { name: "Browse journal", exact: true }).click();
+    await openWorkspacePanel(page, "journal");
     const checkpoints = page.locator(".item-row", { hasText: "CheckpointCommitted" });
     const checkpointCount = await checkpoints.count();
     let requestTokens = 0;
     let routingSeen = false;
     for (let index = 0; index < checkpointCount; index += 1) {
-      if (index > 0) await page.getByRole("button", { name: "Browse journal", exact: true }).click();
+      if (index > 0) await openWorkspacePanel(page, "journal");
       await checkpoints.nth(index).click();
       const checkpoint = JSON.parse(await journalRecord.innerText());
       if (checkpoint.payload.inferenceUsage) requestTokens = checkpoint.payload.inferenceUsage.totalTokens;
@@ -299,7 +320,7 @@ test.describe("Veles Browser Workbench E2E (Real Chromium Web Locks, IDB, OPFS, 
     }
     expect(requestTokens).toBeGreaterThan(0);
     expect(routingSeen).toBe(true);
-    await page.getByRole("button", { name: "Browse journal", exact: true }).click();
+    await openWorkspacePanel(page, "journal");
     await page.locator(".item-row", { hasText: "RunCompleted" }).click();
     const completed = JSON.parse(await journalRecord.innerText());
     expect(completed.payload.durationMs).toBeGreaterThan(0);

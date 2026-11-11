@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type { RunJournalRecord, WorkspaceStateSnapshot } from "../protocol/types.ts";
 
-export type BrowserPanel = "files" | "journal";
+export type BrowserPanel = "files" | "journal" | "project";
+
+const PANEL_LABELS: Record<BrowserPanel, string> = {
+  files: "Workspace files",
+  journal: "Run journal",
+  project: "Project archive",
+};
 
 function FileList({ snapshot, selectedFile, onSelect, onUpload }: {
   readonly snapshot: WorkspaceStateSnapshot | null;
@@ -48,7 +54,22 @@ function JournalList({ journal, selectedId, onSelect }: {
   </>;
 }
 
-export function WorkspaceBrowser({ panel, snapshot, selectedFile, selectedRecord, onClose, onChangePanel, onSelectFile, onSelectRecord, onUpload }: {
+function ProjectActions({ snapshot, onImport, onExport }: {
+  readonly snapshot: WorkspaceStateSnapshot | null;
+  readonly onImport: () => void;
+  readonly onExport: () => void;
+}) {
+  return <section className="browser-project" aria-label="Project actions">
+    <strong>{snapshot?.title ?? "Project"}</strong>
+    <p>Export this project as a JSON archive, or import a saved archive.</p>
+    <div className="project-actions">
+      <button type="button" className="wb-btn" disabled={!snapshot || snapshot.leaseMode === "ReadOnly_Observer"} onClick={onImport}>↧ Import project</button>
+      <button type="button" className="wb-btn" disabled={!snapshot} onClick={onExport}>↥ Export project</button>
+    </div>
+  </section>;
+}
+
+export function WorkspaceBrowser({ panel, snapshot, selectedFile, selectedRecord, onClose, onChangePanel, onSelectFile, onSelectRecord, onUpload, onImport, onExport }: {
   readonly panel: BrowserPanel;
   readonly snapshot: WorkspaceStateSnapshot | null;
   readonly selectedFile: string | null;
@@ -58,6 +79,8 @@ export function WorkspaceBrowser({ panel, snapshot, selectedFile, selectedRecord
   readonly onSelectFile: (path: string) => void;
   readonly onSelectRecord: (record: RunJournalRecord) => void;
   readonly onUpload: (path: string, content: string | Uint8Array) => void;
+  readonly onImport: () => void;
+  readonly onExport: () => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const previousFocus = useRef(document.activeElement);
@@ -76,12 +99,14 @@ export function WorkspaceBrowser({ panel, snapshot, selectedFile, selectedRecord
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
   }, [onClose]);
-  return <div className="workspace-browser" ref={container} role="dialog" aria-label={panel === "files" ? "Workspace files" : "Run journal"}>
+  return <div id="workspace-browser" className="workspace-browser" ref={container} role="dialog" aria-label={PANEL_LABELS[panel]}>
     <div className="pane-header"><div className="browser-tabs">
       <button className="wb-btn" type="button" aria-pressed={panel === "files"} onClick={() => onChangePanel("files")}>📁 Files ({Object.keys(snapshot?.files ?? {}).length})</button>
       <button className="wb-btn" type="button" aria-pressed={panel === "journal"} onClick={() => onChangePanel("journal")}>📜 Journal ({snapshot?.journal.length ?? 0})</button>
+      <button className="wb-btn" type="button" aria-pressed={panel === "project"} onClick={() => onChangePanel("project")}>Project</button>
     </div><button className="wb-btn" type="button" aria-label="Close browser" onClick={onClose}>✕</button></div>
-    {panel === "files" ? <FileList snapshot={snapshot} selectedFile={selectedFile} onSelect={onSelectFile} onUpload={onUpload} /> :
-      <JournalList journal={snapshot?.journal ?? []} selectedId={selectedRecord?.eventId} onSelect={onSelectRecord} />}
+    {panel === "files" && <FileList snapshot={snapshot} selectedFile={selectedFile} onSelect={onSelectFile} onUpload={onUpload} />}
+    {panel === "journal" && <JournalList journal={snapshot?.journal ?? []} selectedId={selectedRecord?.eventId} onSelect={onSelectRecord} />}
+    {panel === "project" && <ProjectActions snapshot={snapshot} onImport={onImport} onExport={onExport} />}
   </div>;
 }

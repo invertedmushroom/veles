@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { configureOfflineRun } from "./workbench-helpers.ts";
+import { configureOfflineRun, openWorkspacePanel } from "./workbench-helpers.ts";
 
 test("shows submitted text immediately, stops a waiting provider, and permits the next run", async ({ page, context }) => {
   let release!: () => void;
@@ -56,6 +56,12 @@ test("mobile browsers, exclusive inspector, and fullscreen preserve the preview"
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await configureOfflineRun(page);
+  await openWorkspacePanel(page, "project");
+  await expect(page.getByRole("dialog", { name: "Project archive" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Browse files", exact: true })).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("banner").getByRole("button", { name: /Browse journal|Import|Export/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "Browse files", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.getByRole("button", { name: "Run Prompt" }).click();
   await page.getByRole("button", { name: /Approve Execution/ }).click();
   await expect(page.locator(".chat-pane .pane-header")).toContainText("State: completed");
@@ -75,13 +81,13 @@ test("mobile browsers, exclusive inspector, and fullscreen preserve the preview"
   await page.locator(".item-row", { hasText: "index.html" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator(".inspector-pane")).toContainText("File: index.html");
-  await page.getByRole("button", { name: "Browse journal" }).click();
+  await openWorkspacePanel(page, "journal");
   await page.locator(".item-row", { hasText: "RunCreated" }).click();
   await expect(page.locator(".inspector-pane")).toContainText("Journal Record #");
   await expect(page.locator(".inspector-pane")).not.toContainText("File: index.html");
   await page.getByRole("button", { name: /Live Preview/ }).click();
   await expect(frame.locator("#count-val")).toHaveText("43");
-  await page.getByRole("button", { name: "Browse journal" }).click();
+  await openWorkspacePanel(page, "journal");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "Exit inspector fullscreen" })).toBeVisible();
   await page.keyboard.press("Escape");

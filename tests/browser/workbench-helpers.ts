@@ -14,3 +14,10 @@ export async function expectWorkspaceStatus(page: Page, text: string) {
   await page.getByRole("button", { name: "✕ Close Services", exact: true }).click();
 }
 
+export async function openWorkspacePanel(page: Page, panel: "journal" | "project") {
+  if (!await page.locator("#workspace-browser").isVisible()) {
+    await page.getByRole("button", { name: "Browse files", exact: true }).click();
+  }
+  const name = panel === "journal" ? /^📜 Journal/ : "Project";
+  await page.locator(".browser-tabs").getByRole("button", { name }).click();
+}

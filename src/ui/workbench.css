@@ -408,10 +408,10 @@ html, body, #root {
 .workspace-create > summary[aria-disabled=true] { opacity: .45; cursor: not-allowed; }
 .workspace-create-form { position: absolute; top: calc(100% + 12px); left: 0; z-index: 25; width: 260px; display: flex; flex-direction: column; gap: 10px; padding: 16px; background: #14232c; border: 1px solid #50685e; border-radius: 8px; box-shadow: 0 16px 48px #0008; }
 .workspace-create-form input { width: 100%; min-width: 0; }
-.browser-toggles { display: flex; gap: 6px; margin-left: auto; }
-.browser-toggles button, .workspace-toolbar .services-toggle { min-width: 38px; min-height: 36px; font-size: 18px; }
-[aria-pressed=true], .browser-toggles [aria-expanded=true], .services-toggle[aria-expanded=true] { border-color: #9ebd9d; background: #284239; }
-.workspace-browser { position: absolute; z-index: 30; right: 12px; top: 58px; width: min(540px, calc(100vw - 24px)); max-height: calc(100dvh - 76px); display: flex; flex-direction: column; border: 1px solid #50685e; border-radius: 8px; background: #14232c; box-shadow: 0 16px 48px #0009; overflow: hidden; }
+.workspace-toolbar .services-toggle { margin-left: auto; }
+.workspace-toolbar [data-browser-toggle], .workspace-toolbar .services-toggle { min-width: 38px; min-height: 36px; font-size: 18px; }
+[aria-pressed=true], .workspace-toolbar [data-browser-toggle][aria-expanded=true], .services-toggle[aria-expanded=true] { border-color: #9ebd9d; background: #284239; }
+.workspace-browser { position: absolute; z-index: 30; left: 12px; top: 58px; width: min(540px, calc(100vw - 24px)); max-height: calc(100dvh - 76px); display: flex; flex-direction: column; border: 1px solid #50685e; border-radius: 8px; background: #14232c; box-shadow: 0 16px 48px #0009; overflow: hidden; }
 .browser-tabs, .browser-actions { display: flex; gap: 8px; }
 .browser-actions { padding: 12px; }
 .browser-actions input { min-width: 0; flex: 1; padding: 10px; border: 1px solid #3b504e; border-radius: 4px; background: #0e1820; color: inherit; font: inherit; font-size: 13px; }
@@ -457,15 +457,14 @@ html, body, #root {
   .workspace-create-form { left: -50px; }
   .service-config-drawer { right: 6px; width: calc(100% - 12px); padding: 12px; }
   .service-config-header { flex-wrap: wrap; }
-  .browser-toggles { gap: 4px; }
-  .browser-toggles button, .workspace-toolbar .services-toggle { min-width: 34px; padding: 5px; }
+  .workspace-toolbar [data-browser-toggle], .workspace-toolbar .services-toggle { min-width: 34px; padding: 5px; }
   .workspace-stage { overflow: auto; }
   .workspace-grid { height: auto; min-height: 100%; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 6px; overflow: visible; }
   .workspace-pane { height: calc(100dvh - 76px); min-height: 360px; }
   .workspace-grid > .pane-divider { display: none; }
   .workspace-grid.expanded-chat, .workspace-grid.expanded-inspector { height: 100%; min-height: 0; }
   .expanded-chat .workspace-pane, .expanded-inspector .workspace-pane { height: 100%; min-height: 0; }
-  .workspace-browser { right: 6px; width: calc(100vw - 12px); top: 60px; }
+  .workspace-browser { left: 6px; width: calc(100vw - 12px); top: 60px; }
   .pane-header { padding: 8px; gap: 6px; }
   .chat-pane .pane-header > span:first-child, .inspector-pane .pane-header > span:first-child { display: none; }
   .chat-scroll { padding: 12px; }
@@ -489,7 +488,12 @@ html, body, #root {
 .preview-footer .console-box[hidden] { display: none; }
 @media (max-width: 380px) {
   .workspace-toolbar { gap: 4px; padding: 6px 4px; }
-  .workspace-controls, .browser-toggles { gap: 3px; }
+  .workspace-controls { gap: 3px; }
   .workspace-controls > select { max-width: 70px; }
-  .workspace-toolbar .workspace-action, .browser-toggles button, .workspace-toolbar .services-toggle { min-width: 30px; padding: 4px; }
+  .workspace-toolbar .workspace-action, .workspace-toolbar [data-browser-toggle], .workspace-toolbar .services-toggle { min-width: 30px; padding: 4px; }
 }
+
+.browser-project { padding: 16px; font-size: 13px; line-height: 1.6; overflow: auto; }
+.browser-project p { margin: 8px 0 16px; color: #a6bdb5; }
+.project-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.project-actions .wb-btn { padding: 10px 14px; font-size: 12px; }
