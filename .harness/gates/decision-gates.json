@@ -60,6 +60,37 @@
           ]
         },
         {
+          "id": "typescript-source-inspection",
+          "inject_path": ".harness/specialists/typescript-source-inspection.md",
+          "keywords": [
+            "typescript-source-inspection",
+            "node_modules",
+            "d.ts",
+            "type declarations",
+            "type declaration",
+            "declaration files",
+            "lib.dom",
+            "lib.webworker",
+            "installed package",
+            "installed packages",
+            "package exports",
+            "exports map",
+            "npm ls",
+            "undici",
+            "illegal invocation",
+            "node flags",
+            "node runtime flags"
+          ],
+          "condition": "The task depends on the actual behavior of an installed npm package, bundled TypeScript declarations (.d.ts, lib.dom vs lib.webworker), package exports resolution, or Node runtime flags, and that behavior must be verified from node_modules sources, declaration files, or a minimal runtime probe rather than assumed from training data. Ordinary application-code edits against known APIs do not require this specialist.",
+          "cold_memory": ".context/references/typescript-source-inspection/package-inspection.md",
+          "paradigm": "EXPERT_LEXICON",
+          "priority": 90,
+          "globs": [
+            "*.d.ts",
+            "**/*.d.ts"
+          ]
+        },
+        {
           "id": "grounded-prm-debugger",
           "inject_path": ".harness/specialists/grounded-prm-debugger.md",
           "keywords": [

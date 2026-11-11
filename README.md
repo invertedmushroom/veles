@@ -64,6 +64,7 @@ Keep the core harness and its tests. See
 - [Kernel contract](.context/subsystems/browser-kernel.md): source, storage/lease contracts, and browser integration gaps.
 - [Execution protocol](.context/subsystems/execution-protocol.md): envelopes, acknowledgements, and recovery rules.
 - [Browser specialist](.harness/specialists/typescript-browser-apps.md): conditional browser-runtime and PWA guidance.
+- [Source inspection specialist](.harness/specialists/typescript-source-inspection.md): conditional verification of installed-package behavior, `.d.ts` declarations, compiler lib boundaries, and Node runtime flags from `node_modules/` evidence.
 - [Operational notes](.context/symptom-cause-fix.md): project runtime troubleshooting and recovery checks.
 - [Development tooling](.context/subsystems/tooling.md): MCP, graph maintenance, and local artifacts.
 - [Decision gates](.context/subsystems/decision-gates.md): routing and client hook boundaries.
