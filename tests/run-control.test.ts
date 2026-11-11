@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { ContentAddressedBlobStore, InMemoryBlobBackend } from "../src/kernel/blobs.ts";
 import { InMemoryJournalBackend, WorkspaceKernelStore } from "../src/kernel/journal.ts";
 import { InMemoryLockProvider } from "../src/kernel/lock.ts";
-import { AgentKernelRuntime } from "../src/kernel/runtime.ts";
+import { AgentKernelRuntime, ContextBuilder } from "../src/kernel/runtime.ts";
 import { BrowserToolRegistry, createSubagentDelegationTool } from "../src/kernel/tools.ts";
 import { AgentManager } from "../src/kernel/agent-session.ts";
 import { KernelWorkerHost } from "../src/kernel/worker-host.ts";
@@ -413,5 +413,13 @@ for (const effectClass of ["idempotent_write", "non_idempotent"] as const) {
     assert.deepEqual(await store.listFiles(), []);
     assert.ok(!journal.some((r) => r.type === "ToolResultCommitted"));
     if (effectClass === "non_idempotent") assert.equal(journal.at(-1)?.payload.interruptReason, "uncertain_tool_outcome");
+    const rebuiltMessages = ContextBuilder.buildMessages(journal);
+    const toolReply = rebuiltMessages.find(
+      (m) => m.role === "tool" && m.toolCallId === "delay",
+    );
+    assert.ok(
+      toolReply?.content.includes("TOOL_CALL_INTERRUPTED"),
+      "Cancelled/interrupted mid-tool run must emit synthetic tool response so follow-up runs never fail with HTTP 400",
+    );
   });
 }

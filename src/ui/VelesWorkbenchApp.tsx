@@ -837,14 +837,24 @@ function CenterRunStreamPane({
             <p style={{ margin: "6px 0" }}>
               Uncommitted stream tokens were discarded cleanly. Safe to resume or start a new run.
             </p>
-            <button
-              type="button"
-              className="wb-btn"
-              disabled={isObserver}
-              onClick={onRetry}
-            >
-              Resume / Retry Run
-            </button>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className="wb-btn"
+                disabled={isObserver}
+                onClick={onRetry}
+              >
+                Resume / Retry Run
+              </button>
+              <button
+                type="button"
+                className="wb-btn"
+                disabled={isObserver}
+                onClick={() => onResolveUncertain("cancel_run")}
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
       </div>

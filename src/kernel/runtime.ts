@@ -163,11 +163,22 @@ export class ContextBuilder {
       messages.push({ role: "system", content: sysHeader });
     }
 
-    for (const rId of runOrder) {
+    for (let i = 0; i < runOrder.length; i++) {
+      const rId = runOrder[i]!;
       const recs = byRun.get(rId) ?? [];
+      if (i < runOrder.length - 1 && ContextBuilder.isEmptyInterruptedRun(recs)) {
+        continue;
+      }
       const isHot = hotRunIds.has(rId);
+      const committedCallIds = ContextBuilder.collectCommittedToolCallIds(recs);
       for (const rec of recs) {
-        ContextBuilder.appendRecordMessage(messages, rec, isHot, opts.fileTree);
+        ContextBuilder.appendRecordMessage(
+          messages,
+          rec,
+          isHot,
+          opts.fileTree,
+          committedCallIds,
+        );
       }
     }
 
@@ -317,7 +328,7 @@ export class ContextBuilder {
       "You are the Veles Browser-Native Agent.",
       "Workspace folders: `preview/` (live HTML/CSS/JS/SVG rendered in sandbox), `assets/` (images/media), `scripts/` (CLI/gateway scripts), `notes/` (plans/memory).",
       "Preview sandbox (`origin === \"null\"`): `localStorage`/`sessionStorage` are blocked; `window.veles` provides `kv.get(k)`, `kv.set(k, v)`, `kv.remove(k)`, `log(msg, detail?)`, and `sensors.latest` / `sensors.onUpdate(cb)`.",
-      "kv.get(k) returns a value or null synchronously; await is safe, but .then() on its result is invalid. Keep the real host bridge intact.",
+      "kv.get(k) returns a value or null synchronously (do not use top-level await in classic <script> tags or call .then() on kv.get). Keep the real host bridge intact.",
       "Current Committed OPFS Workspace Tree:",
       treeLines,
     ];
@@ -374,11 +385,44 @@ export class ContextBuilder {
     return messages.length - 1;
   }
 
+  private static collectCommittedToolCallIds(
+    recs: readonly RunJournalRecord[],
+  ): Set<string> {
+    const ids = new Set<string>();
+    for (const rec of recs) {
+      if (
+        rec.type === "ToolResultCommitted" &&
+        typeof rec.payload.toolCallId === "string"
+      ) {
+        ids.add(rec.payload.toolCallId);
+      }
+    }
+    return ids;
+  }
+
+  private static isEmptyInterruptedRun(
+    recs: readonly RunJournalRecord[],
+  ): boolean {
+    const tail = recs.at(-1);
+    if (!tail || tail.type !== "RunInterrupted") return false;
+    return !recs.some(
+      (r) =>
+        r.type === "ToolIntentLogged" ||
+        r.type === "ToolDenied" ||
+        r.type === "ToolResultCommitted" ||
+        r.type === "RunCompleted" ||
+        (r.type === "CheckpointCommitted" &&
+          typeof r.payload.assistantText === "string" &&
+          r.payload.assistantText.length > 0),
+    );
+  }
+
   private static appendRecordMessage(
     messages: ChatMessage[],
     rec: RunJournalRecord,
     isHotRun = true,
     liveFileTree?: Readonly<Record<string, string>>,
+    committedCallIds?: ReadonlySet<string>,
   ): void {
     const p = rec.payload;
     if (rec.type === "RunCreated" && typeof p.prompt === "string") {
@@ -412,6 +456,7 @@ export class ContextBuilder {
         p,
         p.toolName,
         compactArgs,
+        committedCallIds,
       );
       return;
     }
@@ -495,6 +540,7 @@ export class ContextBuilder {
     p: Record<string, unknown>,
     toolName: string,
     argsObj?: Record<string, unknown>,
+    committedCallIds?: ReadonlySet<string>,
   ): void {
     const callId = typeof p.toolCallId === "string" ? p.toolCallId : "call_0";
     messages.push({
@@ -513,6 +559,13 @@ export class ContextBuilder {
         role: "tool",
         toolCallId: callId,
         content: "USER_APPROVAL_DENIED: Action was rejected by the user.",
+      });
+    } else if (committedCallIds && !committedCallIds.has(callId)) {
+      messages.push({
+        role: "tool",
+        toolCallId: callId,
+        content:
+          "TOOL_CALL_INTERRUPTED: Tool execution was stopped or interrupted before completion.",
       });
     }
   }
@@ -1285,7 +1338,7 @@ export class AgentKernelRuntime {
     runOpts?: StartRunOptions,
   ): Promise<RunState> {
     const resolvedOpts = runOpts ?? this.runOptions.get(runId) ?? {};
-    const maxToolRounds = 5;
+    const maxToolRounds = 10;
     const seenCallSignatures = new Map<string, number>();
 
     for (let round = 0; round < maxToolRounds; round++) {

@@ -74,7 +74,7 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
             "[Specialist: Browser Preview App Builder]",
             "- Build the requested interface under preview/index.html, with matching workspace CSS/JS paths and exact assets/ paths for images.",
             "- Implement the requested interactions with clear empty/end states, keyboard-accessible controls, and responsive layout; keep unrelated game mechanics out of ordinary apps.",
-            "- window.veles.kv.get(k) returns a value or null synchronously (await is also valid); do not call .then() on it. Use kv.set/remove for preferences and update visible state in-place.",
+            "- window.veles.kv.get(k) returns a value or null synchronously (do not use top-level await in classic <script> tags or call .then() on kv.get). Use kv.set/remove for preferences and update visible state in-place.",
         ].join("\n"),
     },
     {
@@ -121,7 +121,7 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
         capsulePrompt: [
             "[Specialist: Dataset & Script Computation]",
             "- `web.fetch_url` (optional `saveToPath`) and `workspace.run_script` (`readFile(path)`, `writeFile(path, data)`, `return result`) are independent tools: use `web.fetch_url` when downloading remote content, and `workspace.run_script` when running JS data transformations or calculations in an isolated worker (no DOM/`window`).",
-            "- For interactive visualizations in `preview/`, update UI/chart state in-place on control events (and sync initial control values on load) rather than calling `location.reload()`.",
+            "- For interactive visualizations in `preview/`, render complete working `<canvas>` 2D or `<svg>` charts directly (never leave placeholder comments or call external chart libraries without loading their `<script>` tag), avoid top-level `await` in classic `<script>` tags, and update UI/chart state in-place on control events rather than calling `location.reload()`.",
         ].join("\n"),
     },
     {

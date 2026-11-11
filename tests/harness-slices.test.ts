@@ -976,8 +976,21 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             });
             assert.ok(scriptOut.outputText.includes('"avgTimeEruption": 2.754'));
             assert.ok(scriptOut.outputText.includes('"avgTimeWaiting": 67.25'));
+            assert.ok(scriptOut.outputText.includes("Wrote 'assets/stats.json'"));
             assert.ok(scriptOut.fileUpdates?.["assets/stats.json"]);
             assert.equal(scriptOut.fileUpdates?.["notes/veles_kv.json"], undefined);
+
+            const writeOnlyOut = await tools.executeTool({
+                runId: "r-comp-1",
+                operationId: "op-script-write-only",
+                toolName: "workspace.run_script",
+                effectClass: "idempotent_write",
+                args: {
+                    code: `writeFile("preview/stats.json", [{ eruption: 3.6, waiting: 79 }]);`,
+                },
+            });
+            assert.ok(writeOnlyOut.outputText.includes("Wrote 'preview/stats.json'"));
+            assert.ok(writeOnlyOut.outputText.includes('"eruption": 3.6'));
 
             // 3. Verify PreviewSandboxHost persists preview-scoped window.veles.kv entries across mounts independently
             let listener = null as ((ev: MessageEventLike) => void) | null;

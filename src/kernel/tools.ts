@@ -1377,7 +1377,17 @@ async function loadWorkspaceTextMap(
   return files;
 }
 
-function formatScriptOutcomeText(logs: readonly string[], result: unknown): string {
+function formatWrittenFilePreview(path: string, text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const snippet = flat.length > 240 ? `${flat.slice(0, 240)}...` : flat;
+  return `Wrote '${path}' (${text.length} chars). Preview: ${snippet}`;
+}
+
+function formatScriptOutcomeText(
+  logs: readonly string[],
+  result: unknown,
+  stagedUpdates: Readonly<Record<string, Uint8Array | string | null>> = {},
+): string {
   const parts: string[] = [];
   if (logs.length > 0) {
     parts.push(logs.join("\n"));
@@ -1386,6 +1396,11 @@ function formatScriptOutcomeText(logs: readonly string[], result: unknown): stri
     const serialized =
       typeof result === "string" ? result : JSON.stringify(result, null, 2);
     parts.push(serialized);
+  }
+  for (const [path, val] of Object.entries(stagedUpdates)) {
+    if (typeof val === "string") {
+      parts.push(formatWrittenFilePreview(path, val));
+    }
   }
   const combined = parts.join("\n").trim();
   return (combined || "Script completed (no output).").slice(0, 8_000);
@@ -1724,7 +1739,11 @@ const runWorkspaceScriptTool: RegisteredBrowserTool = {
       }
     }
     return {
-      outputText: formatScriptOutcomeText(logs, hasResult ? result : undefined),
+      outputText: formatScriptOutcomeText(
+        logs,
+        hasResult ? result : undefined,
+        stagedUpdates,
+      ),
       fileUpdates:
         Object.keys(stagedUpdates).length > 0 ? stagedUpdates : undefined,
     };
