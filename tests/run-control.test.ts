@@ -8,7 +8,11 @@ import { BrowserToolRegistry, createSubagentDelegationTool } from "../src/kernel
 import { AgentManager } from "../src/kernel/agent-session.ts";
 import { KernelWorkerHost } from "../src/kernel/worker-host.ts";
 import { VelesAppClient } from "../src/ui/app-client.ts";
-import { projectChatRuns } from "../src/ui/chat-timeline.ts";
+import {
+  formatToolTargetHint,
+  projectChatRuns,
+  projectRunTelemetry,
+} from "../src/ui/chat-timeline.ts";
 import type { InferenceAdapter, ProviderModelConfig } from "../src/inference/openai-compatible.ts";
 
 const config: ProviderModelConfig = {
@@ -69,6 +73,64 @@ it("projects committed turns by session, associates child activity, and honors d
   assert.deepEqual(runs[1]!.records.map((record) => record.runId), ["main-second", "child-second"]);
   const tombstone = { ...journal.at(-1)!, type: "CheckpointCommitted" as const, payload: { deletedRunId: "main-first" } };
   assert.deepEqual(projectChatRuns([...journal, tombstone], "session-main").map((run) => run.runId), ["main-second"]);
+
+  const base = journal.at(-1)!;
+  const enrichedRuns = projectChatRuns(
+    [
+      ...journal,
+      {
+        ...base,
+        seq: base.seq + 1,
+        eventId: "main-second-routing",
+        runId: "main-second",
+        type: "CheckpointCommitted",
+        committedState: "inferring",
+        payload: {
+          harnessRouting: {
+            source: "tier1_classifier",
+            configuredMode: "openai-decisions",
+            specialistIds: ["data-script-compute", "diagram-design"],
+          },
+        },
+      },
+      {
+        ...base,
+        seq: base.seq + 2,
+        eventId: "main-second-usage",
+        runId: "main-second",
+        type: "CheckpointCommitted",
+        committedState: "inferring",
+        payload: {
+          inferenceUsage: { promptTokens: 120, completionTokens: 45, totalTokens: 165 },
+        },
+      },
+      {
+        ...base,
+        seq: base.seq + 3,
+        eventId: "child-second-done",
+        runId: "child-second",
+        type: "RunCompleted",
+        committedState: "completed",
+        payload: {
+          assistantText: "Subagent computed stats",
+          usage: { promptTokens: 50, completionTokens: 20, totalTokens: 70 },
+        },
+      },
+    ],
+    "session-main",
+  );
+  const telemetry = projectRunTelemetry(enrichedRuns[1]!);
+  assert.equal(telemetry.isLive, true);
+  assert.equal(telemetry.latestRouting?.routerLabel, "⚡ Luna System-1");
+  assert.deepEqual(telemetry.latestRouting?.specialistIds, [
+    "data-script-compute",
+    "diagram-design",
+  ]);
+  assert.equal(telemetry.totalTokens, 165);
+  assert.equal(telemetry.subagentRuns.length, 1);
+  assert.equal(telemetry.subagentRuns[0]?.stateLabel, "Completed");
+  assert.equal(telemetry.subagentRuns[0]?.totalTokens, 70);
+  assert.equal(formatToolTargetHint({ path: "assets/OldFaithful.csv" }), "assets/OldFaithful.csv");
 });
 
 it("publishes journal events only after durable success and detaches subscribers", async () => {

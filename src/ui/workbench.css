@@ -497,3 +497,136 @@ html, body, #root {
 .browser-project p { margin: 8px 0 16px; color: #a6bdb5; }
 .project-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .project-actions .wb-btn { padding: 10px 14px; font-size: 12px; }
+
+/* Portable Chat & Harness Telemetry Tokens (reusable across Veles and embedded game HUDs) */
+:root {
+  --veles-chat-pill-bg: #13252f;
+  --veles-chat-pill-border: #2f4852;
+  --veles-chat-pill-text: #bcd2cc;
+  --veles-chat-tier1-bg: #163029;
+  --veles-chat-tier1-border: #427a61;
+  --veles-chat-tier1-text: #c2ebd2;
+  --veles-chat-spec-bg: #182b3a;
+  --veles-chat-spec-border: #3c607b;
+  --veles-chat-spec-text: #bde0f7;
+  --veles-chat-subagent-border: #4d6b88;
+}
+
+.harness-telemetry-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.harness-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--veles-chat-pill-border);
+  background: var(--veles-chat-pill-bg);
+  color: var(--veles-chat-pill-text);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+button.harness-pill {
+  cursor: pointer;
+}
+
+button.harness-pill:hover:not(:disabled) {
+  filter: brightness(1.14);
+}
+
+.harness-pill.router.tier1 {
+  background: var(--veles-chat-tier1-bg);
+  border-color: var(--veles-chat-tier1-border);
+  color: var(--veles-chat-tier1-text);
+}
+
+.harness-pill.specialist {
+  background: var(--veles-chat-spec-bg);
+  border-color: var(--veles-chat-spec-border);
+  color: var(--veles-chat-spec-text);
+}
+
+.harness-pill.specialist.muted {
+  opacity: 0.72;
+}
+
+.harness-fallback-tag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #2b2214;
+  color: #f3d299;
+  border: 1px solid #8f6b32;
+}
+
+.harness-live-pipeline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid #2c434d;
+  background: #101e27;
+}
+
+.pipeline-step {
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid #354952;
+  color: #89a09a;
+  background: transparent;
+}
+
+.pipeline-step.done {
+  border-color: #3b6351;
+  background: #172d25;
+  color: #b4dfc4;
+}
+
+.pipeline-step.active {
+  border-color: #8ec7a8;
+  background: #1f3d32;
+  color: #e4f7ec;
+  font-weight: 600;
+}
+
+.tool-target-hint {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #0d171e;
+  border: 1px solid #263740;
+  color: #9ec5be;
+  font-size: 10px;
+}
+
+.subagent-card {
+  border-left: 3px solid var(--veles-chat-subagent-border);
+}
+
+.subagent-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.subagent-prompt {
+  font-size: 11px;
+  color: #b8ccc6;
+  padding: 6px 8px;
+  background: #0e1921;
+  border-radius: 4px;
+  border: 1px solid #253741;
+}
+

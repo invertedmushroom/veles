@@ -20,6 +20,8 @@ test("shows submitted text immediately, stops a waiting provider, and permits th
   await page.getByRole("button", { name: "Run Prompt" }).click();
   await expect(page.locator(".msg-card.user")).toContainText("Wait for my stop", { timeout: 1000 });
   await expect.poll(() => calls).toBe(1);
+  await expect(page.getByTestId("harness-live-pipeline")).toBeVisible();
+  await expect(page.getByTestId("harness-router-pill")).toContainText("🛡️ Tier-0 Gate");
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   await page.getByLabel("Message Veles").fill("Second message");
   await page.getByLabel("Message Veles").press("Enter");
@@ -40,6 +42,8 @@ test("Stop at approval keeps committed files and prevents the approved effect", 
   await configureOfflineRun(page);
   await page.getByRole("button", { name: "Run Prompt" }).click();
   await expect(page.getByRole("region", { name: "Tool Approval Gate" })).toBeVisible();
+  await expect(page.getByTestId("harness-specialist-pill")).toContainText("preview-app-builder");
+  await expect(page.locator(".tool-target-hint").last()).toHaveText("obsolete.txt");
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(page.getByRole("region", { name: "Tool Approval Gate" })).toBeHidden();
   await expect(page.locator(".chat-pane .pane-header")).toContainText("State: cancelled");
