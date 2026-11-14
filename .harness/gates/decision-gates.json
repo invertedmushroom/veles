@@ -91,6 +91,36 @@
           ]
         },
         {
+          "id": "verified-docs",
+          "inject_path": ".harness/specialists/verified-docs.md",
+          "keywords": [
+            "verified-docs",
+            "readme",
+            "document for humans",
+            "for humans",
+            "human documentation",
+            "onboarding",
+            "onboarding guide",
+            "quickstart",
+            "quick start",
+            "getting started",
+            "user guide",
+            "usage guide",
+            "setup instructions",
+            "release notes",
+            "architecture walkthrough"
+          ],
+          "condition": "The user explicitly requests human-facing documentation: creating or updating the README, onboarding or quickstart guides, usage or setup documentation, a human architecture walkthrough, or release notes. Implementation, bug-fix, refactoring, and machine-contract (.context/) tasks never load this specialist.",
+          "cold_memory": ".context/references/verified-docs/authoring.md",
+          "paradigm": "CONCEPTUAL_CHAINING",
+          "priority": 75,
+          "globs": [
+            "readme.md",
+            "**/readme.md",
+            "docs/**"
+          ]
+        },
+        {
           "id": "grounded-prm-debugger",
           "inject_path": ".harness/specialists/grounded-prm-debugger.md",
           "keywords": [

@@ -1,25 +1,63 @@
 # Veles
 
-A browser-native agent runtime under development. The target architecture keeps
-workspace files, conversations, approvals, and the run journal in a browser Worker
-using IndexedDB and OPFS. A future gateway provides ephemeral inference and tool
-execution. See the [architecture](.context/architecture.l1-l3.md).
+A browser-native agent runtime. A Web Worker owns durable workspace state —
+files, conversations, approvals, and the run journal — in IndexedDB and OPFS;
+the UI consumes typed projections over a `MessagePort` bridge; and remote
+inference and tool execution stay ephemeral and never become the authority for
+committed state. Agents read the dense
+[architecture contract](.context/architecture.l1-l3.md); humans read the
+standalone [architecture walkthrough](docs/architecture.html).
+
+## Quickstart
+
+```sh
+npm install        # React runtime + Vite/TypeScript/Playwright toolchain
+npm run dev        # 3-Pane Workbench UI on 127.0.0.1 (Vite dev server)
+npm test           # all nine Node suites, zero-dependency type-stripped run
+```
+
+`npm test` needs a Node release supporting `--experimental-strip-types`
+(verified on v22.23.2) and no credentials or network. Live inference in the
+workbench and the live Playwright cases read keys from a local env file copied
+from the committed env example (see Configuration).
 
 ## Current state
 
-| Area | Present | Status |
+| Area | Present | Verified by |
 | :--- | :--- | :--- |
-| Protocol | Types, validators, transitions, recovery decisions, `MessagePort` wire contracts | Five unit tests pass (`tests/protocol.test.ts`) |
-| Kernel & Storage | Journal, blobs, leases, archives, `IndexedDbJournalBackend`, `OpfsBlobBackend` | Five storage/adapter tests pass (`tests/kernel-storage.test.ts`) |
-| Worker Loop, Sessions & Inference | `AgentKernelRuntime`, 4-Layer `ContextBuilder`, `AgentManager`, `OpenAICompatibleAdapter` | Five runtime/session/streaming tests pass (`tests/kernel-runtime.test.ts`) |
-| Browser Tools & Preview | `BrowserToolRegistry`, `RESOLVE_APPROVAL` resumption, `PreviewSandboxHost` & `compileMultiFileSrcdoc` (`SEC-INV-01`) | Three tool/approval/sandbox tests pass (`tests/kernel-tools-preview.test.ts`) |
-| Ephemeral Gateway | `EphemeralExecutionGateway` (`services/gateway/server.ts`), `GatewayToolExecutionAdapter` (`src/kernel/gateway-client.ts`) | Three gateway/sandbox/reconciliation tests pass (`tests/gateway.test.ts`) |
-| Worker-to-UI Bridge & 3-Pane Workbench | `KernelWorkerHost` (`src/kernel/worker-host.ts`), `bootBrowserKernelWorker` (`src/kernel/worker-entry.ts`), `VelesAppClient` (`src/ui/app-client.ts`), `VelesWorkbenchApp` (`src/ui/VelesWorkbenchApp.tsx`), `WorkbenchLayout` (`src/ui/WorkbenchLayout.tsx`), `main.tsx` (`src/ui/main.tsx`) | Three Node `MessagePort` tests (`tests/worker-bridge-e2e.test.ts`) and three real-Chromium Playwright E2E tests (`tests/browser/workbench.spec.ts`, including live OpenAI `gpt-4o` SSE tool execution) pass |
-| Development harness | Instructions, routing, context retrieval, client adapters, skill eval preparation | Static validation and Python regression suite pass |
+| Protocol | Types, validators, transitions, recovery decisions, `MessagePort` wire contracts | `tests/protocol.test.ts` |
+| Kernel & storage | Journal, blobs, leases, archives, `IndexedDbJournalBackend`, `OpfsBlobBackend` | `tests/kernel-storage.test.ts` |
+| Worker loop, sessions & inference | `AgentKernelRuntime`, 4-Layer `ContextBuilder`, `AgentManager`, `OpenAICompatibleAdapter` | `tests/kernel-runtime.test.ts` |
+| Browser tools & preview | `BrowserToolRegistry`, `RESOLVE_APPROVAL` resumption, `PreviewSandboxHost` & `compileMultiFileSrcdoc` (`SEC-INV-01`) | `tests/kernel-tools-preview.test.ts` |
+| Multimodal & subagents | `workspace.inspect_image` vision, `agent.delegate` delegation, gateway tool catalog | `tests/multimodal-subagent.test.ts` |
+| In-browser agent harness | Multi-tool batching, sha256 drift detection, specialist router, fenced preview | `tests/harness-slices.test.ts` |
+| Run control & projections | Durable journal projections, optimistic live commits, archive restore, Stop/cancellation | `tests/run-control.test.ts` |
+| Ephemeral gateway | `EphemeralExecutionGateway` (`services/gateway/server.ts`), `GatewayToolExecutionAdapter` (`src/kernel/gateway-client.ts`) | `tests/gateway.test.ts` |
+| Worker-to-UI bridge & 3-Pane Workbench | `KernelWorkerHost` (`src/kernel/worker-host.ts`), `bootBrowserKernelWorker` (`src/kernel/worker-entry.ts`), `VelesAppClient` (`src/ui/app-client.ts`), `VelesWorkbenchApp` (`src/ui/VelesWorkbenchApp.tsx`), `WorkbenchLayout` (`src/ui/WorkbenchLayout.tsx`) | `tests/worker-bridge-e2e.test.ts` plus the Chromium suites in `tests/browser/` |
+| Development harness | Instructions, routing, context retrieval, client adapters, skill eval preparation | `tests/test_*.py` static validation and regression suite |
 
-All six Node application suites execute and pass (24 tests), alongside the Playwright Chromium E2E suite (`tests/browser/workbench.spec.ts`, 3 tests). The
-[active plan](.context/plan.md) records the verified v0.1 baseline and upcoming roadmap.
-Use `npm test` (or `node --experimental-strip-types --test ...`) for zero-dependency verification, `npm run test:browser` for Playwright Chromium E2E verification, or `npm run dev` / `npm run build` with Vite for the 3-Pane Workbench UI.
+`npm test` runs all nine Node suites: 63 tests pass (verified in this session,
+~0.8 s). `npm run check` (strict `tsc -b`) passes. `npm run test:browser` runs
+the Chromium suites (`workbench`, `workbench-ui`, `boundaries`); live-provider
+cases skip when their keys are not configured (`tests/browser/workbench.spec.ts`).
+The [active plan](.context/plan.md) records the verified baseline and roadmap.
+
+## Configuration
+
+Everything runs offline without credentials; variables below enable optional
+live modes. Verified readers in parentheses.
+
+- `VITE_OPENAI_API_KEY` (fallback `OPENAI_API_KEY`), `VITE_OPENAI_MODEL`,
+  `VITE_OPENAI_BASE_URL`: in-browser OpenAI-compatible inference for the
+  workbench and live Playwright cases (`vite.config.ts`).
+- `TYPESAFE_API_KEY` / `JEV_API_KEY` and `OPENAI_API_KEY`, with `JEV_MODEL`:
+  provider classification for the development-harness decision gates; absent
+  keys leave deterministic offline routing active (`.harness/gates/run_gate.py`).
+- `VELES_HTTPS_KEY_PATH`, `VELES_HTTPS_CERT_PATH`: local TLS key/cert files
+  under `.certs/` for `npm run dev:https` / `npm run preview:https` device
+  modes (`vite.config.ts`).
+- `GROQ_API_KEY` appears in the committed env example without a current reader
+  in the tree.
 
 ## Checks
 
@@ -31,9 +69,10 @@ Run from this repository's root. Python checks use the standard library. The
 application command uses Node's built-in TypeScript stripping.
 
 ```sh
-rtk proxy python .autoresearch/prepare_and_eval.py --check-only
-rtk proxy python -m unittest discover -s tests -v
-rtk proxy node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-storage.test.ts tests/kernel-runtime.test.ts tests/kernel-tools-preview.test.ts tests/gateway.test.ts tests/worker-bridge-e2e.test.ts
+rtk proxy uv run --locked python .autoresearch/prepare_and_eval.py --check-only
+rtk proxy uv run --locked python -m unittest discover -s tests -v
+rtk proxy npm test
+rtk proxy npm run check
 ```
 
 Use `rtk proxy uv sync --locked` to prepare the local Python environment;
@@ -44,8 +83,9 @@ Chromium Web Locks, IndexedDB, OPFS, sandboxed preview, and live OpenAI SSE inte
 
 ## Optional domain packs
 
-The browser specialist is enabled by its condition in
-`.harness/gates/decision-gates.json`. Core role specialists are independent of it.
+The browser, source-inspection, and verified-docs specialists are enabled by their
+conditions in
+`.harness/gates/decision-gates.json`. Core role specialists are independent of them.
 Register a new domain with its `id`, `condition`, `inject_path`, `cold_memory`,
 keywords or path globs, and optional supporting `references`. Add `priority` for
 single-recommendation precedence and `paradigm` when needed. Registration drives
@@ -65,6 +105,7 @@ Keep the core harness and its tests. See
 - [Execution protocol](.context/subsystems/execution-protocol.md): envelopes, acknowledgements, and recovery rules.
 - [Browser specialist](.harness/specialists/typescript-browser-apps.md): conditional browser-runtime and PWA guidance.
 - [Source inspection specialist](.harness/specialists/typescript-source-inspection.md): conditional verification of installed-package behavior, `.d.ts` declarations, compiler lib boundaries, and Node runtime flags from `node_modules/` evidence.
+- [Verified docs specialist](.harness/specialists/verified-docs.md): explicitly requested human documentation (README, onboarding, walkthroughs) with mechanically verified claims; human deep-dives live as standalone HTML in `docs/`.
 - [Operational notes](.context/symptom-cause-fix.md): project runtime troubleshooting and recovery checks.
 - [Development tooling](.context/subsystems/tooling.md): MCP, graph maintenance, and local artifacts.
 - [Decision gates](.context/subsystems/decision-gates.md): routing and client hook boundaries.
