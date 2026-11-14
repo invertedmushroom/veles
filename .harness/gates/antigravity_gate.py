@@ -59,6 +59,7 @@ def handle_invocation(payload: dict[str, Any], cfg: dict[str, Any], trace: Path)
     if state_path is not None and turn is not None and mode == "active":
         _save_continuation(state_path, turn)
     context = result.get("hookSpecificOutput", {}).get("additionalContext", "")
+    # Ephemeral append-only injection: never prepend dynamic text above the constitution prefix (prompt-cache safety).
     return {"injectSteps": [{"ephemeralMessage": context}]} if context else {}
 
 

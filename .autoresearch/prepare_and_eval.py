@@ -40,6 +40,15 @@ if Path(_routing_spec.origin).is_file():
     routing = importlib.util.module_from_spec(_routing_spec)
     _routing_spec.loader.exec_module(routing)
 
+_gate_spec = importlib.util.spec_from_file_location("evaluator_run_gate", ROOT / ".harness/gates/run_gate.py")
+run_gate = None
+try:
+    if Path(_gate_spec.origin).is_file():
+        run_gate = importlib.util.module_from_spec(_gate_spec)
+        _gate_spec.loader.exec_module(run_gate)
+except OSError:
+    run_gate = None  # Missing gate dependencies are reported by the required-file check.
+
 REQUIRED_FILES = [
     ROOT / ".autoresearch" / "task_process.py",
     ROOT / "CONSTITUTION.md",
@@ -149,6 +158,29 @@ def _validate_context_paths(condition: dict) -> list[str]:
     return errors
 
 
+def _scan_cold_memory_secrets() -> list[str]:
+    """Fail closed: a credential written into .context/ blocks --check-only."""
+    if run_gate is None:
+        return []  # The missing runner is reported by the required-file check.
+    errors: list[str] = []
+    context_dir = ROOT / ".context"
+    for path in sorted(context_dir.rglob("*")) if context_dir.is_dir() else []:
+        if not path.is_file() or path.stat().st_size > 1_000_000:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for match in run_gate.SECRET_VALUE_RE.finditer(text):
+            token = match.group(0)
+            # Prose mentions such as "bearer auth" are not credentials; real bearer tokens are long.
+            if token.lower().startswith("bearer") and len(token.split(None, 1)[-1]) < 20:
+                continue
+            errors.append(f"SECRET_IN_COLD_MEMORY: {path.relative_to(ROOT)}")
+            break
+    return errors
+
+
 def validate_static_architecture() -> list[str]:
     errors: list[str] = []
     lore = ROOT / ".context" / "design-lore-taxonomy.json"
@@ -160,6 +192,7 @@ def validate_static_architecture() -> list[str]:
 
     errors.extend(_validate_constitution())
     errors.extend(_validate_gate_paths())
+    errors.extend(_scan_cold_memory_secrets())
 
     if lore.exists():
         try:

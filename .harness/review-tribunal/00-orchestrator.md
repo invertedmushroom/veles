@@ -34,6 +34,8 @@ Dispatch (or sequentially execute with clean context) the four specialized revie
   1. **Bug-Fix PR Inversion ($\text{OR} = 0.521$):** When the PR is a bug fix, spend $\ge 60\%$ of analysis verifying that the fix does not introduce a regression in callers, sibling branches, or partial-failure rollbacks.
   2. **Heterogeneous Diff Seam Check ($\text{OR} = 0.795$):** When a PR spans multiple file extensions (e.g., backend + frontend + schema), verify exact wire-format, nullability, and error-code parity across the seam.
   3. **Exploration Nudge:** Trace 1-hop upstream callers and downstream callees outside the diff for every modified signature.
+  4. **Test-Preservation Invariant:** Flag any existing test the diff deletes, skips, or weakens (loosened assertion, broadened tolerance, removed case); without explicit justification this is `[BLOCKING | VERIFIED]`.
+  5. **Claim-Test Parity:** When the diff changes user-facing capability, verify the affected `README.md` claims still have a named exercising test in `tests/`.
 
 ### Specialist 03: `03-designlore-atam` (Design-Aware & Quality Attribute Auditor)
 - **Target (*DesignLore*, `arXiv:2610.21925v2` + *ISO 25010*):** Raise design trade-off F1.

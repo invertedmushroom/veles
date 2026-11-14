@@ -44,8 +44,9 @@ fields, transcript handling, and continuation guards.
 
 Argument-text matching can deny a command that merely mentions a protected
 filename, including an exclusion pattern. Use targeted permitted reads and keep
-denials visible. `PreCompact` has no implemented handler; its configuration is a
-shadow-mode example. Automated protocol checks do not establish live client hook
+denials visible. `PreCompact` scoring is implemented in the shared runner and
+covered by routing tests, but the gate stays registered in shadow mode and only
+clients that deliver the event invoke it. Automated protocol checks do not establish live client hook
 discovery, enforcement, or provider account access.
 
 Run `rtk proxy uv run --locked python -m unittest discover -s tests -v` for routing,

@@ -71,6 +71,25 @@ class StaticValidationTests(unittest.TestCase):
     def test_valid_template_passes(self):
         self.assertEqual(self.module.validate_static_architecture(), [])
 
+    def test_cold_memory_secret_scan_fails_closed(self):
+        target = self.root / ".context" / "plan.md"
+        original = target.read_bytes()
+        try:
+            target.write_text(original.decode("utf-8") + "\ntoken: gsk_" + "a" * 24 + "\n", encoding="utf-8")
+            errors = self.module.validate_static_architecture()
+            self.assertTrue(any("SECRET_IN_COLD_MEMORY" in error and "plan.md" in error for error in errors), errors)
+        finally:
+            target.write_bytes(original)
+
+    def test_prose_mentions_of_bearer_auth_are_not_secrets(self):
+        target = self.root / ".context" / "plan.md"
+        original = target.read_bytes()
+        try:
+            target.write_text(original.decode("utf-8") + "\nThe gateway enforces bearer auth on every request.\n", encoding="utf-8")
+            self.assertEqual([error for error in self.module.validate_static_architecture() if "SECRET" in error], [])
+        finally:
+            target.write_bytes(original)
+
     def test_evaluator_helpers_are_bound_to_fixture(self):
         self.assertEqual(self.module.ROOT, self.root)
         self.assertEqual(self.module.TRACES_DIR, self.root / ".autoresearch/traces")

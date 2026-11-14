@@ -41,6 +41,7 @@ def handle_prompt(payload: dict[str, Any], cfg: dict[str, Any], trace_path: Path
     context = result.get("hookSpecificOutput", {}).get("additionalContext", "")
     if not context:
         return {}
+    # Append-only: injecting above the existing prompt would invalidate the provider's cached prefix.
     return {"modifiedTransformedPrompt": f"{transformed}\n\n{CONTEXT_START}\n{context}\n{CONTEXT_END}"}
 
 

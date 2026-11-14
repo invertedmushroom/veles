@@ -7,7 +7,18 @@ Treat documentation as load-bearing machine infrastructure, never passive human 
 - **Tier 2 (`.harness/` — Domain & Role Specialists):** Invoked per task via the Trigger Table below. Specialists embed >50% domain-specific patterns to prevent *Brevity Bias* and *Project Dementia*.
 - **Tier 3 (`.context/` — Cold Memory & MCP):** Subsystem specifications, L1–L3 progressive architecture, *DesignLore* trade-off taxonomy, and Symptom-Cause-Fix matrices. Retrieved on demand via `.context/mcp_context_server.py`.
 
-**Mandatory Knowledge-Gap Protocol:** When an agent encounters undocumented subsystem behavior or resolves a non-obvious bug, emit `[KNOWLEDGE_GAP_DETECTED]` and update `.context/subsystems/<module>.md` or `.context/symptom-cause-fix.md` in the same change.
+**Knowledge-Gap Protocol (High-Entropy Only):** Emit `[KNOWLEDGE_GAP_DETECTED]` and update cold memory in the same change *only* when verified behavior contradicts a documented contract or an assumption a competent engineer would make. Never fire it for self-evident code or routine work. Update existing tables, rows, and sections in place; never append narrative session reports.
+
+**Fact Placement Table (one home per fact; wrong-sink writes are review findings):**
+
+| Fact | Only home |
+| :--- | :--- |
+| Implementation details and self-evident behavior | Code and its tests — never prose |
+| Subsystem contracts, seams, and invariants (`@FLOW` / `!INVARIANT` shorthand) | `.context/subsystems/<module>.md` |
+| Resolved non-obvious bug | One `Symptom -> Root Cause -> Fix` row in `.context/symptom-cause-fix.md` |
+| Trade-offs, rejected alternatives, NFR decisions | `.context/design-lore-taxonomy.json` |
+| Transient progress, next steps, open questions | `.context/plan.md` (pruned when promoted) |
+| Human explanations, onboarding, walkthroughs | `README.md`, or an on-demand standalone HTML explainer in `docs/`; never `.context/` |
 
 ---
 
@@ -47,6 +58,7 @@ Eliminate verbose Chain-of-Thought filler. Route all intermediate reasoning thro
 - `!INVARIANT [McCabe_Cyclomatic_Bound]`: Cyclomatic complexity $V(G) = E - N + 2P$ must remain $\le 10$ per function; $V(G)$ defines the strict lower bound of independent basis-path tests required.
 - `!INVARIANT [Lehman_Entropy_Law]`: Every feature addition increases structural entropy unless paired with active complexity reduction.
 - `!INVARIANT [Dijkstra_Verification_Law]`: Testing shows the presence of bugs, never their absence. Critical state invariants require formal boundary guards or property proofs alongside basis-path tests.
+- `!INVARIANT [Test_Preservation_Law]`: No diff may delete, skip, or weaken an existing test (loosened assertion, broadened tolerance, removed case) without explicit reviewed justification. A bug fix requires a regression test proven to fail when the fix is reverted; a suite exiting 0 without that flip establishes nothing.
 
 ---
 
