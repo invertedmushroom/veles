@@ -11,24 +11,23 @@ and inherit the checkout's working directory.
 
 ## Hook command launch boundary
 
-Hook processes must not assume their initial directory is the repository root.
-Each command uses `uv run --no-project python -c` to invoke an explicit interpreter
-and find the nearest ancestor containing `.agents/hooks.json`. It resolves the
-adapter from that workspace, adds the adapter directory to Python's import path,
-and runs it with the native event still on stdin. This supports launches from
-the root, `.agents`, or nested directories, including workspace paths with spaces.
-Missing workspace registration produces an explicit launch error.
+Live Windows clients parse hook command strings with their own splitter, not a
+documented `cmd /c` + `EscapeArg` pipeline: a quoted `python -c` polyglot that
+passed local `cmd /c` fixtures reached the live client's Python with its double
+quotes stripped and failed as a `SyntaxError`, blocking every tool call. Hook
+commands therefore contain no quotes, semicolons, or other shell-special
+characters: each invokes
+`uv run --no-project python .harness/gates/antigravity_gate.py --hook <Event>`
+with the native event on stdin.
 
-Because Antigravity executes hook commands via `cmd /c` on Windows (which applies
-`EscapeArg` quote escaping before `CommandLineToArgvW` splits arguments) and `sh -c`
-on Unix, the `-c` bootstrap expression must contain no literal spaces and use a
-hybrid quote wrapper (`'"\''"";...;#'`) that parses as a single valid Python snippet
-under both `cmd /c` and POSIX `sh -c`.
-
-`uv run .harness/gates/antigravity_gate.py` can report `Failed to spawn` with
-Windows error 3 when launched outside the root. Adding `python` alone still leaves
-the relative script path unresolved. Regression fixtures exercise the configured
-launchers from each supported directory; adapter-only tests cannot catch this seam.
+The relative script path requires the hook process to start in the workspace
+root — the same requirement the MCP registrations and README already impose
+(open the repository root as the Google workspace). Launching from elsewhere
+fails fast with uv's spawn error naming the unresolved path. The layout test
+rejects any shell-special character in a hook command; launcher fixtures run
+the configured commands from a workspace copy with spaces in its path,
+including through `cmd /c` on Windows. Direct fixtures still do not establish
+live client parsing; verify in the intended client after any command change.
 
 ## Adapter seams
 
@@ -58,7 +57,7 @@ Transient context is evaluated per invocation and can call a configured classifi
 ## Verification
 
 - Run `rtk proxy uv run --locked python -m unittest discover -s tests -p test_antigravity_hooks.py -v`.
-- Exercise all three configured commands with synthetic native events and no provider credentials from the root, `.agents`, and a nested directory; include a copied workspace with spaces in its path.
+- Exercise all three configured commands with synthetic native events and no provider credentials from the workspace root, including a copied workspace with spaces in its path.
 - Initialize both workspace MCP entries; verify graph statistics and context routing from the intended checkout.
 - Reopen the intended Google client and inspect its hooks and MCP registrations; CLI users can use `/hooks` and `/mcp`.
 

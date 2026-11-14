@@ -218,11 +218,14 @@ class AntigravityHookTests(unittest.TestCase):
             handler = item["hooks"][0] if "hooks" in item else item
             command = shlex.split(handler["command"])
             self.assertEqual(command[:4], ["uv", "run", "--no-project", "python"])
-            self.assertEqual(command[4], "-c")
+            self.assertEqual(command[4], ".harness/gates/antigravity_gate.py")
+            # Live Windows clients parse command strings with their own splitter;
+            # any quote or shell-special character is a portability regression.
+            self.assertTrue(all(ch not in handler["command"] for ch in "'\";&|<>$`"), handler["command"])
             self.assertEqual(command[-2:], ["--hook", name])
             self.assertEqual(handler["timeout"], 15)
 
-    def test_configured_launchers_find_workspace_from_root_config_and_nested_directory(self):
+    def test_configured_launchers_run_from_workspace_root_without_quoting(self):
         project = self.root / "workspace with spaces"
         scripts = project / ".harness/gates"
         scripts.mkdir(parents=True)
@@ -231,8 +234,6 @@ class AntigravityHookTests(unittest.TestCase):
         config_dir = project / ".agents"
         config_dir.mkdir()
         shutil.copyfile(ROOT / ".agents/hooks.json", config_dir / "hooks.json")
-        nested = project / "src/nested"
-        nested.mkdir(parents=True)
         hooks = json.loads((config_dir / "hooks.json").read_text(encoding="utf-8"))["harness-decision-gates"]
         excluded = {"OPENAI_API_KEY", "JEV_API_KEY", "TYPESAFE_API_KEY", "UV_ENV_FILE"}
         env = {name: value for name, value in self.original_env.items() if name not in excluded}
@@ -246,25 +247,24 @@ class AntigravityHookTests(unittest.TestCase):
             handler = item["hooks"][0] if "hooks" in item else item
             args = shlex.split(handler["command"])
             self.assertEqual(args[:4], ["uv", "run", "--no-project", "python"])
-            for cwd in (project, config_dir, nested):
-                with self.subTest(hook=name, cwd=str(cwd)):
-                    result = subprocess.run(
-                        [sys.executable, *args[4:]], input=json.dumps(payload),
-                        capture_output=True, text=True, cwd=cwd, env=env, timeout=15,
+            with self.subTest(hook=name):
+                result = subprocess.run(
+                    [sys.executable, *args[4:]], input=json.dumps(payload),
+                    capture_output=True, text=True, cwd=project, env=env, timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                response = json.loads(result.stdout)
+                if name == "PreInvocation":
+                    self.assertTrue(response[expected])
+                else:
+                    self.assertEqual(response, {"decision": expected})
+                if os.name == "nt":
+                    cmd_result = subprocess.run(
+                        ["cmd", "/c", handler["command"]], input=json.dumps(payload),
+                        capture_output=True, text=True, cwd=project, env=env, timeout=15,
                     )
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    response = json.loads(result.stdout)
-                    if name == "PreInvocation":
-                        self.assertTrue(response[expected])
-                    else:
-                        self.assertEqual(response, {"decision": expected})
-                    if os.name == "nt":
-                        cmd_result = subprocess.run(
-                            ["cmd", "/c", handler["command"]], input=json.dumps(payload),
-                            capture_output=True, text=True, cwd=cwd, env=env, timeout=15,
-                        )
-                        self.assertEqual(cmd_result.returncode, 0, cmd_result.stderr)
-                        self.assertEqual(json.loads(cmd_result.stdout), response)
+                    self.assertEqual(cmd_result.returncode, 0, cmd_result.stderr)
+                    self.assertEqual(json.loads(cmd_result.stdout), response)
 
     def test_cli_returns_native_json_and_rejects_malformed_input(self):
         project = self.root / "workspace"
