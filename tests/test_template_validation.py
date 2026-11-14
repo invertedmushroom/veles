@@ -98,7 +98,7 @@ class StaticValidationTests(unittest.TestCase):
                 self.assertEqual(Path(helper.__file__).resolve(), (self.root / relative).resolve())
 
     def test_missing_helpers_are_reported_in_process_and_on_fresh_import(self):
-        for attribute, relative in (("routing", ".harness/gates/routing.py"), ("task_process", ".autoresearch/task_process.py")):
+        for attribute, relative in (("routing", ".harness/gates/routing.py"), ("task_process", ".autoresearch/task_process.py"), ("run_gate", ".harness/gates/run_gate.py")):
             with self.subTest(helper=relative):
                 path = self.root / relative
                 original = path.read_bytes()

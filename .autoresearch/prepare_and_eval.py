@@ -159,7 +159,12 @@ def _validate_context_paths(condition: dict) -> list[str]:
 
 
 def _scan_cold_memory_secrets() -> list[str]:
-    """Fail closed: a credential written into .context/ blocks --check-only."""
+    """Fail closed: a credential written into .context/ blocks --check-only.
+
+    The scan also covers .context/evals/ fixtures: construct any fixture
+    credential dynamically (e.g. "sk-" + "x" * 24) or keep it below the
+    regex length floor instead of embedding a literal long token.
+    """
     if run_gate is None:
         return []  # The missing runner is reported by the required-file check.
     errors: list[str] = []
