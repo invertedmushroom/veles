@@ -29,6 +29,7 @@ Prune any branch where $v_i = 0$ immediately. Do not layer speculative fixes on 
 1. Apply the minimal fix on the $v_i = 1$ branch.
 2. Verify $E(\tau) \implies v = 1$ and run the full subsystem test suite.
 3. **Causal-Path Proof (anti-gaming):** Temporarily revert only the isolated fix hunk — save it first (`git diff -- <file> > fix.patch`) and use `git apply -R fix.patch` / `git apply fix.patch`; never `git checkout -- <file>` on a dirty working tree, which clobbers adjacent edits. Confirm the new regression test flips back to $v = 0$, then re-apply. A suite exiting 0 without this flip does not establish that the test exercises the target defect.
-4. Strip all `[DBG-...]` probes.
-5. **Mandatory Codification:** Append the `Symptom -> Root Cause -> Fix` row to `.context/symptom-cause-fix.md`.
+4. **Sibling Variant Scan:** Before closing the bug, derive a structural signature from the bug hunk (an `ast-grep` pattern per `.harness/tools/ast-grep.md`, or an `rg` signature) and scan the repository for the same misread contract, boundary, or lifetime shape in sibling modules. Fix in-scope hits; record out-of-scope hits in `.context/plan.md`.
+5. Strip all `[DBG-...]` probes.
+6. **Mandatory Codification:** Append the `Symptom -> Root Cause -> Fix` row to `.context/symptom-cause-fix.md`.
 
