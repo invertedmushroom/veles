@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -14,6 +15,16 @@ CONDITIONS = CONFIG['gates']['prompt_skill_router']['conditions']
 PACK_ID = 'verified-docs'
 SPECIALIST = f'.harness/specialists/{PACK_ID}.md'
 MANUAL = f'.context/references/{PACK_ID}/authoring.md'
+
+FENCED_RE = re.compile(r'```.*?```', re.DOTALL)
+LINK_RE = re.compile(r'\[[^\]]+\]\(([^)\s]+)\)')
+HEADING_RE = re.compile(r'^#{1,6}\s+(.+?)\s*$', re.MULTILINE)
+
+
+def github_slug(heading):
+    clean = re.sub(r'`([^`]*)`', r'\1', heading.strip().lower())
+    clean = re.sub(r'[^\w\s-]', '', clean)
+    return re.sub(r'\s+', '-', clean)
 
 
 @unittest.skipUnless(any(item['id'] == PACK_ID for item in CONDITIONS),
@@ -77,6 +88,26 @@ class VerifiedDocsSpecialistTests(unittest.TestCase):
         self.assertIn('concept-article', matches)
         self.assertEqual(self.routing.recommend(REPO_ROOT, prompt)['specialist'],
                          '.harness/specialists/concept-article.md')
+
+    def test_readme_links_resolve_and_docs_stays_markdown_free(self):
+        readme = REPO_ROOT / 'README.md'
+        stripped = FENCED_RE.sub('', readme.read_text(encoding='utf-8'))
+        for target in LINK_RE.findall(stripped):
+            if target.startswith(('http://', 'https://', 'mailto:')):
+                continue
+            path_part, _, anchor = target.partition('#')
+            resolved = (REPO_ROOT / path_part).resolve() if path_part else readme.resolve()
+            with self.subTest(link=target):
+                self.assertTrue(resolved.is_relative_to(REPO_ROOT.resolve()))
+                self.assertTrue(resolved.is_file(), f'Broken README link: {target}')
+                if anchor and resolved.suffix.lower() == '.md':
+                    headings = {github_slug(match.group(1))
+                                for match in HEADING_RE.finditer(resolved.read_text(encoding='utf-8'))}
+                    self.assertIn(anchor.lower(), headings, f'Missing anchor #{anchor} in {path_part}')
+        docs_dir = REPO_ROOT / 'docs'
+        if docs_dir.exists():
+            self.assertEqual(list(docs_dir.rglob('*.md')), [],
+                             'Narrative Markdown is forbidden in docs/; human deep-dives are standalone HTML')
 
 
 if __name__ == '__main__':

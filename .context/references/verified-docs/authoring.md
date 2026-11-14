@@ -33,6 +33,8 @@ summarizing it.
 - Never index human prose into agent retrieval: no `docs/*.md`, no narrative
   additions to `.context/`. Machine facts route through the Fact Placement
   Table in `CONSTITUTION.md`.
+- Examples never embed live tokens, machine-specific absolute paths, or
+  session identifiers; use repository-relative paths and placeholder values.
 - Release notes summarize user-visible behavior changes with the verifying
   test or command per entry; implementation chronology stays in `git log`.
 
