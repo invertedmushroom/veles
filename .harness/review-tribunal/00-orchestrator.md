@@ -13,6 +13,7 @@ Single-agent reviews suffer from attention dilution ($8.7\%$ drop in comment odd
 ## Stage 1: Preflight & "Breaking the Alphabet" Semantic File Ordering
 1. Pin the merge-base (`git rev-parse <base>`) and compute diff heterogeneity (number of distinct file extensions/subsystems) and PR class (`Feature`, `Refactor`, or `Bug-Fix`).
 2. **Never inspect files in alphabetical order.** Sort modified files into a **Semantic Inspection Order** and display this order + its rationale at the top of the review (Baum’s 6th Principle — preserve the human reviewer's line of thought):
+   - **Priority 0 (never summarized or compressed away):** Deletion-only hunks, deleted files, and removed or weakened tests — a removed guard, backpressure check, or test case is routinely the highest-risk part of a diff (`!INVARIANT [Test_Preservation_Law]`).
    - **Priority 1:** Core state transitions, authority/security seams, and public module interfaces.
    - **Priority 2:** Cross-file callers and data-flow adapters.
    - **Priority 3:** UI, mechanical DTOs, and test fixtures.
@@ -67,6 +68,7 @@ Pass all candidate findings from Specialists `01–04` to the Falsification Veri
 
 ```markdown
 ## Verdict: [CHANGES_REQUIRED | HUMAN_DECISION_REQUIRED | READY]
+**Coverage:** [INSPECTED: files fully analyzed | UNCHECKED: files skipped or read patch-only, each with its reason — partial verification must never masquerade as full review]
 **Theory of the Change (Naur Orientation):** [2 sentences: author intent, modified architectural viewpoints, and governing invariants.]
 **Semantic Inspection Order (Why this order):**
 1. `path/to/core_file.ext` — [Core state/authority seam; inspect first]
