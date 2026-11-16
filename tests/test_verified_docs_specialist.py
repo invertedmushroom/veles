@@ -89,25 +89,25 @@ class VerifiedDocsSpecialistTests(unittest.TestCase):
         self.assertEqual(self.routing.recommend(REPO_ROOT, prompt)['specialist'],
                          '.harness/specialists/concept-article.md')
 
-    def test_readme_links_resolve_and_docs_stays_markdown_free(self):
-        readme = REPO_ROOT / 'README.md'
-        stripped = FENCED_RE.sub('', readme.read_text(encoding='utf-8'))
-        for target in LINK_RE.findall(stripped):
-            if target.startswith(('http://', 'https://', 'mailto:')):
-                continue
-            path_part, _, anchor = target.partition('#')
-            resolved = (REPO_ROOT / path_part).resolve() if path_part else readme.resolve()
-            with self.subTest(link=target):
-                self.assertTrue(resolved.is_relative_to(REPO_ROOT.resolve()))
-                self.assertTrue(resolved.is_file(), f'Broken README link: {target}')
-                if anchor and resolved.suffix.lower() == '.md':
-                    headings = {github_slug(match.group(1))
-                                for match in HEADING_RE.finditer(resolved.read_text(encoding='utf-8'))}
-                    self.assertIn(anchor.lower(), headings, f'Missing anchor #{anchor} in {path_part}')
+    def test_human_doc_links_and_anchors_resolve(self):
+        documents = [REPO_ROOT / 'README.md']
         docs_dir = REPO_ROOT / 'docs'
         if docs_dir.exists():
-            self.assertEqual(list(docs_dir.rglob('*.md')), [],
-                             'Narrative Markdown is forbidden in docs/; human deep-dives are standalone HTML')
+            documents.extend(sorted(docs_dir.rglob('*.md')))
+        for document in documents:
+            stripped = FENCED_RE.sub('', document.read_text(encoding='utf-8'))
+            for target in LINK_RE.findall(stripped):
+                if target.startswith(('http://', 'https://', 'mailto:')):
+                    continue
+                path_part, _, anchor = target.partition('#')
+                resolved = (document.parent / path_part).resolve() if path_part else document.resolve()
+                with self.subTest(document=document.name, link=target):
+                    self.assertTrue(resolved.is_relative_to(REPO_ROOT.resolve()))
+                    self.assertTrue(resolved.is_file(), f'Broken link in {document.name}: {target}')
+                    if anchor and resolved.suffix.lower() == '.md':
+                        headings = {github_slug(match.group(1))
+                                    for match in HEADING_RE.finditer(resolved.read_text(encoding='utf-8'))}
+                        self.assertIn(anchor.lower(), headings, f'Missing anchor #{anchor} in {path_part}')
 
 
 if __name__ == '__main__':

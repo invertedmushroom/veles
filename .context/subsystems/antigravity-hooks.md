@@ -20,14 +20,17 @@ characters: each invokes
 `uv run --no-project python .harness/gates/antigravity_gate.py --hook <Event>`
 with the native event on stdin.
 
-The relative script path requires the hook process to start in the workspace
-root — the same requirement the MCP registrations and README already impose
-(open the repository root as the Google workspace). Launching from elsewhere
-fails fast with uv's spawn error naming the unresolved path. The layout test
+The config-relative script path reflects the observed live launch directory:
+the Windows client spawns hook commands with the hook configuration directory
+(`.agents/`) as the working directory, so each command resolves
+`../.harness/gates/antigravity_gate.py` from there (validated live after a
+root-relative path failed to spawn). Launching from any other directory fails
+fast with uv's spawn error naming the unresolved path. The layout test
 rejects any shell-special character in a hook command; launcher fixtures run
-the configured commands from a workspace copy with spaces in its path,
-including through `cmd /c` on Windows. Direct fixtures still do not establish
-live client parsing; verify in the intended client after any command change.
+the configured commands from the config directory of a workspace copy with
+spaces in its path, including through `cmd /c` on Windows. Direct fixtures
+still do not establish live client parsing or launch directory; verify in the
+intended client after any command change.
 
 ## Adapter seams
 

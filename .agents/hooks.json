@@ -4,7 +4,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "uv run --no-project python .harness/gates/antigravity_gate.py --hook PreInvocation",
+        "command": "uv run --no-project python ../.harness/gates/antigravity_gate.py --hook PreInvocation",
         "timeout": 15
       }
     ],
@@ -14,7 +14,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python .harness/gates/antigravity_gate.py --hook PreToolUse",
+            "command": "uv run --no-project python ../.harness/gates/antigravity_gate.py --hook PreToolUse",
             "timeout": 15
           }
         ]
@@ -23,7 +23,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "uv run --no-project python .harness/gates/antigravity_gate.py --hook Stop",
+        "command": "uv run --no-project python ../.harness/gates/antigravity_gate.py --hook Stop",
         "timeout": 15
       }
     ]

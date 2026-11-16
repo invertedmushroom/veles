@@ -11,17 +11,19 @@ the live repository before the turn ends. Never volunteer documentation during
 implementation, bug-fix, refactoring, or contract work; this specialist loads
 only on explicit documentation intent.
 
-## 1. Two-sink output split (no Markdown wiki)
+## 1. Output sinks (no unsolicited wiki)
 
-| Job | Only sink |
+| Job | Sink |
 |---|---|
 | One-sentence project boundary, bootstrap, configuration, verification commands | `README.md` |
-| Architecture tours, protocol flows, onboarding deep-dives | Standalone `docs/<topic>.html` via [concept-article](concept-article.md) and [diagram-design](diagram-design.md) where registered; otherwise a self-contained zero-dependency HTML file |
+| Requested human guides, operations and security notes, ADR-style records | Markdown under `docs/`, organized by audience folder (for example `guide/`, `operations/`, `security/`); one authoritative page per topic, edited in place |
+| Interactive or visual walkthroughs and essays | Standalone `docs/<topic>.html` via [concept-article](concept-article.md) and [diagram-design](diagram-design.md) where registered; otherwise a self-contained zero-dependency HTML file |
 | Machine contracts, invariants, symptom rows | Never written by this specialist — route to the Fact Placement Table in `CONSTITUTION.md` |
 
-Do not create `docs/*.md` prose files: narrative Markdown under `docs/` gets
-indexed into agent retrieval and drifts into a parallel wiki. Human deep-dives
-stay `.html`; `README.md` stays the single Markdown entrypoint.
+`docs/` prose is legitimate only when explicitly requested and claim-verified.
+Never volunteer documentation during coding work, never duplicate `.context/`
+contracts into prose, and never add narrative to `.context/`. Edit the
+topic's existing page in place instead of adding parallel pages.
 
 ## 2. Executable claims
 

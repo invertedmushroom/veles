@@ -18,7 +18,7 @@ Treat documentation as load-bearing machine infrastructure, never passive human 
 | Resolved non-obvious bug | One `Symptom -> Root Cause -> Fix` row in `.context/symptom-cause-fix.md` |
 | Trade-offs, rejected alternatives, NFR decisions | `.context/design-lore-taxonomy.json` |
 | Transient progress, next steps, open questions | `.context/plan.md` (pruned when promoted) |
-| Human explanations, onboarding, walkthroughs | `README.md`, or an on-demand standalone HTML explainer in `docs/`; never `.context/` |
+| Human explanations, onboarding, walkthroughs | `README.md`, or `docs/` on explicit request (audience-foldered Markdown or standalone HTML explainers); never `.context/` |
 
 ---
 

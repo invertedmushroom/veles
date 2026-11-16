@@ -105,7 +105,7 @@ Keep the core harness and its tests. See
 - [Execution protocol](.context/subsystems/execution-protocol.md): envelopes, acknowledgements, and recovery rules.
 - [Browser specialist](.harness/specialists/typescript-browser-apps.md): conditional browser-runtime and PWA guidance.
 - [Source inspection specialist](.harness/specialists/typescript-source-inspection.md): conditional verification of installed-package behavior, `.d.ts` declarations, compiler lib boundaries, and Node runtime flags from `node_modules/` evidence.
-- [Verified docs specialist](.harness/specialists/verified-docs.md): explicitly requested human documentation (README, onboarding, walkthroughs) with mechanically verified claims; human deep-dives live as standalone HTML in `docs/`.
+- [Verified docs specialist](.harness/specialists/verified-docs.md): explicitly requested human documentation (README, guides under `docs/`, walkthroughs) with mechanically verified claims; interactive deep-dives live as standalone HTML in `docs/`.
 - [Operational notes](.context/symptom-cause-fix.md): project runtime troubleshooting and recovery checks.
 - [Development tooling](.context/subsystems/tooling.md): MCP, graph maintenance, and local artifacts.
 - [Decision gates](.context/subsystems/decision-gates.md): routing and client hook boundaries.

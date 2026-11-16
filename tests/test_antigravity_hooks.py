@@ -218,7 +218,7 @@ class AntigravityHookTests(unittest.TestCase):
             handler = item["hooks"][0] if "hooks" in item else item
             command = shlex.split(handler["command"])
             self.assertEqual(command[:4], ["uv", "run", "--no-project", "python"])
-            self.assertEqual(command[4], ".harness/gates/antigravity_gate.py")
+            self.assertEqual(command[4], "../.harness/gates/antigravity_gate.py")
             # Live Windows clients parse command strings with their own splitter;
             # any quote or shell-special character is a portability regression.
             self.assertTrue(all(ch not in handler["command"] for ch in "'\";&|<>$`"), handler["command"])
@@ -250,7 +250,7 @@ class AntigravityHookTests(unittest.TestCase):
             with self.subTest(hook=name):
                 result = subprocess.run(
                     [sys.executable, *args[4:]], input=json.dumps(payload),
-                    capture_output=True, text=True, cwd=project, env=env, timeout=15,
+                    capture_output=True, text=True, cwd=config_dir, env=env, timeout=15,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 response = json.loads(result.stdout)
@@ -261,7 +261,7 @@ class AntigravityHookTests(unittest.TestCase):
                 if os.name == "nt":
                     cmd_result = subprocess.run(
                         ["cmd", "/c", handler["command"]], input=json.dumps(payload),
-                        capture_output=True, text=True, cwd=project, env=env, timeout=15,
+                        capture_output=True, text=True, cwd=config_dir, env=env, timeout=15,
                     )
                     self.assertEqual(cmd_result.returncode, 0, cmd_result.stderr)
                     self.assertEqual(json.loads(cmd_result.stdout), response)

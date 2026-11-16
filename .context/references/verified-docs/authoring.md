@@ -23,16 +23,22 @@ summarizing it.
 
 ## Sink rules
 
-- `README.md` is the only Markdown entrypoint for humans: one-sentence
+- `README.md` is the operational entrypoint for humans: one-sentence
   boundary, bootstrap, operational model, verification. Order sections by user
   action, never by directory tree.
-- Human deep-dives are standalone zero-dependency `docs/<topic>.html` files.
+- Requested human guides live as Markdown under `docs/`, organized by audience
+  folder (for example `guide/`, `operations/`, `security/`): one authoritative
+  page per topic, claims verified like any README claim, edited in place.
+- Interactive or visual deep-dives are standalone zero-dependency
+  `docs/<topic>.html` files.
   Where the `concept-article` and `diagram-design` packs are registered, author
   through them and run the shared geometry checker; otherwise keep the file
   self-contained with inline CSS/SVG and no build step.
-- Never index human prose into agent retrieval: no `docs/*.md`, no narrative
-  additions to `.context/`. Machine facts route through the Fact Placement
-  Table in `CONSTITUTION.md`.
+- The harness context server indexes only `.context/` and registered reference
+  manuals — not `docs/` — but client-side search still surfaces `docs/` prose,
+  so unverified or duplicated statements there mislead agents and humans alike.
+  Machine facts route through the Fact Placement Table in `CONSTITUTION.md`;
+  never add narrative to `.context/`.
 - Examples never embed live tokens, machine-specific absolute paths, or
   session identifiers; use repository-relative paths and placeholder values.
 - Release notes summarize user-visible behavior changes with the verifying
