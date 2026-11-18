@@ -17,6 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 EVALUATOR_PATH = Path(".autoresearch/prepare_and_eval.py")
 TOOLING_FILES = (
     Path(".harness/tools/ast-grep.md"),
+    Path(".harness/tools/windows-shell.md"),
     Path(".harness/gates/decision-gates.json"),
     Path(".harness/gates/run_gate.py"),
     Path(".harness/gates/routing.py"),

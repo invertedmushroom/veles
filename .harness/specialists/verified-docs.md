@@ -1,29 +1,26 @@
 ---
 name: verified-docs
 role: Human-facing documentation author with mechanically verified claims
-trigger: Explicit requests to create or update README content, onboarding/quickstart guides, usage docs, human architecture walkthroughs, or release notes
+trigger: Creating or updating README content, onboarding/quickstart guides, usage docs, human architecture walkthroughs, or release notes
 ---
 
 # Verified Docs
 
 Write human-facing documentation whose every concrete claim is verified against
-the live repository before the turn ends. Never volunteer documentation during
-implementation, bug-fix, refactoring, or contract work; this specialist loads
-only on explicit documentation intent.
+the live repository before the turn ends. Follow the documentation scope and
+Fact Placement Table in `CONSTITUTION.md`.
 
-## 1. Output sinks (no unsolicited wiki)
+## 1. Output sinks
 
 | Job | Sink |
 |---|---|
 | One-sentence project boundary, bootstrap, configuration, verification commands | `README.md` |
-| Requested human guides, operations and security notes, ADR-style records | Markdown under `docs/`, organized by audience folder (for example `guide/`, `operations/`, `security/`); one authoritative page per topic, edited in place |
+| Human guides, operations and security notes, ADR-style records | Markdown under `docs/`, organized by audience folder (for example `guide/`, `operations/`, `security/`); one authoritative page per topic, edited in place |
 | Interactive or visual walkthroughs and essays | Standalone `docs/<topic>.html` via [concept-article](concept-article.md) and [diagram-design](diagram-design.md) where registered; otherwise a self-contained zero-dependency HTML file |
 | Machine contracts, invariants, symptom rows | Never written by this specialist — route to the Fact Placement Table in `CONSTITUTION.md` |
 
-`docs/` prose is legitimate only when explicitly requested and claim-verified.
-Never volunteer documentation during coding work, never duplicate `.context/`
-contracts into prose, and never add narrative to `.context/`. Edit the
-topic's existing page in place instead of adding parallel pages.
+Verify `docs/` claims and link to owning `.context/` contracts without
+duplicating them. Never add narrative to `.context/`.
 
 ## 2. Executable claims
 

@@ -68,25 +68,25 @@
           <path d="M 0 0 L 10 5 L 0 10 z" fill="#5a6b84"/>
         </marker>
       </defs>
-      <rect x="20" y="110" width="170" height="80" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="1.5"/>
+      <rect x="20" y="112" width="168" height="80" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="1.5"/>
       <text x="105" y="142" text-anchor="middle" class="boxtitle">1. Intent</text>
       <text x="105" y="165" text-anchor="middle" class="small">ToolIntentLogged</text>
-      <rect x="235" y="110" width="170" height="80" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="1.5"/>
+      <rect x="236" y="112" width="168" height="80" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="1.5"/>
       <text x="320" y="142" text-anchor="middle" class="boxtitle">2. Dispatch</text>
       <text x="320" y="165" text-anchor="middle" class="small">ToolDispatched</text>
-      <rect x="450" y="110" width="170" height="80" rx="10" fill="#fffaf0" stroke="#975a16" stroke-width="1.5" stroke-dasharray="6 4"/>
+      <rect x="452" y="112" width="168" height="80" rx="10" fill="#fffaf0" stroke="#975a16" stroke-width="1.5" stroke-dasharray="6 4"/>
       <text x="535" y="142" text-anchor="middle" class="boxtitle">3. Execute</text>
       <text x="535" y="165" text-anchor="middle" class="small">in-Worker or gateway</text>
-      <rect x="450" y="20" width="170" height="70" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="1.5"/>
+      <rect x="452" y="20" width="168" height="72" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="1.5"/>
       <text x="535" y="48" text-anchor="middle" class="boxtitle">4. Stage blobs</text>
       <text x="535" y="71" text-anchor="middle" class="small">OPFS, by sha256</text>
-      <rect x="665" y="110" width="195" height="80" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="1.5"/>
+      <rect x="664" y="112" width="196" height="80" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="1.5"/>
       <text x="762" y="142" text-anchor="middle" class="boxtitle">5. Commit result</text>
       <text x="762" y="165" text-anchor="middle" class="small">ToolResultCommitted</text>
-      <line x1="190" y1="150" x2="233" y2="150" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
-      <line x1="405" y1="150" x2="448" y2="150" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
-      <line x1="535" y1="110" x2="535" y2="92" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
-      <line x1="620" y1="55" x2="700" y2="108" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <line x1="188" y1="152" x2="234" y2="152" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <line x1="404" y1="152" x2="450" y2="152" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <line x1="536" y1="112" x2="536" y2="94" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <path d="M 620 56 H 752 A 8 8 0 0 1 760 64 V 112" fill="none" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
     </svg>
     <figcaption>Solid green: journaled, durable. Dashed amber: execution,
     <span class="ephemeral">replaceable</span>. Readers never observe

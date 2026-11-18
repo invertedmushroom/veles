@@ -1,73 +1,66 @@
-# Subsystem specification: [SUBSYSTEM_ID]
-@META subsystem=[SUBSYSTEM_ID] | globs=["[OWNING_PATH]"] | specialist=".harness/specialists/cmcts-solver.md" | coupling_target=Data_Coupled | max_cyclomatic_v=10 | status=UNFILLED
+# SUBSYSTEM SPEC: [SUBSYSTEM_ID]
+@META subsystem=[SUBSYSTEM_ID] | globs=["src/subsystem/**"] |specialist=".harness/specialists/cmcts-solver.md" | coupling_target=Data_Coupled | max_cyclomatic_v=10
 
-## Authoring rules
+<!--
+Machine-Centric Authoring Rules (Codified Context Protocol):
+1. Zero narrative prose. Use exact file paths, symbol signatures, wire schemas, and state transitions.
+2. Scope strictly to ONE bounded subsystem so MCP `find_relevant_context()` loads zero irrelevant tokens.
+3. Update this file in the same commit that alters any public seam, state transition, or invariant.
+-->
 
-- Scope each contract to one bounded subsystem. Replace placeholders with actual paths and symbols before registering it in the architecture.
-- Use exact signatures, schemas, state transitions, and evidence. Keep the selected specialist relevant to the subsystem.
-- Update the contract with changes to public seams, state authority, transitions, or invariants.
-- Distinguish target design, present implementation, and verified behavior. Use `not applicable` with a reason when a section does not apply.
+## 1. @AUTHORITY_AND_SEAM_CONTRACT (NPTEL Coupling & Cohesion Gate)
+- **Single-Writer State Authority:** `src/subsystem/store.ext::SubsystemStore` (No external module may mutate state directly — *Content Coupling Forbidden*).
+- **Public Seam Interface (`Data Coupled` Only):**
+  - `execute_action(req: ValidatedInput) -> Result<CommittedEvent, SubsystemError>`
+  - `query_snapshot(id: DomainId) -> Option<ReadProjection>`
+- **Forbidden Couplings:**
+  - Do not pass boolean mode flags across the seam (*Control Coupling*).
+  - Do not pass full upstream ORM/DTO aggregates when only primitive/newtype fields are read (*Stamp Coupling*).
 
-## 1. @AUTHORITY_AND_SEAM_CONTRACT
+---
 
-- Responsibility: [one unambiguous responsibility].
-- Owning paths: [actual source paths].
-- Single-writer state authority: [owner, lifetime, and mutation boundary].
-- External dependencies: [typed ports and their owners].
+## 2. @DYNAMIC_BEHAVIOR_MODEL (COMET Statechart & Causal `@FLOW`)
+Operators: `->` sync call, `=>` async emission/return, `::` state read/write, `|` fallback branch, `&` parallel.
 
-| Operation / symbol | Validated input | Output / error | State effect | Caller / dependency |
-| :--- | :--- | :--- | :--- | :--- |
+### State Machine (`Initial -> Event[Guard] / Action -> NextState`)
+```text
+[Idle] --cmd_received[schema_valid] / reserve_slot()--> [Reserved]
+[Reserved] --provider_ack[tx_ok] / commit_ledger()--> [Settled]
+[Reserved] --timeout_or_err[retry < 3] / backoff()--> [Reserved]
+[Reserved] --timeout_or_err[retry >= 3] / release_slot()--> [Failed]
+```
 
-### Coupling and cohesion checks
+### Critical Execution Flows (`<= 5 words/step`)
+```text
+@FLOW [HappyPath]:
+  api::handle(req) -> Boundary::parse(req) -> Store::reserve_slot :: [DB_TX] => Provider::dispatch() => Store::commit_ledger()
 
-- Required: typed data coupling and functional cohesion.
-- Reject control coupling through mode flags, shared mutable globals, and access to another module's internals.
-- Avoid passing whole upstream aggregates where the seam needs only selected typed values.
-- Identify who owns validation, effects, and resource disposal at each seam.
+@FLOW [CrashWindowRecovery]:
+  worker::boot() -> Store::scan_stale_reserved(ttl > 30s) -> Provider::reconcile_status() => Store::commit_ledger() | Store::release_slot()
+```
 
-## 2. @DYNAMIC_BEHAVIOR_MODEL
+---
 
-State notation: `Initial --event[guard] / action--> NextState`.
-Flow notation: `->` synchronous call, `=>` asynchronous result/event,
-`::` state mutation, `|` alternative, `&` parallel work.
-These operators describe notation only; no application state machine is supplied.
+## 3. !SUBSYSTEM_INVARIANTS & SCAR TISSUE (`!INVARIANT`)
+- **`!INVARIANT [SUB-INV-01]` (Idempotency Before I/O):**
+  - **Rule:** When `execute_action` is invoked, `Store::reserve_slot` must commit the idempotency key before any network/provider call is dispatched.
+  - **Enforcement:** `src/subsystem/service.ext:42::execute_action()`
+  - **Verification:** `tests/subsystem/test_crash_window.ext`
+- **`!INVARIANT [SUB-SCAR-01]` (Rejected Simplification):**
+  - **Condition:** Draining event callbacks into the synchronous worker loop.
+  - **Forbidden Change:** Never replace `channel.try_send()` + ring-buffer drop policy with unbounded `send()`.
+  - **Failure Consequence:** Producer thread deadlocks under burst load when consumer tick stalls.
 
-| Current state | Event | Guard | Action / commit boundary | Next state | Failure / recovery |
-| :--- | :--- | :--- | :--- | :--- | :--- |
+---
 
-- Normal flow: [actual calls and authoritative state changes].
-- Partial-failure / crash flow: [failure window, retained state, and reconciliation owner].
-- Cancellation / disposal: [resource lifetime, cleanup, and terminal outcome].
-- Concurrency: [writer rules, ordering, backpressure, and applicable bounds].
+## 4. @ATAM_QUALITY_ATTRIBUTES (Sensitivity & Trade-off Points)
+- **Sensitivity Point (`SP-01`):** `MAX_BATCH_SIZE` (`src/subsystem/config.ext:12`). Raising above `256` increases lock hold time non-linearly, violating p99 latency.
+- **Trade-off Point (`TP-01`, illustrative):** *Strict Serialization vs. Read Throughput* — Example: snapshot isolation for readers (`ReadProjection`) avoids reader-writer blocking; readers tolerate up to `50ms` staleness. Replace these values and add a real project entry to `design-lore-taxonomy.json`.
 
-## 3. !SUBSYSTEM_INVARIANTS_AND_RECOVERY
+---
 
-| Invariant ID | Trigger / rule | Enforcement path::symbol | Verification evidence | Status / gap |
-| :--- | :--- | :--- | :--- | :--- |
-
-For applicable rejected simplifications, record the triggering condition,
-forbidden change, concrete failure consequence, and design-lore reference.
-Do not invent prior incidents or attach fake evidence paths.
-
-## 4. @ATAM_QUALITY_ATTRIBUTES
-
-| Quality attribute | Stimulus and environment | Required response | Measurable bound / evidence | Status |
-| :--- | :--- | :--- | :--- | :--- |
-
-- Sensitivity points: [real parameter, affected quality attribute, and measured or required boundary].
-- Trade-off points: [competing attributes, selected approach, and rejected alternative].
-- Risks: [unverified assumptions and the check needed to resolve them].
-- Non-risks: [claims supported by identified guards or verification].
-
-Record actual decisions in `../design-lore-taxonomy.json`. Leave thresholds and
-decision IDs unset until the project supplies them.
-
-## 5. @BASIS_PATH_VERIFICATION_SURFACE
-
-- Focused check: [exact command].
-- Changed functions and cyclomatic complexity: [actual symbols and V(G), at most 10 per function].
-- Independent basis paths: [path-to-test mapping required by the constitution].
-- Boundary / failure checks: [applicable cases and expected state preservation].
-- Invariant proof or boundary guard: [evidence beyond passing examples].
-- Integration / platform checks: [applicable real-environment checks].
-- Unverified behavior: [remaining gaps and next verification action].
+## 5. @BASIS_PATH_VERIFICATION_SURFACE ($V(G)$ Coverage)
+```bash
+# Fast subsystem check + basis-path unit suite
+<insert exact test command for this subsystem>
+```

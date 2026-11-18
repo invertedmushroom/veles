@@ -57,22 +57,22 @@
           <path d="M 0 0 L 10 5 L 0 10 z" fill="#5a6b84"/>
         </marker>
       </defs>
-      <rect x="20" y="90" width="240" height="120" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="2"/>
+      <rect x="20" y="92" width="240" height="120" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="2"/>
       <text x="140" y="120" text-anchor="middle" class="boxtitle">Browser kernel</text>
       <text x="140" y="143" text-anchor="middle" class="small">intent + dispatch journaled</text>
       <text x="140" y="161" text-anchor="middle" class="small">GatewayToolExecutionAdapter</text>
       <text x="140" y="179" text-anchor="middle" class="small">pins gw-&lt;uuid&gt; identity</text>
-      <rect x="560" y="90" width="300" height="120" rx="10" fill="#fffaf0" stroke="#975a16" stroke-width="1.5" stroke-dasharray="6 4"/>
+      <rect x="560" y="92" width="300" height="120" rx="10" fill="#fffaf0" stroke="#975a16" stroke-width="1.5" stroke-dasharray="6 4"/>
       <text x="710" y="118" text-anchor="middle" class="boxtitle">Gateway (Node, disposable)</text>
       <text x="710" y="141" text-anchor="middle" class="small">Bearer check · scope check · TTL</text>
       <text x="710" y="159" text-anchor="middle" class="small">temp sandbox dir, wiped in finally</text>
       <text x="710" y="177" text-anchor="middle" class="small">output redacted + sha256'd</text>
-      <rect x="330" y="15" width="220" height="46" rx="8" fill="#f4f7fb" stroke="#2b6cb0" stroke-width="1.5"/>
+      <rect x="332" y="16" width="220" height="48" rx="8" fill="#f4f7fb" stroke="#2b6cb0" stroke-width="1.5"/>
       <text x="440" y="43" text-anchor="middle" class="small">status endpoint → reconciliation</text>
       <line x1="260" y1="140" x2="558" y2="140" stroke="#5a6b84" stroke-width="1.5" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
       <text x="409" y="130" text-anchor="middle" class="small">tool.execute (streamed stages)</text>
-      <line x1="440" y1="62" x2="620" y2="88" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
-      <line x1="480" y1="60" x2="250" y2="120" stroke="#5a6b84" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+      <path d="M 552 40 H 612 A 8 8 0 0 1 620 48 V 92" fill="none" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <path d="M 332 40 H 248 A 8 8 0 0 0 240 48 V 92" fill="none" stroke="#5a6b84" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
     </svg>
     <figcaption>Dashed amber: the gateway — <span class="ephemeral">replaceable
     at any moment</span>. The dotted path is crash recovery: the kernel asks

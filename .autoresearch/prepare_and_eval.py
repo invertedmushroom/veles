@@ -58,6 +58,7 @@ REQUIRED_FILES = [
     ROOT / ".harness" / "specialists" / "grounded-prm-debugger.md",
     ROOT / ".harness" / "review-tribunal" / "00-orchestrator.md",
     ROOT / ".harness" / "tools" / "ast-grep.md",
+    ROOT / ".harness" / "tools" / "windows-shell.md",
     ROOT / ".harness" / "gates" / "decision-gates.json",
     ROOT / ".harness" / "gates" / "run_gate.py",
     ROOT / ".harness" / "gates" / "routing.py",

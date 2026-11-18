@@ -55,34 +55,34 @@
           <path d="M 0 0 L 10 5 L 0 10 z" fill="#5a6b84"/>
         </marker>
       </defs>
-      <rect x="20" y="110" width="180" height="90" rx="10" fill="#f4f7fb" stroke="#2b6cb0" stroke-width="1.5"/>
+      <rect x="20" y="108" width="180" height="92" rx="10" fill="#f4f7fb" stroke="#2b6cb0" stroke-width="1.5"/>
       <text x="110" y="145" text-anchor="middle" class="boxtitle">Prompt + paths</text>
       <text x="110" y="168" text-anchor="middle" class="small">RunCreated text</text>
       <text x="110" y="185" text-anchor="middle" class="small">committed OPFS paths</text>
       <!-- Tier 1 -->
-      <rect x="290" y="30" width="250" height="100" rx="10" fill="#fffaf0" stroke="#975a16" stroke-width="1.5" stroke-dasharray="6 4"/>
+      <rect x="288" y="28" width="252" height="100" rx="10" fill="#fffaf0" stroke="#975a16" stroke-width="1.5" stroke-dasharray="6 4"/>
       <text x="415" y="60" text-anchor="middle" class="boxtitle">Tier 1 — Decision API</text>
       <text x="415" y="83" text-anchor="middle" class="small">one predicate question per specialist</text>
       <text x="415" y="101" text-anchor="middle" class="small">hard 800 ms deadline · threshold 0.75</text>
       <text x="415" y="119" text-anchor="middle" class="small">returns IDs + probabilities</text>
       <!-- Tier 0 -->
-      <rect x="290" y="180" width="250" height="90" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="2"/>
+      <rect x="288" y="180" width="252" height="92" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="2"/>
       <text x="415" y="210" text-anchor="middle" class="boxtitle">Tier 0 — deterministic</text>
       <text x="415" y="233" text-anchor="middle" class="small">word-boundary keyword match,</text>
       <text x="415" y="251" text-anchor="middle" class="small">path-pattern hits · priority top-2</text>
       <!-- Capsules -->
-      <rect x="620" y="100" width="230" height="110" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="1.5"/>
+      <rect x="620" y="100" width="232" height="112" rx="10" fill="#f4f7fb" stroke="#276749" stroke-width="1.5"/>
       <text x="735" y="130" text-anchor="middle" class="boxtitle">≤ 2 specialist capsules</text>
       <text x="735" y="153" text-anchor="middle" class="small">injected into the system header</text>
       <text x="735" y="171" text-anchor="middle" class="small">journaled as harnessRouting</text>
       <text x="735" y="189" text-anchor="middle" class="small">before inference</text>
       <!-- Arrows -->
-      <line x1="200" y1="140" x2="288" y2="90" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
-      <line x1="200" y1="160" x2="288" y2="215" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
-      <line x1="415" y1="130" x2="415" y2="178" stroke="#5a6b84" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+      <path d="M 200 136 H 236 A 8 8 0 0 0 244 128 V 88 A 8 8 0 0 1 252 80 H 288" fill="none" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <path d="M 200 172 H 236 A 8 8 0 0 1 244 180 V 216 A 8 8 0 0 0 252 224 H 288" fill="none" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <line x1="415" y1="128" x2="415" y2="178" stroke="#5a6b84" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
       <text x="452" y="160" text-anchor="middle" class="small">undecided → fallback</text>
-      <line x1="540" y1="115" x2="618" y2="150" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
-      <line x1="540" y1="220" x2="618" y2="180" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <path d="M 540 80 H 572 A 8 8 0 0 1 580 88 V 132 A 8 8 0 0 0 588 140 H 620" fill="none" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <path d="M 540 224 H 572 A 8 8 0 0 0 580 216 V 180 A 8 8 0 0 1 588 172 H 620" fill="none" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
     </svg>
     <figcaption>Solid green: <span class="durable">deterministic, replayable</span>.
     Dashed amber: <span class="ephemeral">remote, time-boxed, optional</span>.

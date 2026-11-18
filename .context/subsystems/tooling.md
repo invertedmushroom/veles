@@ -35,7 +35,9 @@ Request minimal graph context with the explicit repository root; refresh a
 missing or stale graph. Query only relevant relationships and impact paths, and
 confirm findings against source. Untracked files may be absent from the index.
 Build each checkout's graph independently. RTK prefixes shell commands;
-`rtk proxy` preserves full output. Load `.harness/tools/ast-grep.md` for structural work.
+`rtk proxy` preserves full output. Load `.harness/tools/ast-grep.md` for structural
+work. Load `.harness/tools/windows-shell.md` for execution-shell selection,
+quoting, encoding, and Windows filesystem behavior.
 
 ## Verification
 
@@ -104,8 +106,8 @@ registered authoring guide to remain present.
 ## Domain pack registration
 
 Core architect, solver, debugger, review, and structural-search guidance remains
-part of the base harness. Domain packs are optional. The bundled browser pack is
-registered in `.harness/gates/decision-gates.json`; add another condition to use a
+part of the base harness. Optional domain packs are registered in
+`.harness/gates/decision-gates.json`; add another condition to use a
 new specialist without changing Python routing code.
 
 Each condition supplies `id`, `condition`, `inject_path`, and `cold_memory`.
@@ -126,6 +128,38 @@ Actual architectural contracts belong in `.context/subsystems/`; reusable manual
 belong in `.context/references/<domain>/`. `list_subsystems` lists actual contracts.
 Context search also reads registered manuals, including manuals co-located with a
 specialist. Unregistered manuals and evaluation fixtures are outside normal lookup.
+
+## Visual explanation packs
+
+`concept-article` owns the explanatory argument, evidence, and offline scrolling
+HTML deliverable. `diagram-design` owns software topology and explicit SVG
+layout. Their manuals live under `.context/references/<pack>/`. The article
+starter lives at `.harness/assets/concept-article/article.html`; its illustrative
+lesson and simulation must be replaced for each requested topic. Neither pack
+adds an application contract or changes an adopting project's chosen UI stack.
+
+Article priority 110 exceeds diagram priority 105 and browser priority 100 for
+single MCP recommendations. Prompt hooks may inject all matching roles. The
+article specialist explicitly loads diagram guidance when its figures need it.
+This keeps the argument authoritative while sharing geometry rules. Scientific
+plot marks use decoration annotations and their own coordinate system. Fonts
+use system fallbacks or embedded assets rather than network requests.
+
+Both registrations include `.harness/tools/verify-diagram-geometry.py` as a
+supporting dependency; the article registration also includes its starter and
+diagram guidance. Registered non-Markdown assets and scripts are validated and
+hashed, while only Markdown references enter context search. Keep shared files
+until no remaining registration or specialist needs them when removing a pack.
+
+The checker exposes `validate(content: str) -> (errors, svg_count)` and a CLI:
+`rtk proxy python .harness/tools/verify-diagram-geometry.py <output.html>`.
+Exit 0 means supported geometry passed, exit 1 means violations or invalid usage.
+It checks all inline SVGs, rectangle grid/collisions, and supported orthogonal
+connectors, without executing JavaScript or mutating the input. It does not
+verify topology, text layout, clearance, layer order, accessibility, scientific
+claims, or dynamically generated geometry. Browser and evidence checks remain
+separate. Geometry regression cases live in `tests/test_diagram_geometry.py`;
+routing and resource integration checks live in `tests/test_visual_specialists.py`.
 
 ## Memory maintenance
 

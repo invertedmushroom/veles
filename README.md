@@ -83,8 +83,8 @@ Chromium Web Locks, IndexedDB, OPFS, sandboxed preview, and live OpenAI SSE inte
 
 ## Optional domain packs
 
-The browser, source-inspection, and verified-docs specialists are enabled by their
-conditions in
+The browser, TypeScript and Rust source-inspection, verified-docs, concept-article,
+and diagram-design specialists are enabled by their conditions in
 `.harness/gates/decision-gates.json`. Core role specialists are independent of them.
 Register a new domain with its `id`, `condition`, `inject_path`, `cold_memory`,
 keywords or path globs, and optional supporting `references`. Add `priority` for
@@ -95,7 +95,9 @@ No domain-specific Python change is required.
 Reusable domain manuals live in `.context/references/<domain>/`; actual contracts
 live in `.context/subsystems/`. The authoring scaffold lives at
 `.harness/templates/00-subsystem-template.md`. To remove a domain, remove its
-condition and then its owned specialist, references, and evaluation bundle.
+condition and then its owned specialist, references, assets, and evaluation bundle.
+Retain shared resources still needed by another pack. Article requests take
+precedence for MCP recommendations and load diagram rules for software figures.
 Keep the core harness and its tests. See
 [registration details](.context/subsystems/tooling.md#domain-pack-registration).
 
@@ -105,7 +107,11 @@ Keep the core harness and its tests. See
 - [Execution protocol](.context/subsystems/execution-protocol.md): envelopes, acknowledgements, and recovery rules.
 - [Browser specialist](.harness/specialists/typescript-browser-apps.md): conditional browser-runtime and PWA guidance.
 - [Source inspection specialist](.harness/specialists/typescript-source-inspection.md): conditional verification of installed-package behavior, `.d.ts` declarations, compiler lib boundaries, and Node runtime flags from `node_modules/` evidence.
-- [Verified docs specialist](.harness/specialists/verified-docs.md): explicitly requested human documentation (README, guides under `docs/`, walkthroughs) with mechanically verified claims; interactive deep-dives live as standalone HTML in `docs/`.
+- [Rust source inspection specialist](.harness/specialists/rust-source-inspection.md): conditional verification of resolved crate sources, active features, trait dispatch, and SDK callback ownership and handoff.
+- [Verified docs specialist](.harness/specialists/verified-docs.md): human documentation (README, guides under `docs/`, walkthroughs) with mechanically verified claims; interactive deep-dives live as standalone HTML in `docs/`.
+- [Concept article specialist](.harness/specialists/concept-article.md): scrolling HTML technical articles and visual essays with code, math, and evidence.
+- [Diagram design specialist](.harness/specialists/diagram-design.md): HTML/inline SVG architecture, protocol, state, data-layout, and lifecycle diagrams checked by `.harness/tools/verify-diagram-geometry.py`.
+- [Windows shell guide](.harness/tools/windows-shell.md): execution-shell selection, quoting, encoding, and Windows filesystem behavior.
 - [Operational notes](.context/symptom-cause-fix.md): project runtime troubleshooting and recovery checks.
 - [Development tooling](.context/subsystems/tooling.md): MCP, graph maintenance, and local artifacts.
 - [Decision gates](.context/subsystems/decision-gates.md): routing and client hook boundaries.

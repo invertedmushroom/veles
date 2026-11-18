@@ -16,6 +16,47 @@
       "description": "Zero-context-load pointer router: evaluates specialist trigger conditions outside the main LLM context and injects only matching .harness/ files.",
       "conditions": [
         {
+          "id": "concept-article",
+          "inject_path": ".harness/specialists/concept-article.md",
+          "keywords": [
+            "concept-article",
+            "technical article",
+            "visual essay",
+            "interactive explanation",
+            "long-form explanation",
+            "scrolling article",
+            "html article"
+          ],
+          "condition": "The requested deliverable is a self-contained scrolling HTML technical article, visual essay, or long-form interactive explanation integrating prose with code, mathematics, scientific figures, or evidence. Ordinary prose edits, slides, and website implementation alone do not require this specialist.",
+          "cold_memory": ".context/references/concept-article/authoring.md",
+          "references": [
+            ".harness/assets/concept-article/article.html",
+            ".harness/specialists/diagram-design.md",
+            ".context/references/diagram-design/visual-design.md",
+            ".harness/tools/verify-diagram-geometry.py"
+          ],
+          "paradigm": "CONCEPTUAL_CHAINING",
+          "priority": 110
+        },
+        {
+          "id": "diagram-design",
+          "inject_path": ".harness/specialists/diagram-design.md",
+          "keywords": [
+            "diagram-design",
+            "diagram",
+            "diagrams",
+            "wire frame",
+            "wire-frame"
+          ],
+          "condition": "The user wants to create or revise software engineering diagrams of architecture, runtime tiers, spatial/sharded boundaries, sequence protocols, state machines, data models, wire frames, or resource lifecycles using self-contained HTML or inline SVG. General architecture decisions, SVG icon edits, and scientific plotting alone do not require these orthogonal diagram rules.",
+          "cold_memory": ".context/references/diagram-design/visual-design.md",
+          "references": [
+            ".harness/tools/verify-diagram-geometry.py"
+          ],
+          "paradigm": "CONCEPTUAL_CHAINING",
+          "priority": 105
+        },
+        {
           "id": "typescript-browser-apps",
           "inject_path": ".harness/specialists/typescript-browser-apps.md",
           "keywords": [
@@ -91,6 +132,30 @@
           ]
         },
         {
+          "id": "rust-source-inspection",
+          "inject_path": ".harness/specialists/rust-source-inspection.md",
+          "keywords": [
+            "rust-source-inspection",
+            "cargo metadata",
+            "cargo tree",
+            "crate source",
+            "crate sources",
+            "resolved crate",
+            "crate internals",
+            "rust trait",
+            "cargo features",
+            "cargo feature",
+            "rust feature",
+            "rust callback",
+            "rust sdk",
+            "generated rust bindings"
+          ],
+          "condition": "The task depends on unclear or disputed Rust crate or SDK behavior: exact resolved source/version, trait dispatch, feature activation, generated bindings, or callback ownership and thread/queue boundaries. Verify against the resolved crate, target/feature configuration, and a focused compiler or runtime probe. Ordinary Rust application edits, formatting, or Cargo manifest changes against known APIs do not require this specialist.",
+          "cold_memory": ".context/references/rust-source-inspection/crate-inspection.md",
+          "paradigm": "EXPERT_LEXICON",
+          "priority": 90
+        },
+        {
           "id": "verified-docs",
           "inject_path": ".harness/specialists/verified-docs.md",
           "keywords": [
@@ -110,7 +175,7 @@
             "release notes",
             "architecture walkthrough"
           ],
-          "condition": "The user explicitly requests human-facing documentation: creating or updating the README, onboarding or quickstart guides, usage or setup documentation, a human architecture walkthrough, or release notes. Implementation, bug-fix, refactoring, and machine-contract (.context/) tasks never load this specialist.",
+          "condition": "The task includes creating or updating human-facing documentation: the README, onboarding or quickstart guides, usage or setup documentation, a human architecture walkthrough, or release notes. Implementation, bug-fix, refactoring, and machine-contract (.context/) work alone does not require this specialist.",
           "cold_memory": ".context/references/verified-docs/authoring.md",
           "paradigm": "CONCEPTUAL_CHAINING",
           "priority": 75,

@@ -26,7 +26,7 @@ summarizing it.
 - `README.md` is the operational entrypoint for humans: one-sentence
   boundary, bootstrap, operational model, verification. Order sections by user
   action, never by directory tree.
-- Requested human guides live as Markdown under `docs/`, organized by audience
+- Human guides live as Markdown under `docs/`, organized by audience
   folder (for example `guide/`, `operations/`, `security/`): one authoritative
   page per topic, claims verified like any README claim, edited in place.
 - Interactive or visual deep-dives are standalone zero-dependency
@@ -50,5 +50,5 @@ summarizing it.
   text (context clash for both humans and agents).
 - When code changes invalidate a README claim, the same change updates the
   claim — stale instructions are review findings, not backlog items.
-- When a requested claim cannot be verified in-session (live account access,
+- When a claim cannot be verified in-session (live account access,
   external hardware), state that explicitly next to the claim.

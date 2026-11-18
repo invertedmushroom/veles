@@ -9,6 +9,8 @@ Treat documentation as load-bearing machine infrastructure, never passive human 
 
 **Knowledge-Gap Protocol (High-Entropy Only):** Emit `[KNOWLEDGE_GAP_DETECTED]` and update cold memory in the same change *only* when verified behavior contradicts a documented contract or an assumption a competent engineer would make. Never fire it for self-evident code or routine work. Update existing tables, rows, and sections in place; never append narrative session reports.
 
+**Documentation scope:** Keep documentation proportional to the task. Update existing documentation when a change affects its accuracy. Create new guides or reports when requested or when they fill a clear operational or maintenance need. Prefer editing the authoritative page over adding another summary. Avoid routine session narratives and duplicated explanations of code.
+
 **Fact Placement Table (one home per fact; wrong-sink writes are review findings):**
 
 | Fact | Only home |
@@ -18,7 +20,7 @@ Treat documentation as load-bearing machine infrastructure, never passive human 
 | Resolved non-obvious bug | One `Symptom -> Root Cause -> Fix` row in `.context/symptom-cause-fix.md` |
 | Trade-offs, rejected alternatives, NFR decisions | `.context/design-lore-taxonomy.json` |
 | Transient progress, next steps, open questions | `.context/plan.md` (pruned when promoted) |
-| Human explanations, onboarding, walkthroughs | `README.md`, or `docs/` on explicit request (audience-foldered Markdown or standalone HTML explainers); never `.context/` |
+| Human explanations, onboarding, walkthroughs | `README.md`, or `docs/` (audience-foldered Markdown or standalone HTML explainers); never `.context/` |
 
 ---
 
@@ -67,3 +69,4 @@ Eliminate verbose Chain-of-Thought filler. Route all intermediate reasoning thro
 - **`rtk`:** Prefix shell commands with `rtk`. Use supported subcommands for routine output and `rtk proxy <command>` for unsupported commands or complete, machine-readable output.
 - **`code-review-graph`:** Before cross-file changes or code reviews, request minimal graph context for this repository. Build or update the graph first when missing or stale; use targeted caller/callee and impact queries. Confirm findings against source. Setup: `README.md`; details: `.context/subsystems/tooling.md`.
 - **`ast-grep`:** Load `.harness/tools/ast-grep.md` for structural searches, repeated rewrites, or lint rules.
+- **`windows-shell`:** Load `.harness/tools/windows-shell.md` when a shell command fails on Windows or quoting, encoding, or path-form behavior is uncertain.
