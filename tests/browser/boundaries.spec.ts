@@ -91,6 +91,10 @@ test("requires a validating fetch proxy and distinguishes missing service from u
     expect(result.error).toContain("ERR_FETCH_PROXY_UNAVAILABLE");
     await page.context().unroute(proxyRoute);
   }
+  await page.context().route(proxyRoute, (route) => route.abort());
+  const offlineProxy = await executeBrowserTool(page, "web.fetch_url", { url: "http://public-review.test/private" });
+  expect(offlineProxy.error).toContain("ERR_FETCH_PROXY_UNAVAILABLE");
+  await page.context().unroute(proxyRoute);
   await page.context().route(proxyRoute, (route) => route.fulfill({
     status: 404, body: "upstream missing", headers: { "X-Veles-Fetch-Proxy": "1" },
   }));
@@ -102,6 +106,11 @@ test("requires a validating fetch proxy and distinguishes missing service from u
   }));
   const valid = await executeBrowserTool(page, "web.fetch_url", { url: "http://public-review.test/data.csv" });
   expect(valid).toEqual({ outputText: "x,y\n1,2", error: null });
+  const codeModeFetch = await executeBrowserTool(page, "workspace.run_script", {
+    code: 'await tools.web.fetchUrl("http://public-review.test/data.csv", "assets/data.csv"); return readFile("assets/data.csv");',
+  });
+  expect(codeModeFetch.error).toBeNull();
+  expect(codeModeFetch.outputText).toContain("Wrote 'assets/data.csv'");
   expect(directRequests).toBe(0);
   await page.context().unroute(proxyRoute);
   const denied = await page.request.get("/api/proxy/fetch?url=http%3A%2F%2F127.0.0.1%2Fprivate");

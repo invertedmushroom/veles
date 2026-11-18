@@ -1334,11 +1334,19 @@ async function fetchFromPublicProxy(
   signal?: AbortSignal,
 ): Promise<Response> {
   const proxyUrl = `${browserOrigin}/api/proxy/fetch?url=${encodeURIComponent(safeUrl)}`;
-  const response = await globalThis.fetch(proxyUrl, {
-    method: "GET",
-    redirect: "error",
-    signal,
-  });
+  let response: Response;
+  try {
+    response = await globalThis.fetch(proxyUrl, {
+      method: "GET",
+      redirect: "error",
+      signal,
+    });
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    throw new Error(
+      "ERR_FETCH_PROXY_UNAVAILABLE: Public fetching requires the Veles /api/proxy/fetch service (Vite dev or preview).",
+    );
+  }
   if (response.headers.get(PUBLIC_FETCH_PROXY_HEADER) !== PUBLIC_FETCH_PROXY_VERSION) {
     throw new Error(
       "ERR_FETCH_PROXY_UNAVAILABLE: Public fetching requires the Veles /api/proxy/fetch service (Vite dev or preview).",

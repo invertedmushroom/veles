@@ -664,6 +664,17 @@ export class VelesAppClient {
     ) {
       this.pendingTurnByWorkspace.delete(record.workspaceId);
     }
+    if (
+      [
+        "ToolIntentLogged",
+        "ApprovalRequested",
+        "RunCompleted",
+        "RunCancelled",
+        "RunInterrupted",
+      ].includes(record.type)
+    ) {
+      this.draftByWorkspace.delete(record.workspaceId);
+    }
     const snap = this.snapshot;
     if (!snap) return;
     if (record.workspaceId !== snap.workspaceId) {
@@ -673,7 +684,6 @@ export class VelesAppClient {
     if (record.seq <= snap.headSeq) return;
     const targetRunId = this.inFlightRunId ?? snap.activeRunId;
     const isCurrent = record.runId === targetRunId;
-    if (isCurrent && ["ToolIntentLogged", "ApprovalRequested", "RunCompleted", "RunCancelled", "RunInterrupted"].includes(record.type)) this.streamingDraftText = "";
     const reason = record.payload.interruptReason;
     const interruptReason = reason === "uncertain_tool_outcome" || reason === "user_reload_or_tab_close" || reason === "gateway_disconnected_safe_to_retry" ? reason : null;
     this.snapshot = {

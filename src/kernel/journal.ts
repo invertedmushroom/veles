@@ -197,6 +197,16 @@ function extractIntentTargetPath(payload: Record<string, unknown>): string | nul
   return null;
 }
 
+const READ_ONLY_FILE_TOOLS = new Set([
+  "workspace.read_file",
+  "workspace.inspect_image",
+  "workspace.list_files",
+]);
+
+function isReadOnlyFileTool(toolName: unknown): boolean {
+  return typeof toolName === "string" && READ_ONLY_FILE_TOOLS.has(toolName);
+}
+
 function addObservedPathsToSet(
   observed: unknown,
   targetSet: Set<string>,
@@ -223,7 +233,9 @@ function collectRunTouchedPaths(
   }
   const touched = new Set<string>();
   for (const rec of journal) {
-    if (!targetRuns.has(rec.runId)) continue;
+    if (!targetRuns.has(rec.runId) || isReadOnlyFileTool(rec.payload.toolName)) {
+      continue;
+    }
     addObservedPathsToSet(rec.payload.observedFileHashes, touched);
     const intentPath = extractIntentTargetPath(rec.payload);
     if (intentPath) touched.add(intentPath);
@@ -235,6 +247,7 @@ function applyRecordToPriorHashes(
   rec: RunJournalRecord,
   prior: Record<string, Sha256Hex>,
 ): void {
+  if (isReadOnlyFileTool(rec.payload.toolName)) return;
   if (
     rec.type === "CheckpointCommitted" &&
     typeof rec.payload.uploadedPath === "string" &&
@@ -259,6 +272,16 @@ function applyRecordToPriorHashes(
   }
 }
 
+function copyTreeHashes(
+  rawTree: unknown,
+  target: Record<string, Sha256Hex>,
+): void {
+  if (typeof rawTree !== "object" || rawTree === null) return;
+  for (const [p, h] of Object.entries(rawTree as Record<string, unknown>)) {
+    if (typeof h === "string") target[p] = h;
+  }
+}
+
 function buildPriorFileHashes(
   journal: readonly RunJournalRecord[],
   createdIdx: number,
@@ -270,16 +293,16 @@ function buildPriorFileHashes(
     }
   }
   const prior: Record<string, Sha256Hex> = {};
+  if (deletedRuns.size === 0) {
+    copyTreeHashes(journal[createdIdx]?.payload.preRunFileTree, prior);
+  } else {
+    const firstCreated = journal.find((r) => r.type === "RunCreated");
+    copyTreeHashes(firstCreated?.payload.preRunFileTree, prior);
+  }
   for (let i = 0; i < createdIdx; i++) {
     const rec = journal[i]!;
     if (!deletedRuns.has(rec.runId)) {
       applyRecordToPriorHashes(rec, prior);
-    }
-  }
-  const preTree = journal[createdIdx]?.payload.preRunFileTree;
-  if (typeof preTree === "object" && preTree !== null) {
-    for (const [p, h] of Object.entries(preTree as Record<string, unknown>)) {
-      if (typeof h === "string") prior[p] = h;
     }
   }
   return prior;

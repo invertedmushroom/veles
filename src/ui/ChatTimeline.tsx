@@ -450,16 +450,20 @@ const FILE_MUTATING_TOOLS = new Set([
   "image.transform",
 ]);
 
+const READ_ONLY_OBSERVED_TOOLS = new Set([
+  "workspace.read_file",
+  "workspace.inspect_image",
+  "workspace.list_files",
+]);
+
 function runHasReversibleFileChanges(records: readonly RunJournalRecord[]): boolean {
   return records.some((r) => {
-    if (r.type === "ToolResultCommitted") {
+    const toolName = String(r.payload.toolName ?? "");
+    if (r.type === "ToolResultCommitted" && !READ_ONLY_OBSERVED_TOOLS.has(toolName)) {
       const obs = r.payload.observedFileHashes;
       return typeof obs === "object" && obs !== null && Object.keys(obs).length > 0;
     }
-    return (
-      r.type === "ToolIntentLogged" &&
-      FILE_MUTATING_TOOLS.has(String(r.payload.toolName ?? ""))
-    );
+    return r.type === "ToolIntentLogged" && FILE_MUTATING_TOOLS.has(toolName);
   });
 }
 
