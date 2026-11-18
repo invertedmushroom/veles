@@ -22,7 +22,7 @@ Worker `MessagePort` host, Worker entrypoint, and UI client (`KernelWorkerHost` 
 `bootBrowserKernelWorker` + `VelesAppClient`), the PWA & device session controller
 (`usePwaDeviceSession`), and the chat-and-inspector workbench UI
 (`WorkbenchLayout` + `VelesWorkbenchApp` + `main.tsx`).
-The Node application suites and run-control regressions pass (100 tests), alongside 13
+The Node application suites and run-control regressions pass (100 tests), alongside 14
 offline Chromium tests across the workbench and boundary suites. Live OpenAI and TypeSafe
 cases retain prior baseline evidence and are excluded from offline checks.
 

@@ -69,6 +69,11 @@ export const PROVIDER_PRESETS: readonly ProviderModelConfigSpec[] = [
     model: "comet-counter-v1",
   },
   DEFAULT_BROWSER_PROVIDER,
+  { providerId: "lm-studio", baseUrl: "http://127.0.0.1:1234/v1", model: "local-model" },
+  { providerId: "llama.cpp", baseUrl: "http://127.0.0.1:8080/v1", model: "local-model" },
+  { providerId: "custom-local", baseUrl: "http://127.0.0.1:8000/v1", model: "local-model" },
+  { providerId: "google", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-4-hydrogen" },
+  { providerId: "claude", baseUrl: "https://api.anthropic.com/v1", model: "claude-opus-5-5" },
   {
     providerId: "openrouter",
     baseUrl: "https://openrouter.ai/api/v1",

@@ -102,9 +102,11 @@ The Node application suites cover storage, inference, sessions, tools, previews,
 
 ## Verification
 
+Service preferences use the origin-scoped `veles.services.v1` browser storage key. Startup validates the saved settings before restoring them; unavailable or invalid preferences use defaults. API keys persist only with explicit opt-in, and preferences stay outside workspace archives. Failed saves are surfaced. Provider model discovery is explicit, cancellable, bounded to ten seconds, and renders at most 100 filtered results. Project imports use a JSON file picker and retain kernel archive validation; workspace and turn deletion require confirmation. TypeSafe requires the same-origin `/api/proxy/typesafe` route in deployed hosting as well as Vite dev/preview; `deploy/typesafe-proxy.conf` is an unexecuted Nginx configuration example. Direct provider compatibility and CORS remain deployment/provider dependent.
+
 ```sh
 rtk proxy npm test
 rtk proxy npm run test:browser
 ```
 
-Verified by 100/100 Node application tests, 13/13 offline Chromium cases, 157 Python harness regressions, the production build, and static architecture checks. Live OpenAI/TypeSafe cases were not rerun. Conversation-derived read-freshness, console-error, and routing-cache regressions fail with their production fixes reverted and pass after reapplication. Earlier review regression evidence remains recorded in the design lore.
+Verified by 100/100 Node application tests, 14/14 offline Chromium cases, 157 Python harness regressions, the production build, and static architecture checks. Live OpenAI/TypeSafe cases were not rerun. Conversation-derived read-freshness, console-error, and routing-cache regressions fail with their production fixes reverted and pass after reapplication. Earlier review regression evidence remains recorded in the design lore.
