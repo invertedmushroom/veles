@@ -60,6 +60,11 @@ export interface ToolExecutionOutcome {
   readonly imageDataUrls?: readonly string[];
 }
 
+interface ToolCallLoopObservation {
+  readonly workspaceVersion: string | null;
+  readonly count: number;
+}
+
 export interface ToolExecutionAdapter {
   readonly currentGatewayInstanceId: GatewayInstanceId | null;
   executeTool(request: ToolExecutionRequest): Promise<ToolExecutionOutcome>;
@@ -1509,7 +1514,7 @@ export class AgentKernelRuntime {
         "",
         signal,
         runOpts.allowedTools,
-        new Map<string, number>(),
+        new Map<string, ToolCallLoopObservation>(),
       );
     }
     return "inferring";
@@ -1835,7 +1840,7 @@ export class AgentKernelRuntime {
   ): Promise<RunState> {
     const resolvedOpts = runOpts ?? this.runOptions.get(runId) ?? {};
     const maxToolRounds = 10;
-    const seenCallSignatures = new Map<string, number>();
+    const seenCallSignatures = new Map<string, ToolCallLoopObservation>();
 
     for (let round = 0; round < maxToolRounds; round++) {
       signal.throwIfAborted();
@@ -1895,15 +1900,20 @@ export class AgentKernelRuntime {
     assistantText: string,
     signal: AbortSignal,
     allowedTools: readonly string[] | undefined,
-    seenCallSignatures: Map<string, number>,
+    seenCallSignatures: Map<string, ToolCallLoopObservation>,
   ): Promise<RunState> {
     for (let i = 0; i < toolCalls.length; i++) {
       signal.throwIfAborted();
       const call = toolCalls[i]!;
       const textForCall = i === 0 ? assistantText : "";
       const callSig = `${call.name}:${call.argumentsJson.trim()}`;
-      const seenCount = (seenCallSignatures.get(callSig) ?? 0) + 1;
-      seenCallSignatures.set(callSig, seenCount);
+      const workspaceVersion = await awaitWithAbort(this.toolCallWorkspaceVersion(call), signal);
+      signal.throwIfAborted();
+      const previous = seenCallSignatures.get(callSig);
+      const seenCount = previous && previous.workspaceVersion === workspaceVersion
+        ? previous.count + 1
+        : 1;
+      seenCallSignatures.set(callSig, { workspaceVersion, count: seenCount });
 
       if (seenCount >= 2) {
         await this.recordRepeatedCallLoopGuard(runId, call, textForCall);
@@ -1924,6 +1934,21 @@ export class AgentKernelRuntime {
       }
     }
     return "inferring";
+  }
+
+  private async toolCallWorkspaceVersion(call: ToolCallSpec): Promise<string | null> {
+    if (!["workspace.read_file", "workspace.inspect_image", "workspace.list_files"].includes(call.name)) {
+      return null;
+    }
+    try {
+      const tree = await this.store.getFileTree();
+      if (call.name === "workspace.list_files") return JSON.stringify(Object.keys(tree).sort());
+      const path = String(parseToolArgs(call.argumentsJson).path ?? "").trim();
+      return JSON.stringify(tree[path] ?? null);
+    } catch {
+      // Duplicate detection must not prevent the tool's normal error recovery.
+      return null;
+    }
   }
 
   private async recordRepeatedCallLoopGuard(

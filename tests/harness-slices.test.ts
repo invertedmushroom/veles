@@ -96,6 +96,98 @@ async function commitWorkspaceToolRun(
 }
 
 describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Specialist Router, & Fenced Preview)", () => {
+    it("allows repair rereads after the target changes while guarding unchanged duplicate reads", async () => {
+        const { store } = await createSliceWorkspace("ws-repair-reread");
+        await store.writeWorkspaceFile("preview/a.txt", "A");
+        const tools = new BrowserToolRegistry(store);
+        const read = { name: "workspace.read_file", argumentsJson: JSON.stringify({ path: "preview/a.txt" }) };
+        const write = (path: string, content: string) => ({ name: "workspace.write_file", argumentsJson: JSON.stringify({ path, content }) });
+        const calls = [read, write("notes/unrelated.txt", "irrelevant"), read, write("preview/a.txt", "B"), read, write("preview/a.txt", "A"), read, read];
+        let round = 0;
+        const runtime = new AgentKernelRuntime(store, {
+            async *streamChat(req) {
+                round += 1;
+                yield {
+                    providerId: req.config.providerId, model: req.config.model, deltaText: "", usage: null,
+                    finishReason: round === 1 ? "tool_calls" : "stop",
+                    toolCalls: round === 1 ? calls.map((call, i) => ({ ...call, id: `repair-${i}` })) : [],
+                };
+            },
+        }, tools, tools.getToolDefinitions());
+        assert.equal(await runtime.startRun("repair-read", "Read, edit, and verify", TEST_CONFIG), "completed");
+        const results = (await store.getJournal()).filter((record) => record.type === "ToolResultCommitted" && record.payload.toolName === "workspace.read_file");
+        assert.equal(results[0]!.payload.outputText, "A");
+        assert.match(String(results[1]!.payload.outputText), /LOOP_GUARD_TRIGGERED/);
+        assert.equal(results[2]!.payload.outputText, "B", "A changed target must be readable for repair verification");
+        assert.equal(results[3]!.payload.outputText, "A", "Returning to a prior version must reset the consecutive-read guard");
+        assert.match(String(results[4]!.payload.outputText), /LOOP_GUARD_TRIGGERED/);
+    });
+
+    it("allows listing a changed file tree while guarding an unchanged duplicate listing", async () => {
+        const { store } = await createSliceWorkspace("ws-repair-list");
+        const tools = new BrowserToolRegistry(store);
+        let round = 0;
+        const runtime = new AgentKernelRuntime(store, {
+            async *streamChat(req) {
+                round += 1;
+                yield {
+                    providerId: req.config.providerId, model: req.config.model, deltaText: "", usage: null,
+                    finishReason: round === 1 ? "tool_calls" : "stop",
+                    toolCalls: round === 1 ? [
+                        { id: "list-before", name: "workspace.list_files", argumentsJson: "{}" },
+                        { id: "new-file", name: "workspace.write_file", argumentsJson: JSON.stringify({ path: "notes/new.txt", content: "new" }) },
+                        { id: "list-after", name: "workspace.list_files", argumentsJson: "{}" },
+                        { id: "list-duplicate", name: "workspace.list_files", argumentsJson: "{}" },
+                    ] : [],
+                };
+            },
+        }, tools, tools.getToolDefinitions());
+        await runtime.startRun("repair-list", "Verify the new file", TEST_CONFIG);
+        const results = (await store.getJournal()).filter((record) => record.type === "ToolResultCommitted" && record.payload.toolName === "workspace.list_files");
+        assert.match(String(results[1]!.payload.outputText), /notes\/new\.txt/);
+        assert.doesNotMatch(String(results[1]!.payload.outputText), /LOOP_GUARD_TRIGGERED/);
+        assert.match(String(results[2]!.payload.outputText), /LOOP_GUARD_TRIGGERED/);
+    });
+
+    it("preserves caught sandbox error names and messages in console output", async () => {
+        const { store } = await createSliceWorkspace("ws-script-error-output");
+        const tools = new BrowserToolRegistry(store);
+        const outcome = await tools.executeTool({
+            runId: "script-error", operationId: "script-error-log", toolName: "workspace.run_script", effectClass: "idempotent_write",
+            args: { code: "try { tools.workspace.read_file({ path: 'preview/script.js' }); } catch (error) { console.error('Error reading file:', error); } console.log({ ordinary: true });" },
+        });
+        assert.match(outcome.outputText, /Error reading file: TypeError: .*read_file.*not a function/);
+        assert.match(outcome.outputText, /\{"ordinary":true\}/);
+    });
+
+    it("keeps workspace-read dispatch available when loop-guard metadata is unavailable", async (t) => {
+        const { store } = await createSliceWorkspace("ws-read-guard-metadata");
+        const originalTree = store.getFileTree.bind(store);
+        let toolRound = false;
+        let dispatched = false;
+        t.mock.method(store, "getFileTree", async () => {
+            if (toolRound && !dispatched) throw new Error("temporary guard metadata failure");
+            return originalTree();
+        });
+        let round = 0;
+        const runtime = new AgentKernelRuntime(store, {
+            async *streamChat(req) {
+                round += 1;
+                toolRound = true;
+                yield {
+                    providerId: req.config.providerId, model: req.config.model, deltaText: "", usage: null,
+                    finishReason: round === 1 ? "tool_calls" : "stop",
+                    toolCalls: round === 1 ? [{ id: "read", name: "workspace.read_file", argumentsJson: '{"path":"notes/a.txt"}' }] : [],
+                };
+            },
+        }, {
+            currentGatewayInstanceId: "test",
+            async executeTool() { dispatched = true; return { outputText: "read result", gatewayInstanceId: "test" }; },
+        }, [{ name: "workspace.read_file", description: "Fixture read", effectClass: "pure_read" }]);
+        assert.equal(await runtime.startRun("metadata-read", "Read", TEST_CONFIG), "completed");
+        assert.equal(dispatched, true);
+    });
+
     it("scopes curated tool call IDs to their originating run", () => {
         const record = (seq: number, runId: string, type: RunJournalRecord["type"], payload: Record<string, unknown>): RunJournalRecord => ({
             eventId: `curation-${seq}`, workspaceId: "ws-curation", runId, seq, type, payload,

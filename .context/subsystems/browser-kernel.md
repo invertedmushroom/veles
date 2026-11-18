@@ -96,6 +96,8 @@ The Node application suites cover storage, inference, sessions, tools, previews,
 - Client approval/uncertainty/Stop cleanup uses the originating workspace; archive restore and session switching capture that slot before cancellation waits. Stale responses cannot replace a newer selected workspace (`DL-0009`).
 - Revert publication requires canonical workspace paths and available, verified bytes owned by that workspace. Exports retain owned history; imports derive ownership from verified archive blobs rather than supplied history metadata. Rejected history leaves the committed head and manifest unchanged (`DL-0010`).
 - Context curation scopes tool results by run and operation identity and requires a later successful committed result before marking an earlier step superseded. Collapsed edit matching rejects opaque literal targets; exact and line-trimmed matching retain their existing behavior.
+- Duplicate-call protection permits a workspace read/image inspection after its committed target version changes, and a listing after its path set changes. Unchanged duplicates remain bounded; unrelated file changes do not reset a target read, and non-read tools retain their existing guard. Unavailable freshness metadata falls back to the existing argument-only bound so guard bookkeeping cannot prevent normal tool dispatch/error recovery (`DL-0004`).
+- The Code Mode console preserves Error/DOMException names and messages in both execution backends. Ordinary objects retain JSON formatting; caught failures remain visible without converting a caught error into a thrown tool failure.
 
 ## Verification
 
@@ -104,4 +106,4 @@ rtk proxy npm test
 rtk proxy npm run test:browser
 ```
 
-Verified by 92/92 Node application tests, 12/12 offline Chromium cases, 157 Python harness regressions, the production build, and static architecture checks. Live OpenAI/TypeSafe cases were not rerun. Eleven primary review regressions fail against the saved pre-fix working tree and pass after fixes are reapplied; pre-existing edits are preserved.
+Verified by 96/96 Node application tests, 13/13 offline Chromium cases, 157 Python harness regressions, the production build, and static architecture checks. Live OpenAI/TypeSafe cases were not rerun. Conversation-derived read-freshness and console-error regressions fail with their production fixes reverted and pass after reapplication. Earlier review regression evidence remains recorded in the design lore.

@@ -61,6 +61,15 @@ test("executes local calculations while CSP blocks a scanner-obfuscated module r
   expect(requests).toBe(0);
 });
 
+test("preserves caught error details from the protected script worker", async ({ page }) => {
+  await openToolFixture(page);
+  const result = await executeBrowserTool(page, "workspace.run_script", {
+    code: "try { tools.workspace.read_file({ path: 'notes/marker.txt' }); } catch (error) { console.error('Error reading file:', error); }",
+  });
+  expect(result.error).toBeNull();
+  expect(result.outputText).toMatch(/Error reading file: TypeError: .*read_file.*not a function/);
+});
+
 test("rejects an unavailable protected worker without creating a blob fallback", async ({ page }) => {
   let requests = 0;
   const workers: string[] = [];

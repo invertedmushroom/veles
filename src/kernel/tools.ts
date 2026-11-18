@@ -1557,8 +1557,15 @@ const files = JSON.parse(__initialFilesJson);
 const initialSnapshot = Object.assign(Object.create(null), files);
 const stagedUpdates = Object.create(null);
 const logs = [];
+function formatConsoleValue(value) {
+  const tag = Object.prototype.toString.call(value);
+  if (value instanceof Error || tag === "[object Error]" || tag === "[object DOMException]") {
+    return String(value.name || "Error") + ": " + String(value.message || "");
+  }
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
 function fmt(args) {
-  return args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ");
+  return args.map(formatConsoleValue).join(" ");
 }
 function normPath(raw) {
   if (typeof raw !== "string" || !raw.trim()) {
