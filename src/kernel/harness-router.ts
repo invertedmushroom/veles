@@ -120,7 +120,7 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
         pathPatterns: [/^assets\/.*\.(csv|tsv)$/i],
         capsulePrompt: [
             "[Specialist: Dataset & Script Computation]",
-            "- `web.fetch_url` (optional `saveToPath`) and `workspace.run_script` (`readFile(path)`, `writeFile(path, data)`, `return result`) are independent tools: use `web.fetch_url` when downloading remote content, and `workspace.run_script` when running JS data transformations or calculations in an isolated worker (no DOM/`window`).",
+            "- Use `workspace.run_script` (Code Mode) to orchestrate multi-step data pipelines in a single round: it provides `await fetchUrl(url, saveToPath?)`, `readFile(path)`, `writeFile(path, data)`, `listFiles(prefix?)`, `searchFiles(query)`, `editFile(path, target, replacement)`, and `return result` (or use `web.fetch_url` when only downloading a file).",
             "- For interactive visualizations in `preview/`, render complete working `<canvas>` 2D or `<svg>` charts directly (never leave placeholder comments or call external chart libraries without loading their `<script>` tag), avoid top-level `await` in classic `<script>` tags, and update UI/chart state in-place on control events rather than calling `location.reload()`.",
         ].join("\n"),
     },

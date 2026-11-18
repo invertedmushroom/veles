@@ -1423,6 +1423,22 @@ interface IsolatedScriptExecutionResult {
   readonly stagedUpdates: Record<string, string>;
 }
 
+async function executeHostValidatedTextFetch(
+  rawUrl: unknown,
+  signal?: AbortSignal,
+): Promise<string> {
+  const safeUrl = normalizePublicFetchUrl(rawUrl);
+  const resp = await fetchPublicResource(safeUrl, signal);
+  if (!resp.ok) {
+    throw new Error(`ERR_FETCH_HTTP_${resp.status}: Failed to fetch ${safeUrl}`);
+  }
+  const rawText = await resp.text();
+  return rawText
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .slice(0, 500_000);
+}
+
 const SANDBOX_SCRIPT_RUNNER_BODY = `
 const files = JSON.parse(__initialFilesJson);
 const initialSnapshot = Object.assign(Object.create(null), files);
@@ -1454,16 +1470,72 @@ const writeFile = (p, content) => {
   files[safe] = text;
   stagedUpdates[safe] = text;
 };
+const listFiles = (prefix) => {
+  const all = Object.keys(files).filter((k) => typeof files[k] === "string").sort();
+  if (typeof prefix !== "string" || !prefix.trim()) return all;
+  const clean = prefix.trim();
+  return all.filter((k) => k.startsWith(clean) || k.includes(clean));
+};
+const searchFiles = (query, pathFilter) => {
+  const matches = [];
+  const isRe = query instanceof RegExp;
+  const needle = isRe ? null : String(query ?? "");
+  if (!isRe && !needle) return matches;
+  for (const p of listFiles(pathFilter)) {
+    const lines = String(files[p] ?? "").replace(/\\r\\n/g, "\\n").split("\\n");
+    for (let i = 0; i < lines.length; i++) {
+      const lineText = lines[i];
+      if (isRe ? query.test(lineText) : lineText.includes(needle)) {
+        matches.push({ path: p, line: i + 1, text: lineText.slice(0, 240) });
+        if (matches.length >= 100) return matches;
+      }
+    }
+  }
+  return matches;
+};
+const editFile = (p, target, replacement, replaceAll = false) => {
+  const current = readFile(p);
+  const t = String(target ?? "").replace(/\\r\\n/g, "\\n");
+  const r = String(replacement ?? "").replace(/\\r\\n/g, "\\n");
+  if (!t || !current.includes(t)) {
+    if (replaceAll && r && current.includes(r)) return current;
+    throw new Error("ERR_EDIT_TARGET_NOT_FOUND: Target not found in '" + normPath(p) + "'");
+  }
+  const updated = replaceAll ? current.split(t).join(r) : current.replace(t, r);
+  writeFile(p, updated);
+  return updated;
+};
+const fetchUrl = async (url, saveToPath) => {
+  const text = await __rpcFetchUrl(String(url ?? ""));
+  if (typeof saveToPath === "string" && saveToPath.trim()) {
+    writeFile(saveToPath, text);
+  }
+  return text;
+};
+const tools = Object.freeze({
+  workspace: Object.freeze({
+    readFile,
+    writeFile,
+    listFiles,
+    searchFiles,
+    search: searchFiles,
+    editFile,
+  }),
+  web: Object.freeze({
+    fetchUrl,
+    fetch_url: fetchUrl,
+  }),
+});
 const scriptConsole = {
   log: (...a) => logs.push(fmt(a)),
   info: (...a) => logs.push(fmt(a)),
   warn: (...a) => logs.push(fmt(a)),
   error: (...a) => logs.push(fmt(a)),
 };
-const result = await (async function(files, readFile, writeFile, console) {
+const result = await (async function(files, readFile, writeFile, console, tools, listFiles, searchFiles, editFile, fetchUrl) {
   "use strict";
-  return await (__runUserScript(files, readFile, writeFile, console));
-})(files, readFile, writeFile, scriptConsole);
+  return await (__runUserScript(files, readFile, writeFile, console, tools, listFiles, searchFiles, editFile, fetchUrl));
+})(files, readFile, writeFile, scriptConsole, tools, listFiles, searchFiles, editFile, fetchUrl);
 for (const [k, v] of Object.entries(files)) {
   if (typeof v === "string" && initialSnapshot[k] !== v) {
     stagedUpdates[normPath(k)] = v;
@@ -1503,6 +1575,14 @@ export function buildIsolatedWorkerBootstrapSource(): string {
 const __postToHost = self.postMessage.bind(self);
 const __origSetTimeout = self.setTimeout.bind(self);
 const __origSetInterval = self.setInterval.bind(self);
+const __pendingRpcs = new Map();
+let __rpcSeq = 0;
+let __started = false;
+const __rpcFetchUrl = (url) => new Promise((resolve, reject) => {
+  const rpcId = ++__rpcSeq;
+  __pendingRpcs.set(rpcId, { resolve, reject });
+  __postToHost({ rpc: "fetch_url", rpcId, url: String(url ?? "") });
+});
 const __BLOCKED = ${JSON.stringify(WORKER_SCRUBBED_GLOBALS)};
 let __proto = self;
 while (__proto && __proto !== Object.prototype) {
@@ -1517,13 +1597,27 @@ for (const k of __BLOCKED) {
   } catch {}
 }
 self.onmessage = async (ev) => {
-  self.onmessage = null;
+  const msg = ev.data;
+  if (msg && typeof msg.rpcId === "number") {
+    const pending = __pendingRpcs.get(msg.rpcId);
+    if (pending) {
+      __pendingRpcs.delete(msg.rpcId);
+      if (msg.ok) pending.resolve(String(msg.text ?? ""));
+      else pending.reject(new Error(String(msg.error ?? "ERR_FETCH_FAILED")));
+    }
+    return;
+  }
+  if (__started) return;
+  __started = true;
   try {
-    const { code, initialFilesJson } = ev.data;
+    const { code, initialFilesJson } = msg;
     const AsyncFn = Object.getPrototypeOf(async function(){}).constructor;
     const GenFn = Object.getPrototypeOf(function*(){}).constructor;
     const AsyncGenFn = Object.getPrototypeOf(async function*(){}).constructor;
-    const __runUserScript = new AsyncFn("files", "readFile", "writeFile", "console", "'use strict';\\n" + code);
+    const __runUserScript = new AsyncFn(
+      "files", "readFile", "writeFile", "console", "tools", "listFiles", "searchFiles", "editFile", "fetchUrl",
+      "'use strict';\\n" + code
+    );
     const blockedCtor = () => { throw new Error("ERR_SCRIPT_SANDBOX_VIOLATION: Dynamic code generation is disabled"); };
     for (const proto of [Function.prototype, AsyncFn.prototype, GenFn.prototype, AsyncGenFn.prototype]) {
       try { Object.defineProperty(proto, "constructor", { value: blockedCtor, writable: false, configurable: false }); } catch {}
@@ -1586,6 +1680,24 @@ function createProtectedScriptWorker(): Worker {
   return new Worker(`${browserOrigin}/api/sandbox/worker.js`);
 }
 
+async function handleWorkerFetchRpc(
+  worker: Worker,
+  rpcId: number,
+  rawUrl: unknown,
+  signal?: AbortSignal,
+): Promise<void> {
+  try {
+    const text = await executeHostValidatedTextFetch(rawUrl, signal);
+    worker.postMessage({ rpcId, ok: true, text });
+  } catch (err) {
+    worker.postMessage({
+      rpcId,
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 async function runScriptInBrowserWorker(
   code: string,
   initialFiles: Record<string, string>,
@@ -1617,6 +1729,10 @@ async function runScriptInBrowserWorker(
         workerReady = true;
         return;
       }
+      if (data?.rpc === "fetch_url" && typeof data.rpcId === "number") {
+        void handleWorkerFetchRpc(worker, data.rpcId, data.url, signal);
+        return;
+      }
       cleanup();
       try {
         resolve(decodeScriptWorkerResult(data));
@@ -1640,16 +1756,22 @@ async function runScriptInBrowserWorker(
 async function runScriptInNodeVm(
   code: string,
   initialFiles: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<IsolatedScriptExecutionResult> {
   const vm = await import("node:vm");
-  const context = vm.createContext(Object.create(null), {
+  const contextBridge = Object.create(null) as Record<string, unknown>;
+  contextBridge.__hostFetchUrl = (rawUrl: unknown) =>
+    executeHostValidatedTextFetch(rawUrl, signal);
+  const context = vm.createContext(contextBridge, {
     codeGeneration: { strings: false, wasm: false },
   });
   const escapedFilesJson = JSON.stringify(JSON.stringify(initialFiles));
   const fullVmSource = `(async () => {
     "use strict";
+    const __rpcFetchUrl = __hostFetchUrl;
+    delete globalThis.__hostFetchUrl;
     const __initialFilesJson = ${escapedFilesJson};
-    const __runUserScript = async function(files, readFile, writeFile, console) {
+    const __runUserScript = async function(files, readFile, writeFile, console, tools, listFiles, searchFiles, editFile, fetchUrl) {
       "use strict";
       ${code}
     };
@@ -1700,7 +1822,7 @@ async function executeIsolatedWorkspaceScript(
   assertNoDynamicImportSyntax(code);
   const isNodeEnv =
     typeof process !== "undefined" && Boolean(process.versions?.node);
-  if (isNodeEnv) return runScriptInNodeVm(code, initialFiles);
+  if (isNodeEnv) return runScriptInNodeVm(code, initialFiles, signal);
   if (typeof Worker === "function") return runScriptInBrowserWorker(code, initialFiles, signal);
   throw new Error("ERR_SCRIPT_SANDBOX_UNAVAILABLE: Browser Workers are required.");
 }
@@ -1709,7 +1831,7 @@ const runWorkspaceScriptTool: RegisteredBrowserTool = {
   spec: {
     name: "workspace.run_script",
     description:
-      "Execute a JavaScript calculation or data-processing script against workspace files in an isolated standard JS sandbox (no Node require/fs or external npm packages). Provides `files` (path -> text map), `readFile(path)`, `writeFile(path, data)`, and `console.log(...)`.",
+      "Execute a JavaScript calculation or multi-step Code Mode (Programmatic Tool Calling) script in an isolated JS sandbox. Provides `files`, `readFile(path)`, `writeFile(path, data)`, `listFiles(prefix?)`, `searchFiles(query, pathFilter?)`, `editFile(path, target, replacement, replaceAll?)`, `await fetchUrl(url, saveToPath?)` (also available under `tools.workspace.*` and `tools.web.fetchUrl`), and `console.log(...)`.",
     effectClass: "idempotent_write",
     requiresApproval: false,
     parametersSchema: {

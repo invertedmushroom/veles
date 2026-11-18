@@ -2210,4 +2210,91 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         assert.ok(coldEcon.coldFoldedRunCount >= 1);
         assert.ok(coldEcon.foldedSavedChars > 800, `Expected >800 folded saved chars, got ${coldEcon.foldedSavedChars}`);
     });
+
+    it("supports Code Mode (Programmatic Tool Calling) in workspace.run_script with listFiles, searchFiles, editFile, and SSRF-guarded fetchUrl", async () => {
+        const { store } = await createSliceWorkspace("ws-code-mode-ptc");
+        await store.writeWorkspaceFile(
+            "preview/app.js",
+            "const a = oldApi('one');\nconst b = keepMe();\nconst c = oldApi('two');\n",
+        );
+        await store.writeWorkspaceFile("notes/readme.txt", "unrelated oldApi mention");
+
+        const csvSample = "rownames,TimeEruption,TimeWaiting\n1,3.6,79\n2,1.8,54\n";
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = (async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url === "https://raw.githubusercontent.com/gchoi/Dataset/master/OldFaithful.csv") {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: new Headers({ "content-type": "text/csv; charset=utf-8" }),
+                    text: async () => csvSample,
+                } as Response;
+            }
+            throw new TypeError(`Unexpected fetch URL: ${url}`);
+        }) as typeof globalThis.fetch;
+
+        try {
+            const tools = new BrowserToolRegistry(store);
+
+            // 1. Single-round Code Mode orchestration: fetch remote CSV -> parse -> compute -> search & edit workspace files -> stage all updates
+            const ptcOut = await tools.executeTool({
+                runId: "r-ptc-1",
+                operationId: "op-ptc-1",
+                toolName: "workspace.run_script",
+                effectClass: "idempotent_write",
+                args: {
+                    code: `
+                        const rawCsv = await tools.web.fetchUrl(
+                            "https://github.com/gchoi/Dataset/blob/master/OldFaithful.csv",
+                            "assets/OldFaithful.csv"
+                        );
+                        const points = rawCsv.trim().split("\\n").slice(1).map((line) => {
+                            const [, e, w] = line.split(",");
+                            return { eruption: Number(e), waiting: Number(w) };
+                        });
+                        writeFile("preview/stats.json", points);
+
+                        const hits = tools.workspace.search("oldApi(", "preview/");
+                        for (const hit of hits) {
+                            tools.workspace.editFile(hit.path, "oldApi(", "newApi(", true);
+                        }
+                        return {
+                            allFiles: listFiles(),
+                            hitCount: hits.length,
+                            pointCount: points.length,
+                            rawFetchGlobal: typeof fetch,
+                        };
+                    `,
+                },
+            });
+
+            assert.ok(ptcOut.outputText.includes('"hitCount": 2'));
+            assert.ok(ptcOut.outputText.includes('"pointCount": 2'));
+            assert.ok(ptcOut.outputText.includes('"rawFetchGlobal": "undefined"'));
+            assert.ok(String(ptcOut.fileUpdates?.["assets/OldFaithful.csv"]).includes("TimeEruption"));
+            assert.ok(String(ptcOut.fileUpdates?.["preview/stats.json"]).includes('"eruption": 3.6'));
+            assert.equal(
+                ptcOut.fileUpdates?.["preview/app.js"],
+                "const a = newApi('one');\nconst b = keepMe();\nconst c = newApi('two');\n",
+            );
+
+            // 2. Verify SSRF private-host guard still blocks private URLs inside Code Mode fetchUrl()
+            await assert.rejects(
+                () =>
+                    tools.executeTool({
+                        runId: "r-ptc-ssrf",
+                        operationId: "op-ptc-ssrf",
+                        toolName: "workspace.run_script",
+                        effectClass: "idempotent_write",
+                        args: {
+                            code: `return await fetchUrl("http://127.0.0.1:11434/api/tags");`,
+                        },
+                    }),
+                /ERR_FETCH_PRIVATE_HOST_BLOCKED/,
+            );
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
+    });
 });
