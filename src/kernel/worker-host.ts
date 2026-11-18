@@ -25,6 +25,7 @@ import {
   type WorkerRuntimeEvent,
 } from "./runtime.ts";
 import {
+  type createDefaultWorkspaceTools,
   createSubagentTools,
   type RegisteredBrowserTool,
 } from "./tools.ts";
@@ -36,6 +37,7 @@ interface WorkspaceRuntimeSlot {
   readonly agentManager: AgentManager;
   activeSessionId: string;
   readonly activeRequests: Map<string, Promise<unknown>>;
+  activeOperations: number;
   readonly disposeListeners: () => void;
 }
 
@@ -142,16 +144,19 @@ export class KernelWorkerHost {
   private readonly port: WorkerPortLike;
   private detachPort: (() => void) | null = null;
   private disposed = false;
+  private readonly workspaceToolsFactory?: typeof createDefaultWorkspaceTools;
 
   constructor(
     store: WorkspaceKernelStore,
     runtime: AgentKernelRuntime,
     port: WorkerPortLike,
     agentManager?: AgentManager,
+    workspaceToolsFactory?: typeof createDefaultWorkspaceTools,
   ) {
     this.rootStore = store;
     this.rootRuntime = runtime;
     this.port = port;
+    this.workspaceToolsFactory = workspaceToolsFactory;
     this.currentSlot = this.bindSlot(
       store,
       runtime,
@@ -178,10 +183,6 @@ export class KernelWorkerHost {
 
   public getServiceConfig(): ReturnType<AgentKernelRuntime["getServiceConfig"]> {
     return this.currentSlot.runtime.getServiceConfig();
-  }
-
-  private get store(): WorkspaceKernelStore {
-    return this.currentSlot.store;
   }
 
   private get runtime(): AgentKernelRuntime {
@@ -218,6 +219,7 @@ export class KernelWorkerHost {
       agentManager,
       activeSessionId: "session-main",
       activeRequests: new Map<string, Promise<unknown>>(),
+      activeOperations: 0,
       disposeListeners: () => {
         unsubJournal();
         unsubRuntime();
@@ -229,16 +231,22 @@ export class KernelWorkerHost {
 
   private createForkedSlot(targetStore: WorkspaceKernelStore): WorkspaceRuntimeSlot {
     let forkedAdapter: { registerTool?: (t: RegisteredBrowserTool) => void } | null = null;
+    let forkedRuntime: AgentKernelRuntime | undefined;
     const runtime = this.rootRuntime.forkForStore(targetStore, (adapter, store) => {
+      const workspaceTools = this.workspaceToolsFactory?.(
+        (runId) => forkedRuntime?.getLatestModelConfig(runId),
+        () => forkedRuntime?.getServiceConfig(),
+      );
       const next =
         (
           adapter as {
-            forkForStore?: (s: WorkspaceKernelStore) => typeof adapter;
+            forkForStore?: (s: WorkspaceKernelStore, tools?: readonly RegisteredBrowserTool[]) => typeof adapter;
           }
-        ).forkForStore?.(store) ?? adapter;
+        ).forkForStore?.(store, workspaceTools) ?? adapter;
       forkedAdapter = next as { registerTool?: (t: RegisteredBrowserTool) => void };
       return next;
     });
+    forkedRuntime = runtime;
     const agentManager = new AgentManager(targetStore, runtime);
     if (this.rootRuntime.getRegisteredToolNames().includes("agent.delegate")) {
       for (const subTool of createSubagentTools(agentManager)) {
@@ -260,7 +268,7 @@ export class KernelWorkerHost {
     const existing = this.slots.get(cleanId);
     if (existing) {
       await existing.store.ensureWorkspaceLease(title);
-      if (existing.activeRequests.size === 0) {
+      if (this.isSlotIdle(existing)) {
         await existing.agentManager.recoverSessionsFromJournal();
       }
       return existing;
@@ -333,31 +341,34 @@ export class KernelWorkerHost {
     requestId: string,
     req: UiToWorkerRequestPayload,
   ): Promise<WorkerToUiMessage> {
+    const slot = this.currentSlot;
     if (req.type === "INIT_WORKSPACE") {
-      if (this.store.getLeaseMode() === "ReadOnly_Observer") {
-        return this.okObserverInitResponse(requestId, req.title);
+      if (slot.store.getLeaseMode() === "ReadOnly_Observer") {
+        return this.okObserverInitResponse(requestId, req.title, slot);
       }
-      await this.store.initWorkspace(req.title);
-      await this.agentManager.recoverSessionsFromJournal();
-      return this.okSnapshotResponse(requestId);
+      await this.withSlotLease(slot, async () => {
+        await slot.store.initWorkspace(req.title);
+        await slot.agentManager.recoverSessionsFromJournal();
+      }, req.title);
+      return this.okSnapshotResponse(requestId, slot);
     }
     if (req.type === "GET_SNAPSHOT") {
-      return this.okSnapshotResponse(requestId);
+      return this.okSnapshotResponse(requestId, slot);
     }
     if (req.type === "CREATE_SESSION") {
-      await this.agentManager.createSession({
+      await this.withSlotLease(slot, () => slot.agentManager.createSession({
         id: req.session.id,
         title: req.session.title,
         parentSessionId: req.session.parentSessionId,
-        workspaceId: req.session.workspaceId || this.store.getActiveWorkspaceId(),
+        workspaceId: slot.workspaceId,
         model: req.session.model,
         allowedTools:
-          req.session.allowedTools ?? this.runtime.getRegisteredToolNames(),
+          req.session.allowedTools ?? slot.runtime.getRegisteredToolNames(),
         delegatableTools: req.session.delegatableTools,
         unrestrictedTools: req.session.unrestrictedTools,
         status: "idle",
-      });
-      return this.okSnapshotResponse(requestId);
+      }));
+      return this.okSnapshotResponse(requestId, slot);
     }
     if (req.type === "START_RUN") {
       const slot = this.currentSlot;
@@ -368,9 +379,11 @@ export class KernelWorkerHost {
     }
     if (req.type === "CANCEL_RUN") {
       const slot = await this.resolveSlotForRun(req.runId);
-      await slot.runtime.cancelActiveRun(req.runId);
-      await slot.activeRequests.get(req.runId);
-      await slot.agentManager.recoverSessionsFromJournal();
+      await this.withSlotLease(slot, async () => {
+        await slot.runtime.cancelActiveRun(req.runId);
+        await slot.activeRequests.get(req.runId);
+        await slot.agentManager.recoverSessionsFromJournal();
+      });
       return this.okSnapshotResponse(requestId, slot);
     }
     if (req.type === "RESOLVE_APPROVAL") {
@@ -388,12 +401,11 @@ export class KernelWorkerHost {
     requestId: string,
     req: UiToWorkerRequestPayload,
   ): Promise<WorkerToUiMessage> {
+    const slot = this.currentSlot;
     if (req.type === "RECOVER_BOOT") {
-      const decision = await this.runtime.recoverUnfinishedRun(
-        req.currentGatewayInstanceId,
-      );
-      await this.agentManager.recoverSessionsFromJournal();
-      const snapshot = await this.buildWorkspaceSnapshot();
+      const decision = await this.withSlotLease(slot, () => slot.runtime.recoverUnfinishedRun(req.currentGatewayInstanceId));
+      await slot.agentManager.recoverSessionsFromJournal();
+      const snapshot = await this.buildWorkspaceSnapshot(slot);
       return {
         channel: "veles:worker-port",
         kind: "RESPONSE",
@@ -404,7 +416,7 @@ export class KernelWorkerHost {
       };
     }
     if (req.type === "EXPORT_BUNDLE") {
-      const bundle = await this.store.exportWorkspaceBundle();
+      const bundle = await slot.store.exportWorkspaceBundle();
       return {
         channel: "veles:worker-port",
         kind: "RESPONSE",
@@ -422,15 +434,18 @@ export class KernelWorkerHost {
       return this.okSnapshotResponse(requestId, slot);
     }
     if (req.type === "SIMULATE_CHAOS") {
-      await this.executeChaosScenario(req.scenario);
-      await this.agentManager.recoverSessionsFromJournal();
-      return this.okSnapshotResponse(requestId);
+      await this.withSlotLease(slot, () => this.executeChaosScenario(req.scenario, slot));
+      await slot.agentManager.recoverSessionsFromJournal();
+      return this.okSnapshotResponse(requestId, slot);
     }
     if (req.type === "IMPORT_BUNDLE") {
-      await this.cancelInFlightRunsInSlot(this.currentSlot);
-      await this.store.importWorkspaceBundle(req.bundle);
-      await this.agentManager.recoverSessionsFromJournal();
-      return this.okSnapshotResponse(requestId);
+      const slot = this.currentSlot;
+      return this.withSlotLease(slot, async () => {
+        await this.cancelInFlightRunsInSlot(slot);
+        await slot.store.importWorkspaceBundle(req.bundle);
+        await slot.agentManager.recoverSessionsFromJournal();
+        return this.okSnapshotResponse(requestId, slot);
+      });
     }
     return this.dispatchWorkspaceRequest(requestId, req);
   }
@@ -439,6 +454,7 @@ export class KernelWorkerHost {
     requestId: string,
     req: UiToWorkerRequestPayload,
   ): Promise<WorkerToUiMessage> {
+    const slot = this.currentSlot;
     if (req.type === "SWITCH_WORKSPACE") {
       const nextSlot = await this.handleSwitchWorkspaceRequest(
         req.workspaceId,
@@ -451,19 +467,19 @@ export class KernelWorkerHost {
       return this.okSnapshotResponse(requestId, nextSlot);
     }
     if (req.type === "WRITE_WORKSPACE_FILE") {
-      await this.store.writeWorkspaceFile(req.path, req.content);
-      return this.okSnapshotResponse(requestId);
+      await this.withSlotLease(slot, () => slot.store.writeWorkspaceFile(req.path, req.content));
+      return this.okSnapshotResponse(requestId, slot);
     }
     if (req.type === "SWITCH_SESSION") {
-      await this.handleSwitchSessionRequest(req.sessionId, req.title);
-      return this.okSnapshotResponse(requestId);
+      await this.withSlotLease(slot, () => this.handleSwitchSessionRequest(slot, req.sessionId, req.title));
+      return this.okSnapshotResponse(requestId, slot);
     }
     if (req.type === "DELETE_RUN") {
-      await this.store.deleteRun(req.runId, {
-        revertFiles: req.revertFiles === true,
+      await this.withSlotLease(slot, async () => {
+        await slot.store.deleteRun(req.runId, { revertFiles: req.revertFiles === true });
+        await slot.agentManager.recoverSessionsFromJournal();
       });
-      await this.agentManager.recoverSessionsFromJournal();
-      return this.okSnapshotResponse(requestId);
+      return this.okSnapshotResponse(requestId, slot);
     }
     if (req.type === "UPDATE_SERVICE_CONFIG") {
       for (const slot of this.slots.values()) {
@@ -479,21 +495,16 @@ export class KernelWorkerHost {
     title?: string,
   ): Promise<WorkspaceRuntimeSlot> {
     const prevSlot = this.currentSlot;
-    if (prevSlot.store.getLeaseMode() !== "ReadWrite_Leader") {
-      throw new Error(
-        "ERR_WORKSPACE_LOCKED_BY_OTHER_TAB: Secondary observer tab cannot mutate workspace state",
-      );
-    }
     const cleanId = workspaceId.trim();
     if (cleanId === prevSlot.workspaceId) {
       await prevSlot.store.ensureWorkspaceLease(title);
       return prevSlot;
     }
-    if (prevSlot.activeRequests.size === 0) {
-      await prevSlot.store.releaseWorkspaceLease();
-    }
     const nextSlot = await this.acquireWorkspaceSlot(cleanId, title);
     this.currentSlot = nextSlot;
+    if (this.isSlotIdle(prevSlot)) {
+      await prevSlot.store.releaseWorkspaceLease();
+    }
     return nextSlot;
   }
 
@@ -501,14 +512,25 @@ export class KernelWorkerHost {
     workspaceId: string,
   ): Promise<WorkspaceRuntimeSlot> {
     const cleanId = workspaceId.trim();
-    const targetSlot = this.slots.get(cleanId);
-    if (targetSlot) {
-      await this.cancelInFlightRunsInSlot(targetSlot);
-      await targetSlot.store.releaseWorkspaceLease();
-      targetSlot.disposeListeners();
-      this.slots.delete(cleanId);
+    const foregroundSlot = this.currentSlot;
+    if (!cleanId) throw new Error("ERR_INVALID_WORKSPACE_ID: Workspace ID cannot be empty");
+    const workspaces = await this.rootStore.listWorkspaces();
+    if (!this.slots.has(cleanId) && !workspaces.some((w) => w.workspaceId === cleanId)) {
+      return foregroundSlot;
     }
-    await this.rootStore.deleteWorkspaceStorage(cleanId);
+    const targetSlot = await this.acquireWorkspaceSlot(cleanId);
+    if (targetSlot.store.getLeaseMode() !== "ReadWrite_Leader") {
+      await targetSlot.store.releaseWorkspaceLease();
+      throw new Error("ERR_WORKSPACE_LOCKED_BY_OTHER_TAB: Cannot delete a workspace owned by another tab");
+    }
+    await this.withSlotLease(targetSlot, async () => {
+      await this.cancelInFlightRunsInSlot(targetSlot);
+      await targetSlot.store.deleteWorkspaceStorage(cleanId);
+    });
+    await targetSlot.store.releaseWorkspaceLease();
+    targetSlot.disposeListeners();
+    this.slots.delete(cleanId);
+    if (foregroundSlot.workspaceId !== cleanId) return foregroundSlot;
     const remaining = await this.rootStore.listWorkspaces();
     const nextWs = remaining.find((w) => w.workspaceId !== cleanId);
     const nextId = nextWs
@@ -550,23 +572,24 @@ export class KernelWorkerHost {
   }
 
   private async handleSwitchSessionRequest(
+    slot: WorkspaceRuntimeSlot,
     rawSessionId: string,
     title?: string,
   ): Promise<void> {
-    await this.cancelInFlightRunsInSlot(this.currentSlot);
+    await this.cancelInFlightRunsInSlot(slot);
     const targetId = rawSessionId.trim() || "session-main";
-    this.currentSlot.activeSessionId = targetId;
-    if (targetId !== "session-main" && !this.agentManager.getSession(targetId)) {
-      await this.agentManager.createSession({
+    slot.activeSessionId = targetId;
+    if (targetId !== "session-main" && !slot.agentManager.getSession(targetId)) {
+      await slot.agentManager.createSession({
         id: targetId,
         title: title ?? targetId,
-        workspaceId: this.store.getActiveWorkspaceId(),
+        workspaceId: slot.store.getActiveWorkspaceId(),
         model: {
           providerId: "openai",
           baseUrl: "https://api.openai.com/v1",
           model: "gpt-4o-mini",
         },
-        allowedTools: this.runtime.getRegisteredToolNames(),
+        allowedTools: slot.runtime.getRegisteredToolNames(),
         status: "idle",
       });
     }
@@ -578,18 +601,41 @@ export class KernelWorkerHost {
     operation: () => Promise<unknown>,
   ): Promise<void> {
     if (slot.activeRequests.has(runId)) throw new Error("ERR_RUN_ALREADY_ACTIVE");
-    const pending = Promise.resolve().then(operation);
+    const pending = Promise.resolve().then(() => this.withSlotLease(slot, operation));
     slot.activeRequests.set(runId, pending);
     try {
       await pending;
     } finally {
       slot.activeRequests.delete(runId);
-      if (
-        slot.activeRequests.size === 0 &&
-        this.currentSlot.workspaceId !== slot.workspaceId
-      ) {
-        await slot.store.releaseWorkspaceLease();
+      await this.releaseIdleBackgroundSlot(slot);
+    }
+  }
+
+  private isSlotIdle(slot: WorkspaceRuntimeSlot): boolean {
+    return slot.activeRequests.size === 0 && slot.activeOperations === 0;
+  }
+
+  private async releaseIdleBackgroundSlot(slot: WorkspaceRuntimeSlot): Promise<void> {
+    if (this.isSlotIdle(slot) && (this.disposed || this.currentSlot.workspaceId !== slot.workspaceId)) {
+      await slot.store.releaseWorkspaceLease();
+    }
+  }
+
+  private async withSlotLease<T>(
+    slot: WorkspaceRuntimeSlot,
+    operation: () => Promise<T>,
+    title?: string,
+  ): Promise<T> {
+    slot.activeOperations += 1;
+    try {
+      await slot.store.ensureWorkspaceLease(title);
+      if (slot.store.getLeaseMode() !== "ReadWrite_Leader") {
+        throw new Error("ERR_WORKSPACE_LOCKED_BY_OTHER_TAB: This operation requires the workspace lease");
       }
+      return await operation();
+    } finally {
+      slot.activeOperations -= 1;
+      await this.releaseIdleBackgroundSlot(slot);
     }
   }
 
@@ -638,13 +684,14 @@ export class KernelWorkerHost {
   private async okObserverInitResponse(
     requestId: string,
     fallbackTitle: string,
+    slot: WorkspaceRuntimeSlot,
   ): Promise<WorkerToUiMessage> {
-    const meta = await this.store.getMetadata();
+    const meta = await slot.store.getMetadata();
     if (meta !== null) {
-      return this.okSnapshotResponse(requestId);
+      return this.okSnapshotResponse(requestId, slot);
     }
     const emptySnapshot: WorkspaceStateSnapshot = {
-      workspaceId: "ws-alpha",
+      workspaceId: slot.workspaceId,
       title: fallbackTitle,
       headSeq: 0,
       activeRunId: null,
@@ -673,6 +720,7 @@ export class KernelWorkerHost {
       | "quota_exceeded"
       | "drop_stream_mid_inference"
       | "uncertain_tool_outcome",
+    slot: WorkspaceRuntimeSlot,
   ): Promise<void> {
     if (scenario === "quota_exceeded") {
       throw new Error(
@@ -680,21 +728,21 @@ export class KernelWorkerHost {
       );
     }
     const runId = `run-chaos-${Date.now()}`;
-    await this.store.appendEvent({
+    await slot.store.appendEvent({
       eventId: `${runId}-1`,
       runId,
       type: "RunCreated",
       nextState: "created",
       payload: { prompt: `[Chaos Fault Injection: ${scenario}]` },
     });
-    await this.store.appendEvent({
+    await slot.store.appendEvent({
       eventId: `${runId}-2`,
       runId,
       type: "RunPreparing",
       nextState: "preparing",
       payload: {},
     });
-    await this.store.appendEvent({
+    await slot.store.appendEvent({
       eventId: `${runId}-3`,
       runId,
       type: "CheckpointCommitted",
@@ -708,7 +756,7 @@ export class KernelWorkerHost {
         state: "inferring",
         detail: { deltaText: "Uncommitted partial stream before network drop..." },
       });
-      await this.store.appendEvent({
+      await slot.store.appendEvent({
         eventId: `${runId}-4`,
         runId,
         type: "RunInterrupted",
@@ -720,11 +768,11 @@ export class KernelWorkerHost {
       });
       return;
     }
-    await this.seedUncertainToolChaos(runId);
+    await this.seedUncertainToolChaos(runId, slot);
   }
 
-  private async seedUncertainToolChaos(runId: string): Promise<void> {
-    await this.store.appendEvent({
+  private async seedUncertainToolChaos(runId: string, slot: WorkspaceRuntimeSlot): Promise<void> {
+    await slot.store.appendEvent({
       eventId: `${runId}-4`,
       runId,
       type: "ToolIntentLogged",
@@ -738,7 +786,7 @@ export class KernelWorkerHost {
         assistantText: "Dispatching production webhook...",
       },
     });
-    await this.store.appendEvent({
+    await slot.store.appendEvent({
       eventId: `${runId}-5`,
       runId,
       type: "ToolDispatched",
@@ -751,7 +799,7 @@ export class KernelWorkerHost {
         gatewayInstanceId: "gw-crashed-old-instance",
       },
     });
-    await this.runtime.recoverUnfinishedRun("gw-restarted-new-instance");
+    await slot.runtime.recoverUnfinishedRun("gw-restarted-new-instance");
   }
 
   public async buildWorkspaceSnapshot(
@@ -814,13 +862,18 @@ export class KernelWorkerHost {
   }
 
   public dispose(): void {
-    for (const slot of this.slots.values()) {
-      slot.disposeListeners();
-      void slot.store.releaseWorkspaceLease();
-    }
-    this.slots.clear();
     if (this.disposed) return;
     this.disposed = true;
+    for (const slot of this.slots.values()) {
+      slot.disposeListeners();
+      if (this.isSlotIdle(slot)) {
+        void slot.store.releaseWorkspaceLease();
+      } else {
+        void this.cancelInFlightRunsInSlot(slot)
+          .catch(() => {});
+      }
+    }
+    this.slots.clear();
     this.detachPort?.();
     this.detachPort = null;
   }

@@ -302,7 +302,7 @@ export class ContextBuilder {
     earlier: ToolStepObservation,
     later: ToolStepObservation,
   ): boolean {
-    if (later.isError) return false;
+    if (later.resultSeq === null || later.isError) return false;
     if (earlier.path !== null && earlier.path === later.path) {
       return (
         earlier.isError ||
@@ -322,15 +322,14 @@ export class ContextBuilder {
     for (const rId of runOrder) {
       for (const rec of byRun.get(rId) ?? []) {
         if (rec.type === "ToolResultCommitted" && typeof rec.payload.toolCallId === "string") {
-          resultsByCallId.set(rec.payload.toolCallId, rec);
+          resultsByCallId.set(ContextBuilder.toolStepKey(rec), rec);
         } else if (rec.type === "ToolIntentLogged") {
           intents.push(rec);
         }
       }
     }
     const steps: ToolStepObservation[] = intents.map((rec) => {
-      const callId = typeof rec.payload.toolCallId === "string" ? rec.payload.toolCallId : "";
-      const resRec = resultsByCallId.get(callId);
+      const resRec = resultsByCallId.get(ContextBuilder.toolStepKey(rec));
       const out = String(resRec?.payload.outputText ?? "");
       return {
         intentSeq: rec.seq,
@@ -349,6 +348,10 @@ export class ContextBuilder {
       }
     }
     return superseded;
+  }
+
+  private static toolStepKey(rec: RunJournalRecord): string {
+    return JSON.stringify([rec.runId, rec.relatedOperationId ?? rec.payload.toolCallId]);
   }
 
   private static hasSuccessfulToolOutput(
@@ -1197,7 +1200,11 @@ export class AgentKernelRuntime {
     return forked;
   }
 
-  public getLatestModelConfig(): ProviderModelConfig | undefined {
+  public getLatestModelConfig(runId?: RunId): ProviderModelConfig | undefined {
+    if (runId !== undefined) {
+      const config = this.runConfigs.get(runId);
+      return config ? { ...config } : undefined;
+    }
     let latest: ProviderModelConfig | undefined;
     for (const cfg of this.runConfigs.values()) {
       latest = cfg;

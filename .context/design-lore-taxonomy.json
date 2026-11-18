@@ -100,11 +100,23 @@
     "subsystem": "SYS-KERNEL / SYS-UI / SYS-PROTO",
     "quality_tradeoff": "Concurrent background agent execution across workspaces vs. single-store mutation on workspace switch",
     "context": "Mutating a single WorkspaceKernelStore's activeWorkspaceId on SWITCH_WORKSPACE required cancelling any in-flight run before switching workspaces so late tool writes could not leak into the newly selected workspace.",
-    "chosen_decision": "Maintain a Map<WorkspaceId, WorkspaceRuntimeSlot> pool in KernelWorkerHost via WorkspaceKernelStore.forkForWorkspace, AgentKernelRuntime.forkForStore, and BrowserToolRegistry.forkForStore. Keep a background slot's Web Lock lease while activeRequests.size > 0 and release it once idle; scope VelesAppClient in-flight/draft state by workspaceId.",
-    "rejected_alternative": "Share one mutable WorkspaceKernelStore across workspaces and cancel active runs on every SWITCH_WORKSPACE, or keep Web Lock leases permanently pinned on idle background workspaces.",
+    "chosen_decision": "Maintain independent workspace runtime slots with real target leases; cross-workspace transitions without a lock provider fail instead of fabricating authority. Hold each slot's lease until its run and control operations settle, scope tool provider credentials by workspace and run, and fence client request cleanup and responses by their originating workspace.",
+    "rejected_alternative": "Share mutable workspace state or latest-provider credentials, fabricate a target lease, release a lease before pending mutations settle, or keep idle background leases permanently pinned.",
     "failure_if_violated": "Switching workspaces either aborts long-running tool calls (such as image generation or multi-round scripts) or leaks late tool writes into the wrong workspace, or blocks other browser tabs from acquiring leader authority on idle background workspaces.",
     "canonical_evidence": "tests/run-control.test.ts; tests/worker-bridge-e2e.test.ts",
     "decision_status": "accepted",
-    "verification_status": "71 Node tests, 14 Chromium tests, production build, and static architecture checks pass."
+    "verification_status": "Workspace/session provider isolation, target lease checks, background request cleanup, import/session pinning, and disposal guards pass Node regressions; primary cases have revert/reapply proof. Full check results are recorded in the owning kernel contract."
+  },
+  {
+    "lore_id": "DL-0010",
+    "subsystem": "SYS-KERNEL",
+    "quality_tradeoff": "Recoverable file history and workspace privacy vs. larger archives and unverifiable legacy undo availability",
+    "context": "Fresh imports lose historical blob bytes, while trusting imported pre-turn hashes can restore private blobs from another workspace sharing the backend.",
+    "chosen_decision": "Persist workspace-owned history hashes with staged writes, export their verified bytes, and rebuild import authority from the archive's verified blobs. Require canonical paths, ownership, and byte availability before committing a revert. A legacy archive missing history must fail without changing committed state.",
+    "rejected_alternative": "Export every backend blob, trust journal snapshots or imported metadata as blob authority, or publish historical hashes without verifying their bytes.",
+    "failure_if_violated": "Undo can create dangling file manifests or copy another workspace's private content into a crafted imported workspace.",
+    "canonical_evidence": "tests/harness-slices.test.ts",
+    "decision_status": "accepted",
+    "verification_status": "Fresh-import undo, unavailable history, cross-workspace ownership, legacy observations, conversation-only deletion, and unsafe historical path regressions pass. The unsafe-path regression fails when its publication guard is reverted."
   }
 ]

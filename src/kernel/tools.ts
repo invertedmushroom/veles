@@ -315,6 +315,8 @@ function findCollapsedWhitespaceMatchRange(
   content: string,
   target: string,
 ): { readonly start: number; readonly end: number; readonly matchCount: number } | null {
+  // Collapsing opaque literals can alter their meaning; require exact or line-trimmed matches.
+  if (/['"`\/]/.test(target)) return null;
   const collapsedTarget = target.replace(/\s+/g, " ").trim();
   if (!collapsedTarget) return null;
   const contentLines = content.split("\n");
@@ -548,6 +550,7 @@ function resolveSafeChildTools(
 
 export interface ImageGenerationProvider {
   generateOrTransform(params: {
+    readonly runId?: string;
     readonly prompt: string;
     readonly sourceDataUrl?: string;
     readonly style?: string;
@@ -674,7 +677,8 @@ async function requestResponsesImageGenerationB64(
 ): Promise<string | null> {
   const isRasterSource =
     typeof sourceDataUrl === "string" &&
-    /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(sourceDataUrl);
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(sourceDataUrl);
+  if (sourceDataUrl && !isRasterSource) return null;
   const editInstruction =
     `Edit the attached source image in-place: ${prompt}. ` +
     `Preserve the exact original background, composition, lighting, camera angle, and color/monochrome palette of everything outside the requested change.`;
@@ -689,7 +693,8 @@ async function requestResponsesImageGenerationB64(
         },
       ]
     : prompt;
-  const resp = await globalThis.fetch(`${baseUrl}/responses`, {
+  try {
+    const resp = await globalThis.fetch(`${baseUrl}/responses`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -712,7 +717,12 @@ async function requestResponsesImageGenerationB64(
   const call = (data.output ?? []).find(
     (item) => item.type === "image_generation_call" && typeof item.result === "string",
   );
-  return call?.result ?? null;
+    return call?.result ?? null;
+  } catch (err) {
+    signal?.throwIfAborted();
+    diagnostics.push(`responses.image_generation=${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
 }
 
 function buildSourceVisionContent(
@@ -941,13 +951,14 @@ function canUseRemoteImageProvider(
 }
 
 export function createOpenAIImageProvider(
-  modelConfigProvider?: () => ProviderModelConfig | undefined,
+  modelConfigProvider?: (runId?: string) => ProviderModelConfig | undefined,
   fallback: ImageGenerationProvider = defaultLocalImageProvider,
   imageModeProvider?: () => ImageServiceMode,
 ): ImageGenerationProvider {
   return {
     async generateOrTransform(params) {
-      const cfg = modelConfigProvider?.();
+      params.signal?.throwIfAborted();
+      const cfg = modelConfigProvider?.(params.runId);
       const imageMode = imageModeProvider?.() ?? "openai-auto";
       if (!canUseRemoteImageProvider(cfg, imageMode)) {
         return fallback.generateOrTransform(params);
@@ -996,6 +1007,7 @@ export function createOpenAIImageProvider(
       } catch (err) {
         diagnostics.push(err instanceof Error ? err.message : String(err));
       }
+      params.signal?.throwIfAborted();
       const local = await fallback.generateOrTransform(params);
       return {
         ...local,
@@ -1068,7 +1080,7 @@ async function querySearxngSearch(
 }
 
 export function createWebSearchTool(
-  modelConfigProvider?: () => ProviderModelConfig | undefined,
+  modelConfigProvider?: (runId?: string) => ProviderModelConfig | undefined,
   webSearchModeProvider?: () => WebSearchServiceMode,
   searxngUrlProvider?: () => string | undefined,
 ): RegisteredBrowserTool {
@@ -1087,12 +1099,12 @@ export function createWebSearchTool(
         required: ["query"],
       },
     },
-    async handler(args, _store, signal) {
+    async handler(args, _store, signal, context) {
       const query = nonEmptyString(args.query);
       if (!query) {
         throw new Error("ERR_WEB_SEARCH_EMPTY_QUERY: 'query' must be non-empty");
       }
-      const cfg = modelConfigProvider?.();
+      const cfg = modelConfigProvider?.(context?.runId);
       const mode = webSearchModeProvider?.() ?? "openai-responses";
       if (mode === "searxng") {
         const searxText = await querySearxngSearch(
@@ -2003,7 +2015,7 @@ export function createImageGenerationTools(
         required: ["outputPath", "prompt"],
       },
     },
-    async handler(args, _store, signal) {
+    async handler(args, _store, signal, context) {
       const outputPath = assertSafeWorkspacePath(args.outputPath ?? args.path);
       const prompt = nonEmptyString(args.prompt);
       if (!prompt) {
@@ -2011,6 +2023,7 @@ export function createImageGenerationTools(
       }
       const style = nonEmptyString(args.style) ?? "game-asset";
       const generated = await provider.generateOrTransform({
+        runId: context?.runId,
         prompt,
         style,
         signal,
@@ -2044,7 +2057,7 @@ export function createImageGenerationTools(
         required: ["sourcePath", "outputPath", "prompt"],
       },
     },
-    async handler(args, store, signal) {
+    async handler(args, store, signal, context) {
       const sourcePath = assertSafeWorkspacePath(args.sourcePath);
       const outputPath = assertSafeWorkspacePath(args.outputPath);
       const prompt = nonEmptyString(args.prompt);
@@ -2054,6 +2067,7 @@ export function createImageGenerationTools(
       const sourceRaw = await store.readFileTextOrDataUrl(sourcePath);
       const style = nonEmptyString(args.style) ?? "flux-4b-lora";
       const transformed = await provider.generateOrTransform({
+        runId: context?.runId,
         prompt: `${prompt} [source:${sourcePath}]`,
         sourceDataUrl: sourceRaw,
         style,
@@ -2217,7 +2231,7 @@ export function createSubagentTools(
 }
 
 export function createDefaultWorkspaceTools(
-  modelConfigProvider?: () => ProviderModelConfig | undefined,
+  modelConfigProvider?: (runId?: string) => ProviderModelConfig | undefined,
   serviceConfigProvider?: () => ServiceCapabilitiesConfigSpec | undefined,
 ): RegisteredBrowserTool[] {
   const imgProvider = modelConfigProvider
@@ -2272,8 +2286,11 @@ export class BrowserToolRegistry implements ToolExecutionAdapter {
     this.tools.set(tool.spec.name, tool);
   }
 
-  public forkForStore(targetStore: WorkspaceKernelStore): BrowserToolRegistry {
-    const nonSubagentTools = Array.from(this.tools.values()).filter(
+  public forkForStore(
+    targetStore: WorkspaceKernelStore,
+    workspaceTools?: readonly RegisteredBrowserTool[],
+  ): BrowserToolRegistry {
+    const nonSubagentTools = workspaceTools ?? Array.from(this.tools.values()).filter(
       (t) => t.spec.name !== "agent.delegate" && t.spec.name !== "agent.spawn",
     );
     const forked = new BrowserToolRegistry(

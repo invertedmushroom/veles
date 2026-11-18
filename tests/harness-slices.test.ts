@@ -26,6 +26,7 @@ import { AgentKernelRuntime, ContextBuilder } from "../src/kernel/runtime.ts";
 import {
     BrowserToolRegistry,
     createDefaultWorkspaceTools,
+    createOpenAIImageProvider,
     createSubagentTools,
     isBlockedPrivateHost,
     normalizePublicFetchUrl,
@@ -73,7 +74,239 @@ async function createSliceWorkspace(id = "ws-slice") {
     return { store, journalBackend, blobBackend };
 }
 
+async function commitWorkspaceToolRun(
+    store: WorkspaceKernelStore,
+    runId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+) {
+    const tools = new BrowserToolRegistry(store);
+    let round = 0;
+    const runtime = new AgentKernelRuntime(store, {
+        async *streamChat(req) {
+            round += 1;
+            yield {
+                providerId: req.config.providerId, model: req.config.model,
+                deltaText: "", usage: null, finishReason: round === 1 ? "tool_calls" : "stop",
+                toolCalls: round === 1 ? [{ id: `${runId}-call`, name: toolName, argumentsJson: JSON.stringify(args) }] : [],
+            };
+        },
+    }, tools, tools.getToolDefinitions());
+    await runtime.startRun(runId, toolName, TEST_CONFIG);
+}
+
 describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Specialist Router, & Fenced Preview)", () => {
+    it("scopes curated tool call IDs to their originating run", () => {
+        const record = (seq: number, runId: string, type: RunJournalRecord["type"], payload: Record<string, unknown>): RunJournalRecord => ({
+            eventId: `curation-${seq}`, workspaceId: "ws-curation", runId, seq, type, payload,
+            schemaVersion: 1, timestampMs: seq, relatedOperationId: null, committedState: "inferring",
+        });
+        const records = [
+            record(1, "old", "RunCreated", { prompt: "Inspect old" }),
+            record(2, "old", "ToolIntentLogged", { toolCallId: "call_1", toolName: "workspace.read_file", args: { path: "preview/a.js" } }),
+            record(3, "old", "ToolResultCommitted", { toolCallId: "call_1", outputText: `OLD:${"x".repeat(1200)}` }),
+            record(4, "new", "RunCreated", { prompt: "Inspect current" }),
+            record(5, "new", "ToolIntentLogged", { toolCallId: "call_1", toolName: "workspace.read_file", args: { path: "preview/a.js" } }),
+            record(6, "new", "ToolResultCommitted", { toolCallId: "call_1", outputText: `NEW:${"y".repeat(1200)}` }),
+        ];
+        const tools = ContextBuilder.buildMessages(records, { hotRunWindow: 2 }).filter((m) => m.role === "tool");
+        assert.match(tools[0]!.content, /\[folded/);
+        assert.equal(tools[1]!.content, records[5]!.payload.outputText);
+        const sameRun = records.filter((record) => record.seq !== 4).map((record) => ({
+            ...record,
+            runId: "single-run",
+            relatedOperationId: record.type === "RunCreated" ? null : record.seq < 4 ? "first-op" : "second-op",
+        }));
+        const sameRunTools = ContextBuilder.buildMessages(sameRun).filter((message) => message.role === "tool");
+        assert.match(sameRunTools[0]!.content, /\[folded/);
+        assert.equal(sameRunTools[1]!.content, records[5]!.payload.outputText);
+    });
+
+    it("does not resolve a tool error with an uncommitted retry", () => {
+        const record = (seq: number, runId: string, type: RunJournalRecord["type"], payload: Record<string, unknown>): RunJournalRecord => ({
+            eventId: `retry-${seq}`, workspaceId: "ws-curation-retry", runId, seq, type, payload,
+            schemaVersion: 1, timestampMs: seq, relatedOperationId: null, committedState: "inferring",
+        });
+        const error = `ToolError (workspace.edit_file): ${"target missing ".repeat(30)}`;
+        const records = [
+            record(1, "old", "RunCreated", { prompt: "Fix" }),
+            record(2, "old", "ToolIntentLogged", { toolCallId: "error", toolName: "workspace.edit_file", args: { path: "preview/a.js" } }),
+            record(3, "old", "ToolResultCommitted", { toolCallId: "error", outputText: error }),
+            record(4, "retry", "RunCreated", { prompt: "Retry" }),
+            record(5, "retry", "ToolIntentLogged", { toolCallId: "pending", toolName: "workspace.edit_file", args: { path: "preview/a.js" } }),
+            record(6, "retry", "RunInterrupted", { interruptReason: "user_reload_or_tab_close" }),
+            record(7, "current", "RunCreated", { prompt: "Continue" }),
+        ];
+        const result = ContextBuilder.buildMessages(records, { hotRunWindow: 3 }).find((m) => m.role === "tool" && m.toolCallId === "error");
+        assert.equal(result?.content, error);
+    });
+
+    it("preserves significant literal whitespace when matching collapsed file edits", async () => {
+        const { store } = await createSliceWorkspace("ws-literal-edits");
+        const tools = new BrowserToolRegistry(store);
+        for (const literal of ['"red  blue"', "'red  blue'", "`red  blue`", "/red  blue/"]) {
+            const original = `const label = ${literal};\nconst count = 1;\n`;
+            await store.writeWorkspaceFile("preview/a.js", original);
+            await assert.rejects(tools.executeTool({
+                runId: "literal", operationId: "literal-edit", toolName: "workspace.edit_file", effectClass: "idempotent_write",
+                args: { path: "preview/a.js", target: `const label = ${literal.replace("  ", " ")}; const count = 1;`, replacement: "const count = 2;" },
+            }), /ERR_EDIT_TARGET_NOT_FOUND/);
+            assert.equal(await store.readFileText("preview/a.js"), original);
+        }
+    });
+
+    it("retains file history from conversation-only deleted turns when reverting a later edit", async () => {
+        const { store } = await createSliceWorkspace("ws-revert-deleted-conversation");
+        const path = "preview/app.js";
+        await store.writeWorkspaceFile(path, "baseline");
+        await commitWorkspaceToolRun(store, "first-edit", "workspace.write_file", { path, content: "first edit" });
+        await commitWorkspaceToolRun(store, "second-edit", "workspace.write_file", { path, content: "second edit" });
+        await store.deleteRun("first-edit");
+        assert.equal(await store.readFileText(path), "second edit");
+        await store.deleteRun("second-edit", { revertFiles: true });
+        assert.equal(await store.readFileText(path), "first edit");
+    });
+
+    it("rejects unsafe historical paths before publishing a reverted manifest", async () => {
+        const { store } = await createSliceWorkspace("ws-revert-paths");
+        const path = "notes/safe.txt";
+        await store.writeWorkspaceFile(path, "owned baseline");
+        const baselineHash = (await store.getFileTree())[path]!;
+        await commitWorkspaceToolRun(store, "path-edit", "workspace.write_file", { path, content: "changed" });
+        const archive = await store.exportWorkspaceBundle();
+        const journal = archive.journal.map((record) => {
+            if (record.runId !== "path-edit") return record;
+            if (record.type === "RunCreated") return { ...record, payload: {
+                ...record.payload,
+                preRunFileTree: { ...(record.payload.preRunFileTree as Record<string, string>), "../escape.txt": baselineHash },
+            } };
+            if (record.type === "ToolResultCommitted") return { ...record, payload: {
+                ...record.payload, observedFileHashes: { "../escape.txt": baselineHash },
+            } };
+            return record;
+        });
+        await store.importWorkspaceBundle({ ...archive, journal });
+        const before = await store.exportWorkspaceBundle();
+        await assert.rejects(store.deleteRun("path-edit", { revertFiles: true }), /ERR_UNSAFE_FILE_PATH/);
+        assert.deepEqual(await store.getFileTree(), before.fileTree);
+        assert.equal((await store.getMetadata())!.headSeq, before.metadata.headSeq);
+    });
+
+    it("uses read observations to restore legacy archives without pre-turn file snapshots", async () => {
+        const { store } = await createSliceWorkspace("ws-revert-legacy-read");
+        const path = "preview/app.js";
+        await store.writeWorkspaceFile(path, "legacy baseline");
+        await commitWorkspaceToolRun(store, "legacy-read", "workspace.read_file", { path });
+        await commitWorkspaceToolRun(store, "legacy-write", "workspace.write_file", { path, content: "legacy edit" });
+        const bundle = await store.exportWorkspaceBundle();
+        const journal = bundle.journal
+            .filter((record) => typeof record.payload.uploadedPath !== "string")
+            .map((record, index) => {
+                const { preRunFileTree: _snapshot, ...payload } = record.payload;
+                return { ...record, seq: index + 1, payload };
+            });
+        await store.importWorkspaceBundle({ ...bundle, journal, metadata: { ...bundle.metadata, headSeq: journal.length } });
+        await store.deleteRun("legacy-write", { revertFiles: true });
+        assert.equal(await store.readFileText(path), "legacy baseline");
+    });
+
+    it("exports the owned historical blobs required to revert after a fresh archive import", async () => {
+        const { store } = await createSliceWorkspace("ws-revert-fresh-archive");
+        const path = "preview/app.js";
+        await store.writeWorkspaceFile(path, "archived baseline");
+        await commitWorkspaceToolRun(store, "archived-edit", "workspace.write_file", { path, content: "archived edit" });
+        const bundle = await store.exportWorkspaceBundle();
+        const { store: freshStore } = await createSliceWorkspace("ws-revert-fresh-archive");
+        await freshStore.importWorkspaceBundle(bundle);
+        await freshStore.deleteRun("archived-edit", { revertFiles: true });
+        assert.equal(await freshStore.readFileText(path), "archived baseline");
+    });
+
+    it("rejects imported revert hashes belonging to another workspace without changing committed state", async () => {
+        const { store } = await createSliceWorkspace("ws-revert-public");
+        const privateStore = await store.forkForWorkspace("ws-revert-private", "Private");
+        await privateStore.writeWorkspaceFile("notes/private.txt", "private workspace content");
+        const privateHash = (await privateStore.getFileTree())["notes/private.txt"]!;
+        const path = "preview/app.js";
+        await store.writeWorkspaceFile(path, "public baseline");
+        await commitWorkspaceToolRun(store, "public-edit", "workspace.write_file", { path, content: "public edit" });
+        const bundle = await store.exportWorkspaceBundle();
+        const journal = bundle.journal.map((record) => record.runId === "public-edit" && record.type === "RunCreated"
+            ? { ...record, payload: { ...record.payload, preRunFileTree: { [path]: privateHash } } }
+            : record);
+        await store.importWorkspaceBundle({
+            ...bundle, journal,
+            metadata: { ...bundle.metadata, historyBlobHashes: [privateHash] },
+        });
+        const before = await store.getMetadata();
+        await assert.rejects(store.deleteRun("public-edit", { revertFiles: true }), /ERR_REVERT_BLOB_UNAVAILABLE/);
+        assert.deepEqual(await store.getMetadata(), before);
+        assert.equal(await store.readFileText(path), "public edit");
+        assert.equal((await store.getJournal()).length, bundle.journal.length);
+        const exported = await store.exportWorkspaceBundle();
+        assert.equal(exported.blobsBase64[privateHash], undefined);
+    });
+
+    it("includes GIF source images in direct Responses edit requests", async (t) => {
+        const calls: Array<Record<string, unknown>> = [];
+        t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
+            calls.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+            return Response.json({ output: [{ type: "image_generation_call", result: "AA==" }] });
+        });
+        const provider = createOpenAIImageProvider(() => ({ ...TEST_CONFIG, apiKey: "test-key" }));
+        const sourceDataUrl = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+        await provider.generateOrTransform({ prompt: "make the subject blue", sourceDataUrl });
+        assert.ok(Array.isArray(calls[0]!.input), "An edit request must include its source, not just a text prompt");
+        assert.ok(JSON.stringify(calls[0]!.input).includes(sourceDataUrl));
+    });
+
+    it("keeps SVG source context when raster edit input cannot attach the original", async (t) => {
+        const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+        t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
+            const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            requests.push({ url: String(url), body });
+            if (String(url).endsWith("/chat/completions")) {
+                return Response.json({ choices: [{ message: { content: "A detailed description preserving the source circle." } }] });
+            }
+            return String(url).endsWith("/responses")
+                ? Response.json({ output: [{ type: "image_generation_call", result: "AA==" }] })
+                : Response.json({ data: [{ b64_json: "AA==" }] });
+        });
+        const provider = createOpenAIImageProvider(() => ({ ...TEST_CONFIG, apiKey: "test-key" }));
+        const source = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="42"/></svg>';
+        await provider.generateOrTransform({ prompt: "make the circle blue", sourceDataUrl: `data:image/svg+xml;utf8,${encodeURIComponent(source)}` });
+        assert.ok(requests.some((request) => JSON.stringify(request.body).includes("[Source SVG]") && JSON.stringify(request.body).includes("circle")), "A source-aware fallback must inspect the original SVG");
+        assert.ok(requests.every((request) => !request.url.endsWith("/responses")), "Do not label a source-free generation as an edit");
+    });
+
+    it("continues to raster fallback when the direct edit endpoint is unavailable", async (t) => {
+        t.mock.method(globalThis, "fetch", async (url: unknown) => {
+            if (String(url).endsWith("/responses")) throw new TypeError("Failed to fetch");
+            if (String(url).endsWith("/chat/completions")) {
+                return Response.json({ choices: [{ message: { content: "Preserve the source subject and make it blue." } }] });
+            }
+            return Response.json({ data: [{ b64_json: "AA==" }] });
+        });
+        const provider = createOpenAIImageProvider(
+            () => ({ ...TEST_CONFIG, apiKey: "test-key" }), undefined, () => "openai-dalle3",
+        );
+        const result = await provider.generateOrTransform({ prompt: "make it blue", sourceDataUrl: "data:image/png;base64,AA==" });
+        assert.match(result.diagnostics ?? "", /openai:dall-e-3/);
+    });
+
+    it("does not enter image fallback after cancellation", async (t) => {
+        const controller = new AbortController();
+        const fetch = t.mock.method(globalThis, "fetch", async () => {
+            controller.abort();
+            throw controller.signal.reason;
+        });
+        const provider = createOpenAIImageProvider(() => ({ ...TEST_CONFIG, apiKey: "test-key" }));
+        await assert.rejects(provider.generateOrTransform({
+            prompt: "make it blue", sourceDataUrl: "data:image/png;base64,AA==", signal: controller.signal,
+        }), { name: "AbortError" });
+        assert.equal(fetch.mock.callCount(), 1);
+    });
+
     it("executes multiple toolCalls in a single assistant turn and pauses/resumes cleanly if a mid-batch call requires approval", async () => {
         const { store } = await createSliceWorkspace("ws-batch-tools");
         await store.writeWorkspaceFile("obsolete.txt", "delete me");

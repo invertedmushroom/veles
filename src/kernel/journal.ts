@@ -63,6 +63,7 @@ export interface WorkspaceMetadata {
   readonly activeRunId: RunId | null;
   readonly runState: RunState | null;
   readonly updatedAtMs: number;
+  readonly historyBlobHashes?: readonly Sha256Hex[];
 }
 
 export interface WorkspaceArchiveBundle {
@@ -247,7 +248,6 @@ function applyRecordToPriorHashes(
   rec: RunJournalRecord,
   prior: Record<string, Sha256Hex>,
 ): void {
-  if (isReadOnlyFileTool(rec.payload.toolName)) return;
   if (
     rec.type === "CheckpointCommitted" &&
     typeof rec.payload.uploadedPath === "string" &&
@@ -286,22 +286,27 @@ function buildPriorFileHashes(
   journal: readonly RunJournalRecord[],
   createdIdx: number,
 ): Record<string, Sha256Hex> {
-  const deletedRuns = new Set<string>();
+  const revertedRuns = new Set<string>();
   for (const rec of journal) {
-    if (typeof rec.payload.deletedRunId === "string") {
-      deletedRuns.add(rec.payload.deletedRunId);
+    if (
+      typeof rec.payload.deletedRunId === "string" &&
+      Array.isArray(rec.payload.revertedFiles) && rec.payload.revertedFiles.length > 0
+    ) {
+      revertedRuns.add(rec.payload.deletedRunId);
     }
   }
   const prior: Record<string, Sha256Hex> = {};
-  if (deletedRuns.size === 0) {
-    copyTreeHashes(journal[createdIdx]?.payload.preRunFileTree, prior);
+  const preTree = journal[createdIdx]?.payload.preRunFileTree;
+  if (revertedRuns.size === 0 && typeof preTree === "object" && preTree !== null) {
+    copyTreeHashes(preTree, prior);
+    return prior;
   } else {
     const firstCreated = journal.find((r) => r.type === "RunCreated");
     copyTreeHashes(firstCreated?.payload.preRunFileTree, prior);
   }
   for (let i = 0; i < createdIdx; i++) {
     const rec = journal[i]!;
-    if (!deletedRuns.has(rec.runId)) {
+    if (!revertedRuns.has(rec.runId)) {
       applyRecordToPriorHashes(rec, prior);
     }
   }
@@ -323,6 +328,7 @@ function computeRevertedFileTreeForRun(
   const prior = buildPriorFileHashes(journal, createdIdx);
   const nextTree: Record<string, Sha256Hex> = { ...currentTree };
   for (const path of touched) {
+    if (normalizeSafeWorkspacePath(path) !== path) throw new Error(`ERR_UNSAFE_FILE_PATH: ${path}`);
     if (prior[path] !== undefined) {
       nextTree[path] = prior[path]!;
     } else {
@@ -346,6 +352,7 @@ export class WorkspaceKernelStore {
   private lease: WorkspaceLease;
   private activeWorkspaceId: WorkspaceId;
   private leaseReleased = false;
+  private leaseAcquisition: Promise<WorkspaceLease> | undefined;
   private commitQueue: Promise<void> = Promise.resolve();
 
   constructor(
@@ -375,7 +382,7 @@ export class WorkspaceKernelStore {
   }
 
   private assertLeaderWriteAuthority(): void {
-    if (this.lease.mode !== "ReadWrite_Leader") {
+    if (this.getLeaseMode() !== "ReadWrite_Leader") {
       throw new Error(
         "ERR_WORKSPACE_LOCKED_BY_OTHER_TAB: Secondary observer tab cannot mutate workspace state",
       );
@@ -383,10 +390,11 @@ export class WorkspaceKernelStore {
   }
 
   private async reacquireWorkspaceLease(targetWorkspaceId: WorkspaceId): Promise<void> {
-    if (!this.lockProvider || (targetWorkspaceId === this.lease.workspaceId && !this.leaseReleased)) {
+    if (targetWorkspaceId === this.lease.workspaceId && !this.leaseReleased) {
       this.activeWorkspaceId = targetWorkspaceId;
       return;
     }
+    if (!this.lockProvider) throw new Error("ERR_WORKSPACE_LOCK_PROVIDER_REQUIRED");
     const previousLease = this.lease;
     const wasReleased = this.leaseReleased;
     const nextLease = await this.lockProvider.acquireWorkspaceLease(
@@ -407,34 +415,42 @@ export class WorkspaceKernelStore {
     await this.lease.release();
   }
 
-  public async ensureWorkspaceLease(title?: string): Promise<WorkspaceMetadata> {
-    if (this.leaseReleased && this.lockProvider) {
-      this.lease = await this.lockProvider.acquireWorkspaceLease(
-        this.activeWorkspaceId,
-        this.lease.holderId,
-      );
+  private async reacquireReleasedLease(): Promise<void> {
+    if (!this.leaseReleased) return;
+    if (!this.lockProvider) throw new Error("ERR_WORKSPACE_LOCK_PROVIDER_REQUIRED");
+    const acquisition = this.leaseAcquisition ??= this.lockProvider.acquireWorkspaceLease(
+      this.activeWorkspaceId, this.lease.holderId,
+    );
+    try {
+      this.lease = await acquisition;
       this.leaseReleased = false;
+    } finally {
+      if (this.leaseAcquisition === acquisition) this.leaseAcquisition = undefined;
     }
+  }
+
+  public async ensureWorkspaceLease(title?: string): Promise<WorkspaceMetadata> {
+    await this.reacquireReleasedLease();
+    const resolvedTitle = title?.trim() || this.activeWorkspaceId;
     if (this.lease.mode === "ReadOnly_Observer") {
       const existing = await this.journalBackend.getMetadata(this.activeWorkspaceId);
       if (existing) return existing;
       return {
         workspaceId: this.activeWorkspaceId,
-        title: title?.trim() || this.activeWorkspaceId,
+        title: resolvedTitle,
         headSeq: 0,
         activeRunId: null,
         runState: null,
         updatedAtMs: Date.now(),
       };
     }
-    return this.initWorkspace(title?.trim() || this.activeWorkspaceId);
+    return this.initWorkspace(resolvedTitle);
   }
 
   public async forkForWorkspace(
     workspaceId: WorkspaceId,
     title?: string,
   ): Promise<WorkspaceKernelStore> {
-    this.assertLeaderWriteAuthority();
     const cleanId = workspaceId.trim();
     if (!cleanId) {
       throw new Error("ERR_INVALID_WORKSPACE_ID: Workspace ID cannot be empty");
@@ -443,17 +459,8 @@ export class WorkspaceKernelStore {
       await this.ensureWorkspaceLease(title);
       return this;
     }
-    const nextLease: WorkspaceLease = this.lockProvider
-      ? await this.lockProvider.acquireWorkspaceLease(
-          cleanId,
-          this.lease.holderId,
-        )
-      : {
-          workspaceId: cleanId,
-          holderId: this.lease.holderId,
-          mode: this.lease.mode,
-          release: async () => {},
-        };
+    if (!this.lockProvider) throw new Error("ERR_WORKSPACE_LOCK_PROVIDER_REQUIRED");
+    const nextLease = await this.lockProvider.acquireWorkspaceLease(cleanId, this.lease.holderId);
     const forked = new WorkspaceKernelStore(
       this.journalBackend,
       this.blobStore,
@@ -466,6 +473,9 @@ export class WorkspaceKernelStore {
 
   public async deleteWorkspaceStorage(workspaceId: WorkspaceId): Promise<void> {
     this.assertLeaderWriteAuthority();
+    if (workspaceId !== this.activeWorkspaceId) {
+      throw new Error("ERR_WORKSPACE_AUTHORITY_MISMATCH: Deletion requires the target workspace's own lease");
+    }
     if (this.journalBackend.deleteWorkspace) {
       await this.journalBackend.deleteWorkspace(workspaceId);
     }
@@ -483,6 +493,7 @@ export class WorkspaceKernelStore {
       activeRunId: null,
       runState: null,
       updatedAtMs: Date.now(),
+      historyBlobHashes: [],
     };
     await this.journalBackend.commitAtomic(this.activeWorkspaceId, initialMeta, null, {});
     return initialMeta;
@@ -525,10 +536,10 @@ export class WorkspaceKernelStore {
 
   public async deleteWorkspace(workspaceId: WorkspaceId): Promise<WorkspaceMetadata> {
     this.assertLeaderWriteAuthority();
+    if (workspaceId !== this.activeWorkspaceId) throw new Error("ERR_WORKSPACE_AUTHORITY_MISMATCH");
+    if (!this.lockProvider) throw new Error("ERR_WORKSPACE_LOCK_PROVIDER_REQUIRED");
     await this.assertNoActiveInFlightRun();
-    if (this.journalBackend.deleteWorkspace) {
-      await this.journalBackend.deleteWorkspace(workspaceId);
-    }
+    await this.deleteWorkspaceStorage(workspaceId);
     const remaining = await this.listWorkspaces();
     const nextWs = remaining.find((w) => w.workspaceId !== workspaceId);
     if (nextWs) {
@@ -552,7 +563,9 @@ export class WorkspaceKernelStore {
       if (!meta) {
         throw new Error(`ERR_WORKSPACE_NOT_FOUND: ${wsId}`);
       }
-      const tree = await this.stageFileUpdates(wsId, { [normalizedPath]: content });
+      const { tree, historyBlobHashes } = await this.stageFileUpdates(
+        wsId, { [normalizedPath]: content }, meta.historyBlobHashes,
+      );
       const nextSeq = meta.headSeq + 1;
       const now = Date.now();
       const record: RunJournalRecord = {
@@ -578,6 +591,7 @@ export class WorkspaceKernelStore {
         ...meta,
         headSeq: nextSeq,
         updatedAtMs: now,
+        historyBlobHashes,
       };
       await this.journalBackend.commitAtomic(wsId, nextMeta, record, tree);
     });
@@ -644,6 +658,10 @@ export class WorkspaceKernelStore {
       const { tree, revertedPaths } = options?.revertFiles
         ? computeRevertedFileTreeForRun(currentTree, journal, runId)
         : { tree: currentTree, revertedPaths: [] as string[] };
+      await this.verifyRevertHashes(
+        revertedPaths.flatMap((path) => tree[path] ? [tree[path]!] : []),
+        meta.historyBlobHashes ?? Object.values(currentTree),
+      );
       const nextSeq = meta.headSeq + 1;
       const now = Date.now();
       const isClearingActive = meta.activeRunId === runId;
@@ -673,6 +691,23 @@ export class WorkspaceKernelStore {
       };
       await this.journalBackend.commitAtomic(wsId, nextMeta, record, tree);
     });
+  }
+
+  private async verifyRevertHashes(
+    requestedHashes: readonly Sha256Hex[],
+    ownedHashes: readonly Sha256Hex[],
+  ): Promise<void> {
+    const owned = new Set(ownedHashes);
+    for (const hash of new Set(requestedHashes)) {
+      if (!owned.has(hash)) {
+        throw new Error("ERR_REVERT_BLOB_UNAVAILABLE: This workspace archive does not contain the requested file history");
+      }
+      try {
+        await this.blobStore.getBytesVerified(hash);
+      } catch (err) {
+        throw new Error("ERR_REVERT_BLOB_UNAVAILABLE: Historical file bytes are missing or corrupted", { cause: err });
+      }
+    }
   }
 
   private async assertNoActiveInFlightRun(): Promise<void> {
@@ -740,7 +775,9 @@ export class WorkspaceKernelStore {
     }
 
     // Step 1: Write content-addressed blobs BEFORE committing the journal transaction
-    const tree = await this.stageFileUpdates(wsId, input.fileUpdates);
+    const { tree, historyBlobHashes } = await this.stageFileUpdates(
+      wsId, input.fileUpdates, meta.historyBlobHashes,
+    );
 
     const nextSeq = meta.headSeq + 1;
     const now = Date.now();
@@ -763,6 +800,7 @@ export class WorkspaceKernelStore {
       activeRunId: input.runId,
       runState: input.nextState,
       updatedAtMs: now,
+      historyBlobHashes,
     };
 
     // Step 2: Commit metadata + journal record + updated file tree atomically
@@ -777,9 +815,13 @@ export class WorkspaceKernelStore {
   private async stageFileUpdates(
     wsId: WorkspaceId,
     fileUpdates?: Readonly<Record<string, Uint8Array | string | null>>,
-  ): Promise<Record<string, Sha256Hex>> {
+    ownedHashes?: readonly Sha256Hex[],
+  ): Promise<{ tree: Record<string, Sha256Hex>; historyBlobHashes: readonly Sha256Hex[] }> {
     const tree = await this.journalBackend.getFileTree(wsId);
-    if (!fileUpdates) return tree;
+    if (!fileUpdates) {
+      return { tree, historyBlobHashes: ownedHashes ?? Object.values(tree) };
+    }
+    const history = new Set([...(ownedHashes ?? []), ...Object.values(tree)]);
     for (const [relPath, content] of Object.entries(fileUpdates)) {
       const safePath = normalizeSafeWorkspacePath(relPath);
       if (content === null) {
@@ -791,8 +833,9 @@ export class WorkspaceKernelStore {
           ? await this.blobStore.putText(content)
           : await this.blobStore.putBytes(content);
       tree[safePath] = sha256;
+      history.add(sha256);
     }
-    return tree;
+    return { tree, historyBlobHashes: [...history] };
   }
 
   public async readFileBytes(relPath: string): Promise<Uint8Array> {
@@ -854,7 +897,9 @@ export class WorkspaceKernelStore {
   }
 
   public getLeaseMode(): "ReadWrite_Leader" | "ReadOnly_Observer" {
-    return this.lease.mode;
+    return this.leaseReleased || this.lease.workspaceId !== this.activeWorkspaceId
+      ? "ReadOnly_Observer"
+      : this.lease.mode;
   }
 
   public async getMetadata(): Promise<WorkspaceMetadata | null> {
@@ -872,7 +917,7 @@ export class WorkspaceKernelStore {
     const journal = await this.journalBackend.getJournalRecords(wsId);
     const fileTree = await this.journalBackend.getFileTree(wsId);
     const blobsBase64 = await this.blobStore.exportBlobs(
-      Object.values(fileTree),
+      new Set([...Object.values(fileTree), ...(meta.historyBlobHashes ?? [])]),
     );
 
     return {
@@ -947,6 +992,7 @@ export class WorkspaceKernelStore {
     const importedMeta: WorkspaceMetadata = {
       ...bundle.metadata,
       workspaceId: this.activeWorkspaceId,
+      historyBlobHashes: [...verifiedBlobs.keys()],
     };
     await this.journalBackend.replaceWorkspaceAtomic(
       this.activeWorkspaceId,

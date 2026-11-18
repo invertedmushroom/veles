@@ -39,10 +39,7 @@
 | `tests/run-control.test.ts` | Live `JOURNAL_COMMITTED` streaming over `MessagePort`, failed-submission preservation, session/child turn projection, uncooperative inference/tool/classifier Stop, delegated child uncertainty (`uncertainRunIds`), archive restore, and workspace-switch cancellation races |
 | `tests/browser/workbench.spec.ts`, `tests/browser/workbench-ui.spec.ts`, & `tests/browser/boundaries.spec.ts` | Playwright Chromium E2E suites verifying multi-tab `navigator.locks`, IndexedDB/OPFS persistence across `page.reload()`, `<iframe sandbox="allow-scripts">` isolation, immediate chat submission, Stop during inference/approval, mobile navigation and pane fullscreen, PWA manifest/install/wake-lock/fullscreen/update controls, Project archive round-trips and read-only import guards, protected worker/proxy boundaries, and live OpenAI `gpt-4o` + `gpt-6-luna` / TypeSafe System One execution |
 
-All 70 kernel, inference, session, tool, preview, multimodal, harness, gateway, `MessagePort`, and run-control tests across
-`tests/protocol.test.ts` (5/5), `tests/kernel-storage.test.ts` (5/5), `tests/kernel-runtime.test.ts` (5/5),
-`tests/kernel-tools-preview.test.ts` (4/4), `tests/multimodal-subagent.test.ts` (5/5), `tests/harness-slices.test.ts` (23/23), `tests/gateway.test.ts` (4/4),
-`tests/worker-bridge-e2e.test.ts` (6/6), and `tests/run-control.test.ts` (13/13) pass (70/70). The Chromium suites pass 12/12 offline cases; two live OpenAI/TypeSafe cases retain prior baseline evidence.
+The Node application suites cover storage, inference, sessions, tools, previews, multimodal flows, gateways, worker ports, and run controls. Current verification is recorded below.
 
 ## Public seams
 
@@ -94,6 +91,12 @@ All 70 kernel, inference, session, tool, preview, multimodal, harness, gateway, 
 - `ContextBuilder.formatWorkspaceHeader` (`src/kernel/runtime.ts`) orders the system prompt from most-static to most-volatile (`STATIC_SYSTEM_CONTRACT_LINES` $\rightarrow$ run-stable `Specialist Guidance` $\rightarrow$ volatile `Current Committed OPFS Workspace Tree`) to preserve LLM prompt-cache prefixes across tool rounds, and ranks file paths by Tier-0 salience (`scorePathSalience`) when allocating `MAX_WORKSPACE_SIGNATURE_CHARS`. Optional signatures yield to the protected contract, file manifest, and active turn; the complete manifest remains visible. `ContextBuilder.buildContext` compiles inference messages and per-round `ContextEconomicsSummary` together for `CheckpointCommitted.payload.contextEconomics` and UI projection (`ContextEconomicsPill`), folding superseded `write_file`/`read_file` payloads and resolved `ToolError`s (`collectSupersededRecordSeqs`) even inside hot runs while promoting the last successful tool-bearing run into `selectHotRunIds` (`DL-0008`).
 - `WorkspaceKernelStore.deleteRun(runId, { revertFiles })` (`src/kernel/journal.ts`) and `ChatTimeline` (`src/ui/ChatTimeline.tsx`) support both message-only turn deletion (`✕ Delete Turn`) and atomic turn + file revert (`↺ Revert Files & Turn`), restoring any workspace files touched by `runId` (and its child runs) to their pre-turn SHA-256 blobs via `RunCreated.payload.preRunFileTree` and prior journal `observedFileHashes`. `workspace.edit_file` (`src/kernel/tools.ts`) includes a whitespace-collapsed multi-line span fallback (`findCollapsedWhitespaceMatchRange`), and `AgentKernelRuntime.resolveRoundRouting` caches routing results per `(runId, configuredMode, prompt, sortedFilePaths)`.
 
+- Workspace mutations require a held leader lease for that workspace. Distinct-workspace forks require a real lock provider; released leases confer no write authority. Run and control requests retain their originating slot's lease until mutation settles, including teardown (`DL-0009`).
+- Image and search providers resolve model configuration from the tool invocation's workspace runtime and run ID. A concurrent agent cannot replace another run's provider credentials (`DL-0009`).
+- Client approval/uncertainty/Stop cleanup uses the originating workspace; archive restore and session switching capture that slot before cancellation waits. Stale responses cannot replace a newer selected workspace (`DL-0009`).
+- Revert publication requires canonical workspace paths and available, verified bytes owned by that workspace. Exports retain owned history; imports derive ownership from verified archive blobs rather than supplied history metadata. Rejected history leaves the committed head and manifest unchanged (`DL-0010`).
+- Context curation scopes tool results by run and operation identity and requires a later successful committed result before marking an earlier step superseded. Collapsed edit matching rejects opaque literal targets; exact and line-trimmed matching retain their existing behavior.
+
 ## Verification
 
 ```sh
@@ -101,4 +104,4 @@ rtk proxy npm test
 rtk proxy npm run test:browser
 ```
 
-Verified by 71/71 Node application and run-control tests, 12/12 offline Chromium tests across `tests/browser/workbench.spec.ts`, `tests/browser/workbench-ui.spec.ts`, and `tests/browser/boundaries.spec.ts`, 157 Python harness regressions, `npm run build`, and static architecture validation (`DL-0004` through `DL-0008`). Live OpenAI and TypeSafe cases retain prior baseline evidence and were not rerun. The four primary context regressions fail when production fixes are reverted and pass when reapplied.
+Verified by 92/92 Node application tests, 12/12 offline Chromium cases, 157 Python harness regressions, the production build, and static architecture checks. Live OpenAI/TypeSafe cases were not rerun. Eleven primary review regressions fail against the saved pre-fix working tree and pass after fixes are reapplied; pre-existing edits are preserved.

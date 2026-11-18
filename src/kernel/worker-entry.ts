@@ -272,10 +272,9 @@ export async function bootBrowserKernelWorker(
   });
 
   let runtimeRef: AgentKernelRuntime | undefined;
-  let hostRef: KernelWorkerHost | undefined;
   const workspaceTools = createDefaultWorkspaceTools(
-    () => hostRef?.getLatestModelConfig() ?? runtimeRef?.getLatestModelConfig(),
-    () => hostRef?.getServiceConfig() ?? runtimeRef?.getServiceConfig(),
+    (runId) => runtimeRef?.getLatestModelConfig(runId),
+    () => runtimeRef?.getServiceConfig(),
   );
   const tools = new BrowserToolRegistry(store, workspaceTools, gatewayFallback);
   const inference = new VelesHybridInferenceAdapter();
@@ -302,8 +301,9 @@ export async function bootBrowserKernelWorker(
     })
     .catch(() => {});
 
-  hostRef = new KernelWorkerHost(store, runtime, port, agentManager);
-  return hostRef;
+  return new KernelWorkerHost(
+    store, runtime, port, agentManager, createDefaultWorkspaceTools,
+  );
 }
 
 // Auto-boot when loaded as a browser DedicatedWorkerGlobalScope
