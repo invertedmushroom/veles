@@ -37,6 +37,7 @@ import {
   type OptionalClassifierAdapter,
 } from "./harness-router.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
+import { collectWorkspaceFileSignatures } from "./workspace-intelligence.ts";
 
 export interface ToolExecutionRequest {
   readonly runId: RunId;
@@ -104,6 +105,8 @@ export interface ContextBuildOptions {
   readonly hotRunWindow?: number;
   /** Current workspace file tree (path -> sha256) injected as Layer 1 system context. */
   readonly fileTree?: Readonly<Record<string, string>>;
+  /** Optional structural signatures per file path (CSV columns, JSON keys, HTML IDs, JS fns). */
+  readonly fileSignatures?: Readonly<Record<string, string>>;
   /** Matched Layer 2 in-browser specialist capsules injected into the system prompt. */
   readonly specialistCapsules?: readonly InBrowserSpecialistProfile[];
   /** Optional character budget (~4 chars per token; default 48_000 chars ~ 12k tokens). */
@@ -158,6 +161,7 @@ export class ContextBuilder {
     const sysHeader = ContextBuilder.formatWorkspaceHeader(
       opts.fileTree,
       opts.specialistCapsules,
+      opts.fileSignatures,
     );
     if (sysHeader !== null) {
       messages.push({ role: "system", content: sysHeader });
@@ -308,9 +312,19 @@ export class ContextBuilder {
     return allowed;
   }
 
+  private static formatTreeEntryLine(
+    path: string,
+    hash: string,
+    fileSignatures?: Readonly<Record<string, string>>,
+  ): string {
+    const sig = fileSignatures?.[path];
+    return `  - ${path} [sha256:${hash.slice(0, 8)}]${sig ? ` (${sig})` : ""}`;
+  }
+
   private static formatWorkspaceHeader(
     fileTree?: Readonly<Record<string, string>>,
     capsules?: readonly InBrowserSpecialistProfile[],
+    fileSignatures?: Readonly<Record<string, string>>,
   ): string | null {
     const hasCapsules = Boolean(capsules && capsules.length > 0);
     if (!fileTree && !hasCapsules) {
@@ -322,7 +336,13 @@ export class ContextBuilder {
       paths.length === 0
         ? "  (empty workspace)"
         : paths
-            .map((p) => `  - ${p} [sha256:${resolvedTree[p]!.slice(0, 8)}]`)
+            .map((p) =>
+              ContextBuilder.formatTreeEntryLine(
+                p,
+                resolvedTree[p]!,
+                fileSignatures,
+              ),
+            )
             .join("\n");
     const lines = [
       "You are the Veles Browser-Native Agent.",
@@ -1288,9 +1308,14 @@ export class AgentKernelRuntime {
           },
         },
       });
+      const fileSignatures = await collectWorkspaceFileSignatures(
+        this.store,
+        fileTree,
+      );
       return ContextBuilder.buildMessages(journal, {
         sessionId: resolvedOpts.sessionId,
         fileTree,
+        fileSignatures,
         specialistCapsules: routed.profiles,
         hotRunWindow: this.options.hotRunWindow ?? 2,
         maxCharBudget: 48_000,

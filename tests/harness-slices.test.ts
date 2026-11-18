@@ -31,6 +31,10 @@ import {
     normalizePublicFetchUrl,
 } from "../src/kernel/tools.ts";
 import { KernelWorkerHost } from "../src/kernel/worker-host.ts";
+import {
+    summarizeWorkspaceFileSignature,
+    verifyWorkspaceFilePreflight,
+} from "../src/kernel/workspace-intelligence.ts";
 import type {
     ServiceCapabilitiesConfigSpec,
     WorkerPortLike,
@@ -1850,6 +1854,119 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
                     args: { url: "http://unresolvable-host-veles-probe.invalid/secret" },
                 }),
             /ERR_FETCH_DNS_RESOLUTION_FAILED|ERR_FETCH_PRIVATE_HOST_BLOCKED/,
+        );
+    });
+
+    it("runs mechanical preflight checks on workspace writes and injects structural file signatures into ContextBuilder", async () => {
+        const { store } = await createSliceWorkspace("ws-preflight-sig");
+        const tools = new BrowserToolRegistry(store);
+
+        // 1. Mechanical Preflight ("Bend Law Check"): catches top-level await in classic <script>, unloaded Chart.js, placeholder stubs, and localStorage/kv.then
+        const badHtml = [
+            "<!doctype html><html><body><canvas id='scatterCanvas'></canvas><script>",
+            "const data = await fetch('stats.json').then(r => r.json());",
+            "// Chart rendering logic (e.g., using a basic HTML canvas or a library like Chart.js) goes here.",
+            "new Chart(document.getElementById('scatterCanvas'), {});",
+            "localStorage.setItem('filter', 'all');",
+            "window.veles.kv.get('filter').then(v => console.log(v));",
+            "</script></body></html>",
+        ].join("\n");
+
+        const writeOut = await tools.executeTool({
+            runId: "r-pf-1",
+            operationId: "op-pf-html",
+            toolName: "workspace.write_file",
+            effectClass: "idempotent_write",
+            args: { path: "preview/index.html", content: badHtml },
+        });
+        assert.match(writeOut.outputText, /\[PREFLIGHT WARNING: JS SyntaxError in preview\/index\.html inline <script #1>/);
+        assert.match(writeOut.outputText, /\[PREFLIGHT WARNING: .*placeholder comment/i);
+        assert.match(writeOut.outputText, /\[PREFLIGHT WARNING: .*new Chart\(\.\.\.\) without loading Chart\.js/);
+        assert.match(writeOut.outputText, /\[PREFLIGHT WARNING: Direct localStorage\/sessionStorage access/);
+
+        // Valid <script> with async IIFE and 2D canvas drawing produces zero preflight warnings
+        const cleanHtml = [
+            "<!doctype html><html><head><link rel='stylesheet' href='style.css'></head>",
+            "<body><canvas id='scatterCanvas'></canvas><select id='filterSelect'></select>",
+            "<script src='script.js'></script>",
+            "<script>(async () => { const f = window.veles.kv.get('filter'); })();</script></body></html>",
+        ].join("\n");
+        const cleanOut = await tools.executeTool({
+            runId: "r-pf-1",
+            operationId: "op-pf-clean",
+            toolName: "workspace.write_file",
+            effectClass: "idempotent_write",
+            args: { path: "preview/index.html", content: cleanHtml },
+        });
+        assert.ok(!cleanOut.outputText.includes("[PREFLIGHT WARNING"), "Clean HTML must not emit preflight warnings");
+        assert.equal(verifyWorkspaceFilePreflight("preview/stats.json", "{bad json").length, 1);
+
+        // 2. Structural File Signatures ("Zero-Round Project Intelligence")
+        await store.writeWorkspaceFile(
+            "assets/OldFaithful.csv",
+            "rownames,TimeEruption,TimeWaiting\n1,3.6,79\n2,1.8,54\n",
+        );
+        await store.writeWorkspaceFile(
+            "preview/stats.json",
+            JSON.stringify([{ eruption: 3.6, waiting: 79 }, { eruption: 1.8, waiting: 54 }]),
+        );
+        await store.writeWorkspaceFile("preview/index.html", cleanHtml);
+        await store.writeWorkspaceFile(
+            "preview/script.js",
+            "function renderScatter(pts) {}\nconst applyFilter = (mode) => {};",
+        );
+
+        assert.equal(
+            summarizeWorkspaceFileSignature(
+                "assets/OldFaithful.csv",
+                "rownames,TimeEruption,TimeWaiting\n1,3.6,79\n2,1.8,54\n",
+            ),
+            "csv: 2 rows, cols: [rownames, TimeEruption, TimeWaiting]",
+        );
+        assert.equal(
+            summarizeWorkspaceFileSignature(
+                "preview/stats.json",
+                JSON.stringify([{ eruption: 3.6, waiting: 79 }]),
+            ),
+            "json: array[1], itemKeys: [eruption, waiting]",
+        );
+
+        let capturedSystemPrompt = "";
+        const runtime = new AgentKernelRuntime(
+            store,
+            {
+                async *streamChat(req) {
+                    capturedSystemPrompt = req.messages.find((m) => m.role === "system")?.content ?? "";
+                    yield {
+                        providerId: req.config.providerId,
+                        model: req.config.model,
+                        deltaText: "Done",
+                        toolCalls: [],
+                        usage: null,
+                        finishReason: "stop",
+                    };
+                },
+            },
+            tools,
+            tools.getToolDefinitions(),
+            { multiTurnWorkspaceContext: true },
+        );
+        await runtime.startRun("run-sig-check", "Plot OldFaithful scatter chart", TEST_CONFIG);
+        assert.match(
+            capturedSystemPrompt,
+            /assets\/OldFaithful\.csv \[sha256:[0-9a-f]{8}\] \(csv: 2 rows, cols: \[rownames, TimeEruption, TimeWaiting\]\)/,
+        );
+        assert.match(
+            capturedSystemPrompt,
+            /preview\/stats\.json \[sha256:[0-9a-f]{8}\] \(json: array\[2\], itemKeys: \[eruption, waiting\]\)/,
+        );
+        assert.match(
+            capturedSystemPrompt,
+            /preview\/index\.html \[sha256:[0-9a-f]{8}\] \(html: <canvas>, refs: \[style\.css, script\.js\], ids: \[#scatterCanvas, #filterSelect\]\)/,
+        );
+        assert.match(
+            capturedSystemPrompt,
+            /preview\/script\.js \[sha256:[0-9a-f]{8}\] \(js: fns: \[renderScatter, applyFilter\]\)/,
         );
     });
 });

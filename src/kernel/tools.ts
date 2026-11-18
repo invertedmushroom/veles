@@ -28,6 +28,10 @@ import type {
   ToolExecutionOutcome,
   ToolExecutionRequest,
 } from "./runtime.ts";
+import {
+  formatPreflightDiagnosticSuffix,
+  verifyWorkspaceFilePreflight,
+} from "./workspace-intelligence.ts";
 
 export const LOCAL_BROWSER_INSTANCE_ID: GatewayInstanceId = "browser-local-v1";
 
@@ -158,8 +162,11 @@ const writeWorkspaceFileTool: RegisteredBrowserTool = {
     if (typeof args.content !== "string") {
       throw new Error("ERR_TOOL_INVALID_ARGS: 'content' must be a string");
     }
+    const preflightSuffix = formatPreflightDiagnosticSuffix(
+      verifyWorkspaceFilePreflight(safePath, args.content),
+    );
     return {
-      outputText: `Updated ${safePath} (${args.content.length} chars)`,
+      outputText: `Updated ${safePath} (${args.content.length} chars)${preflightSuffix}`,
       fileUpdates: { [safePath]: args.content },
     };
   },
@@ -370,8 +377,11 @@ const editWorkspaceFileTool: RegisteredBrowserTool = {
         i,
       );
     }
+    const preflightSuffix = formatPreflightDiagnosticSuffix(
+      verifyWorkspaceFilePreflight(safePath, updatedContent),
+    );
     return {
-      outputText: `Edited ${safePath} (${edits.length} edit${edits.length === 1 ? "" : "s"} applied, ${updatedContent.length} chars)`,
+      outputText: `Edited ${safePath} (${edits.length} edit${edits.length === 1 ? "" : "s"} applied, ${updatedContent.length} chars)${preflightSuffix}`,
       fileUpdates: { [safePath]: updatedContent },
     };
   },
