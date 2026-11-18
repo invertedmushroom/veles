@@ -18,6 +18,7 @@ import {
 } from "../inference/openai-compatible.ts";
 import {
   DEFAULT_SERVICE_CAPABILITIES_CONFIG,
+  type ContextEconomicsSummary,
   type GatewayInstanceId,
   type OperationId,
   type RunId,
@@ -127,6 +128,13 @@ export interface AgentKernelRuntimeOptions {
   readonly router?: VelesHarnessRouter;
   readonly classifier?: OptionalClassifierAdapter;
 }
+
+const STATIC_SYSTEM_CONTRACT_LINES = [
+  "You are the Veles Browser-Native Agent.",
+  "Workspace folders: `preview/` (live HTML/CSS/JS/SVG rendered in sandbox), `assets/` (images/media), `scripts/` (CLI/gateway scripts), `notes/` (plans/memory).",
+  "Preview sandbox (`origin === \"null\"`): `localStorage`/`sessionStorage` are blocked; `window.veles` provides `kv.get(k)`, `kv.set(k, v)`, `kv.remove(k)`, `log(msg, detail?)`, and `sensors.latest` / `sensors.onUpdate(cb)`.",
+  "kv.get(k) returns a value or null synchronously (do not use top-level await in classic <script> tags or call .then() on kv.get). Keep the real host bridge intact.",
+] as const;
 
 /**
  * 4-Layer Tiered Context Compiler reconstructing LLM conversation messages strictly from
@@ -321,15 +329,20 @@ export class ContextBuilder {
     return `  - ${path} [sha256:${hash.slice(0, 8)}]${sig ? ` (${sig})` : ""}`;
   }
 
-  private static formatWorkspaceHeader(
-    fileTree?: Readonly<Record<string, string>>,
+  private static formatSpecialistBlock(
     capsules?: readonly InBrowserSpecialistProfile[],
+  ): string {
+    if (!capsules || capsules.length === 0) return "";
+    return [
+      "--- Active In-Browser Specialist Guidance ---",
+      ...capsules.map((cap) => cap.capsulePrompt),
+    ].join("\n");
+  }
+
+  private static formatWorkspaceTreeBlock(
+    fileTree?: Readonly<Record<string, string>>,
     fileSignatures?: Readonly<Record<string, string>>,
-  ): string | null {
-    const hasCapsules = Boolean(capsules && capsules.length > 0);
-    if (!fileTree && !hasCapsules) {
-      return null;
-    }
+  ): string {
     const resolvedTree = fileTree ?? {};
     const paths = Object.keys(resolvedTree).sort();
     const treeLines =
@@ -344,21 +357,180 @@ export class ContextBuilder {
               ),
             )
             .join("\n");
-    const lines = [
-      "You are the Veles Browser-Native Agent.",
-      "Workspace folders: `preview/` (live HTML/CSS/JS/SVG rendered in sandbox), `assets/` (images/media), `scripts/` (CLI/gateway scripts), `notes/` (plans/memory).",
-      "Preview sandbox (`origin === \"null\"`): `localStorage`/`sessionStorage` are blocked; `window.veles` provides `kv.get(k)`, `kv.set(k, v)`, `kv.remove(k)`, `log(msg, detail?)`, and `sensors.latest` / `sensors.onUpdate(cb)`.",
-      "kv.get(k) returns a value or null synchronously (do not use top-level await in classic <script> tags or call .then() on kv.get). Keep the real host bridge intact.",
-      "Current Committed OPFS Workspace Tree:",
-      treeLines,
-    ];
-    if (capsules && capsules.length > 0) {
-      lines.push("", "--- Active In-Browser Specialist Guidance ---");
-      for (const cap of capsules) {
-        lines.push(cap.capsulePrompt);
+    return `Current Committed OPFS Workspace Tree:\n${treeLines}`;
+  }
+
+  /**
+   * Orders system context from most-static to most-volatile for LLM Prompt Caching:
+   * 1) Static Veles System Contract (100% invariant across sessions)
+   * 2) Run-Stable Specialist Capsules (invariant across all tool rounds of a run)
+   * 3) Live OPFS Workspace Tree + Signatures (updates only when files change)
+   */
+  private static formatWorkspaceHeader(
+    fileTree?: Readonly<Record<string, string>>,
+    capsules?: readonly InBrowserSpecialistProfile[],
+    fileSignatures?: Readonly<Record<string, string>>,
+  ): string | null {
+    const hasCapsules = Boolean(capsules && capsules.length > 0);
+    if (!fileTree && !hasCapsules) {
+      return null;
+    }
+    const sections: string[] = [STATIC_SYSTEM_CONTRACT_LINES.join("\n")];
+    const specialistBlock = ContextBuilder.formatSpecialistBlock(capsules);
+    if (specialistBlock) {
+      sections.push(specialistBlock);
+    }
+    sections.push(
+      ContextBuilder.formatWorkspaceTreeBlock(fileTree, fileSignatures),
+    );
+    return sections.join("\n\n");
+  }
+
+  private static computeColdRecordSavedChars(rec: RunJournalRecord): number {
+    const p = rec.payload;
+    if (rec.type === "ToolIntentLogged" || rec.type === "ToolDenied") {
+      const rawArgs =
+        typeof p.args === "object" && p.args !== null
+          ? (p.args as Record<string, unknown>)
+          : {};
+      if (typeof rawArgs.content === "string" && rawArgs.content.length > 120) {
+        const folded = `<folded ${rawArgs.content.length} chars; read from OPFS if needed>`;
+        return Math.max(0, rawArgs.content.length - folded.length);
+      }
+      return 0;
+    }
+    if (rec.type === "ToolResultCommitted") {
+      const rawText = String(p.outputText ?? "");
+      const textSaved =
+        rawText.length > 200
+          ? Math.max(0, rawText.length - (120 + `... [folded ${rawText.length} chars]`.length))
+          : 0;
+      const imgSaved = Array.isArray(p.imageDataUrls)
+        ? p.imageDataUrls.reduce(
+            (s, u) =>
+              typeof u === "string" && u.startsWith("data:image/")
+                ? s + Math.min(u.length, 4000)
+                : s,
+            0,
+          )
+        : 0;
+      return textSaved + imgSaved;
+    }
+    return 0;
+  }
+
+  private static tallyNonSystemMessages(messages: readonly ChatMessage[]): {
+    conversationChars: number;
+    toolIOChars: number;
+    imageWeightChars: number;
+  } {
+    let conversationChars = 0;
+    let toolIOChars = 0;
+    let imageWeightChars = 0;
+    for (const m of messages) {
+      if (m.role === "system") continue;
+      imageWeightChars +=
+        m.imageDataUrls?.reduce((s, u) => s + Math.min(u.length, 4000), 0) ?? 0;
+      if (m.role === "tool") {
+        toolIOChars += m.content.length;
+      } else if (m.role === "assistant" && m.toolCalls?.length) {
+        conversationChars += m.content.length;
+        toolIOChars += m.toolCalls.reduce(
+          (s, tc) => s + tc.name.length + tc.argumentsJson.length,
+          0,
+        );
+      } else {
+        conversationChars += m.content.length;
       }
     }
-    return lines.join("\n");
+    return { conversationChars, toolIOChars, imageWeightChars };
+  }
+
+  private static tallyHotAndColdRunFolding(
+    runOrder: readonly RunId[],
+    byRun: ReadonlyMap<RunId, readonly RunJournalRecord[]>,
+    hotRunIds: ReadonlySet<RunId>,
+  ): {
+    hotRunCount: number;
+    coldFoldedRunCount: number;
+    foldedSavedChars: number;
+  } {
+    let hotRunCount = 0;
+    let coldFoldedRunCount = 0;
+    let foldedSavedChars = 0;
+    for (let i = 0; i < runOrder.length; i++) {
+      const rId = runOrder[i]!;
+      const recs = byRun.get(rId) ?? [];
+      if (i < runOrder.length - 1 && ContextBuilder.isEmptyInterruptedRun(recs)) {
+        continue;
+      }
+      if (hotRunIds.has(rId)) {
+        hotRunCount += 1;
+        continue;
+      }
+      coldFoldedRunCount += 1;
+      for (const rec of recs) {
+        foldedSavedChars += ContextBuilder.computeColdRecordSavedChars(rec);
+      }
+    }
+    return { hotRunCount, coldFoldedRunCount, foldedSavedChars };
+  }
+
+  public static measureContextEconomics(
+    records: readonly RunJournalRecord[],
+    runIdOrOptions?: RunId | ContextBuildOptions,
+    prebuiltMessages?: readonly ChatMessage[],
+  ): ContextEconomicsSummary {
+    const opts = ContextBuilder.normalizeOptions(runIdOrOptions);
+    const messages =
+      prebuiltMessages ?? ContextBuilder.buildMessages(records, opts);
+    const { runOrder, byRun } = ContextBuilder.groupRecordsByRun(records, opts);
+    const hotRunIds = ContextBuilder.selectHotRunIds(
+      runOrder,
+      byRun,
+      opts.hotRunWindow,
+    );
+    const hasSysHeader =
+      Boolean(opts.fileTree) || Boolean(opts.specialistCapsules?.length);
+    const systemContractChars = hasSysHeader
+      ? STATIC_SYSTEM_CONTRACT_LINES.join("\n").length
+      : 0;
+    const specialistCapsuleChars = hasSysHeader
+      ? ContextBuilder.formatSpecialistBlock(opts.specialistCapsules).length
+      : 0;
+    const workspaceTreeChars = hasSysHeader
+      ? ContextBuilder.formatWorkspaceTreeBlock(
+          opts.fileTree,
+          opts.fileSignatures,
+        ).length
+      : 0;
+    const { conversationChars, toolIOChars, imageWeightChars } =
+      ContextBuilder.tallyNonSystemMessages(messages);
+    const { hotRunCount, coldFoldedRunCount, foldedSavedChars } =
+      ContextBuilder.tallyHotAndColdRunFolding(runOrder, byRun, hotRunIds);
+    const totalChars =
+      systemContractChars +
+      specialistCapsuleChars +
+      workspaceTreeChars +
+      conversationChars +
+      toolIOChars +
+      imageWeightChars;
+    return {
+      systemContractChars,
+      specialistCapsuleChars,
+      workspaceTreeChars,
+      conversationChars,
+      toolIOChars,
+      imageWeightChars,
+      totalChars,
+      estimatedTokens: Math.ceil(totalChars / 4),
+      cacheablePrefixTokens: Math.ceil(
+        (systemContractChars + specialistCapsuleChars) / 4,
+      ),
+      foldedSavedChars,
+      hotRunCount,
+      coldFoldedRunCount,
+    };
   }
 
   private static messageCharWeight(m: ChatMessage): number {
@@ -1294,6 +1466,25 @@ export class AgentKernelRuntime {
         signal,
       );
       signal.throwIfAborted();
+      const fileSignatures = await collectWorkspaceFileSignatures(
+        this.store,
+        fileTree,
+      );
+      signal.throwIfAborted();
+      const contextOpts: ContextBuildOptions = {
+        sessionId: resolvedOpts.sessionId,
+        fileTree,
+        fileSignatures,
+        specialistCapsules: routed.profiles,
+        hotRunWindow: this.options.hotRunWindow ?? 2,
+        maxCharBudget: 48_000,
+      };
+      const messages = ContextBuilder.buildMessages(journal, contextOpts);
+      const contextEconomics = ContextBuilder.measureContextEconomics(
+        journal,
+        contextOpts,
+        messages,
+      );
       await this.store.appendEvent({
         eventId: this.nextEventId(runId, "harness-routing"),
         runId,
@@ -1306,20 +1497,10 @@ export class AgentKernelRuntime {
             configuredMode,
             ...(routed.fallbackReason ? { fallbackReason: routed.fallbackReason } : {}),
           },
+          contextEconomics,
         },
       });
-      const fileSignatures = await collectWorkspaceFileSignatures(
-        this.store,
-        fileTree,
-      );
-      return ContextBuilder.buildMessages(journal, {
-        sessionId: resolvedOpts.sessionId,
-        fileTree,
-        fileSignatures,
-        specialistCapsules: routed.profiles,
-        hotRunWindow: this.options.hotRunWindow ?? 2,
-        maxCharBudget: 48_000,
-      });
+      return messages;
     }
     return ContextBuilder.buildMessages(journal, runId);
   }

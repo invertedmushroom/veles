@@ -1,4 +1,8 @@
-import type { RunJournalRecord, RunState } from "../protocol/types.ts";
+import type {
+  ContextEconomicsSummary,
+  RunJournalRecord,
+  RunState,
+} from "../protocol/types.ts";
 import type { PendingUserTurn } from "./app-client.ts";
 import {
   firstToolRecord,
@@ -190,6 +194,46 @@ function LiveHarnessPipelineBar({
   );
 }
 
+function formatContextEconomicsTooltip(econ: ContextEconomicsSummary): string {
+  const sysTok = Math.ceil(econ.systemContractChars / 4);
+  const specTok = Math.ceil(econ.specialistCapsuleChars / 4);
+  const treeTok = Math.ceil(econ.workspaceTreeChars / 4);
+  const chatTok = Math.ceil(econ.conversationChars / 4);
+  const toolTok = Math.ceil(econ.toolIOChars / 4);
+  const foldNote =
+    econ.foldedSavedChars > 0
+      ? ` · Saved ${Math.ceil(econ.foldedSavedChars / 4)}t across ${econ.coldFoldedRunCount} cold run(s)`
+      : "";
+  return `Context Budget (~${econ.estimatedTokens} est. tok | ${econ.cacheablePrefixTokens}t cache prefix): System ${sysTok}t · Specialists ${specTok}t · Tree ${treeTok}t · Chat ${chatTok}t · Tools ${toolTok}t${foldNote}`;
+}
+
+function ContextEconomicsPill({
+  econ,
+  anchor,
+  onInspect,
+}: {
+  readonly econ: ContextEconomicsSummary;
+  readonly anchor: RunJournalRecord | null;
+  readonly onInspect: (record: RunJournalRecord) => void;
+}) {
+  const savedTokens = Math.ceil(econ.foldedSavedChars / 4);
+  return (
+    <button
+      type="button"
+      className="harness-pill metrics"
+      data-testid="harness-context-economics"
+      title={formatContextEconomicsTooltip(econ)}
+      disabled={!anchor}
+      onClick={() => {
+        if (anchor) onInspect(anchor);
+      }}
+    >
+      📐 ~{econ.estimatedTokens.toLocaleString()} ctx
+      {savedTokens > 0 ? ` · -${savedTokens}t folded` : ""}
+    </button>
+  );
+}
+
 function HarnessTelemetryStrip({
   telemetry,
   onInspect,
@@ -252,6 +296,13 @@ function HarnessTelemetryStrip({
       >
         🧠 {telemetry.model}
       </button>
+      {telemetry.contextEconomics && (
+        <ContextEconomicsPill
+          econ={telemetry.contextEconomics}
+          anchor={anchor}
+          onInspect={onInspect}
+        />
+      )}
       {telemetry.totalTokens !== null && (
         <span
           className="harness-pill metrics"

@@ -1968,5 +1968,72 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             capturedSystemPrompt,
             /preview\/script\.js \[sha256:[0-9a-f]{8}\] \(js: fns: \[renderScatter, applyFilter\]\)/,
         );
+
+        // 3. Verify Prompt-Cache-Friendly ordering (Specialist Guidance precedes volatile OPFS Workspace Tree)
+        const specialistIdx = capturedSystemPrompt.indexOf("--- Active In-Browser Specialist Guidance ---");
+        const treeIdx = capturedSystemPrompt.indexOf("Current Committed OPFS Workspace Tree:");
+        assert.ok(specialistIdx > 0 && specialistIdx < treeIdx, "Specialist capsules must precede volatile OPFS tree for prefix caching");
+
+        // 4. Verify ContextEconomicsSummary checkpointing and cold-run folding savings
+        const journalAfterSig = await store.getJournal();
+        const routingCheckpoint = journalAfterSig.find((r) => r.runId === "run-sig-check" && r.payload.contextEconomics);
+        assert.ok(routingCheckpoint, "Expected contextEconomics on harness-routing CheckpointCommitted record");
+        const econ1 = routingCheckpoint!.payload.contextEconomics as Record<string, number>;
+        assert.ok(econ1.systemContractChars! > 100);
+        assert.ok(econ1.specialistCapsuleChars! > 100);
+        assert.ok(econ1.workspaceTreeChars! > 100);
+        assert.ok(econ1.cacheablePrefixTokens! >= Math.ceil((econ1.systemContractChars! + econ1.specialistCapsuleChars!) / 4));
+
+        // Simulate a cold run with large tool content and measure folded savings
+        const synthJournal = [
+            ...journalAfterSig,
+            {
+                ...journalAfterSig[0]!,
+                seq: 100,
+                runId: "run-cold-big",
+                type: "RunCreated" as const,
+                committedState: "created" as const,
+                payload: { prompt: "Write large file" },
+            },
+            {
+                ...journalAfterSig[0]!,
+                seq: 101,
+                runId: "run-cold-big",
+                type: "ToolIntentLogged" as const,
+                committedState: "awaiting_tool" as const,
+                payload: {
+                    toolCallId: "call_big",
+                    toolName: "workspace.write_file",
+                    args: { path: "preview/big.js", content: "x".repeat(600) },
+                },
+            },
+            {
+                ...journalAfterSig[0]!,
+                seq: 102,
+                runId: "run-cold-big",
+                type: "ToolResultCommitted" as const,
+                committedState: "inferring" as const,
+                payload: {
+                    toolCallId: "call_big",
+                    toolName: "workspace.write_file",
+                    outputText: "y".repeat(500),
+                },
+            },
+            {
+                ...journalAfterSig[0]!,
+                seq: 103,
+                runId: "run-hot-latest",
+                type: "RunCreated" as const,
+                committedState: "created" as const,
+                payload: { prompt: "Latest turn" },
+            },
+        ];
+        const coldEcon = ContextBuilder.measureContextEconomics(synthJournal, {
+            fileTree: await store.getFileTree(),
+            hotRunWindow: 1,
+        });
+        assert.equal(coldEcon.hotRunCount, 1);
+        assert.ok(coldEcon.coldFoldedRunCount >= 1);
+        assert.ok(coldEcon.foldedSavedChars > 800, `Expected >800 folded saved chars, got ${coldEcon.foldedSavedChars}`);
     });
 });

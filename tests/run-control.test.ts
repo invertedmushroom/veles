@@ -91,6 +91,20 @@ it("projects committed turns by session, associates child activity, and honors d
             configuredMode: "openai-decisions",
             specialistIds: ["data-script-compute", "diagram-design"],
           },
+          contextEconomics: {
+            systemContractChars: 420,
+            specialistCapsuleChars: 640,
+            workspaceTreeChars: 280,
+            conversationChars: 180,
+            toolIOChars: 520,
+            imageWeightChars: 0,
+            totalChars: 2040,
+            estimatedTokens: 510,
+            cacheablePrefixTokens: 265,
+            foldedSavedChars: 1200,
+            hotRunCount: 2,
+            coldFoldedRunCount: 1,
+          },
         },
       },
       {
@@ -127,6 +141,9 @@ it("projects committed turns by session, associates child activity, and honors d
     "diagram-design",
   ]);
   assert.equal(telemetry.totalTokens, 165);
+  assert.equal(telemetry.contextEconomics?.estimatedTokens, 510);
+  assert.equal(telemetry.contextEconomics?.cacheablePrefixTokens, 265);
+  assert.equal(telemetry.contextEconomics?.foldedSavedChars, 1200);
   assert.equal(telemetry.subagentRuns.length, 1);
   assert.equal(telemetry.subagentRuns[0]?.stateLabel, "Completed");
   assert.equal(telemetry.subagentRuns[0]?.totalTokens, 70);

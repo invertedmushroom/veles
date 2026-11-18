@@ -347,6 +347,21 @@ export type UiToWorkerRequestPayload =
       readonly runId: RunId;
     };
 
+export interface ContextEconomicsSummary {
+  readonly systemContractChars: number;
+  readonly specialistCapsuleChars: number;
+  readonly workspaceTreeChars: number;
+  readonly conversationChars: number;
+  readonly toolIOChars: number;
+  readonly imageWeightChars: number;
+  readonly totalChars: number;
+  readonly estimatedTokens: number;
+  readonly cacheablePrefixTokens: number;
+  readonly foldedSavedChars: number;
+  readonly hotRunCount: number;
+  readonly coldFoldedRunCount: number;
+}
+
 export interface UiToWorkerMessage {
   readonly channel: "veles:worker-port";
   readonly requestId: string;
