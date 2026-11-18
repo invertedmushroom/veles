@@ -623,6 +623,31 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
                     }),
                 } as Response;
             }
+            if (url.endsWith("/responses") && Array.isArray(body.input)) {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        output: [{ type: "image_generation_call", result: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }],
+                    }),
+                } as Response;
+            }
+            if (url.endsWith("/images/generations")) {
+                if ("response_format" in body) {
+                    return {
+                        ok: false,
+                        status: 400,
+                        text: async () => JSON.stringify({ error: { code: "unknown_parameter", message: "Unknown parameter: 'response_format'." } }),
+                    } as Response;
+                }
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        data: [{ b64_json: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }],
+                    }),
+                } as Response;
+            }
             return { ok: false, status: 500, json: async () => ({}) } as Response;
         }) as typeof globalThis.fetch;
 
@@ -744,6 +769,37 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             });
             assert.ok(searchRes.outputText.includes("[Offline Web Search Fallback]"));
             assert.equal(capturedRequests.length, countBeforeTools);
+
+            // 6. Verify image.transform in openai-dalle3 mode passes sourceDataUrl + clean in-place edit instruction to /responses, and image.generate retries without response_format on HTTP 400
+            activeServiceCfg = { ...activeServiceCfg, imageMode: "openai-dalle3" };
+            await store.writeWorkspaceFile("assets/horse.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+            const txRes = await tools.executeTool({
+                runId: "r-svc-2",
+                operationId: "op-tx-dalle",
+                toolName: "image.transform",
+                effectClass: "idempotent_write",
+                args: {
+                    sourcePath: "assets/horse.png",
+                    outputPath: "assets/horse-rainbow.png",
+                    prompt: "change the color of the subject to rainbow",
+                },
+            });
+            assert.match(txRes.outputText, /openai:responses\.image_generation\(edit\)/);
+            const editReq = capturedRequests.at(-1)!;
+            assert.equal(editReq.url, "https://api.openai.com/v1/responses");
+            const editInputText = JSON.stringify(editReq.body.input);
+            assert.match(editInputText, /Edit the attached source image in-place: change the color of the subject to rainbow/);
+            assert.doesNotMatch(editInputText, /flux-4b-lora/);
+            assert.doesNotMatch(editInputText, /\[source:/);
+
+            const genRetryRes = await tools.executeTool({
+                runId: "r-svc-2",
+                operationId: "op-gen-retry",
+                toolName: "image.generate",
+                effectClass: "idempotent_write",
+                args: { outputPath: "assets/gen.png", prompt: "a brown horse" },
+            });
+            assert.match(genRetryRes.outputText, /openai:dall-e-3/);
         } finally {
             globalThis.fetch = originalFetch;
         }

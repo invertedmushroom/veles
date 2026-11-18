@@ -21,7 +21,7 @@ import type {
   WebSearchServiceMode,
 } from "../protocol/types.ts";
 import type { AgentManager, AgentSession } from "./agent-session.ts";
-import { base64ToBytes } from "./blobs.ts";
+import { base64ToBytes, bytesToBase64 } from "./blobs.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
 import type {
   ToolExecutionAdapter,
@@ -607,6 +607,26 @@ async function extractOpenAIErrorDetail(
   }
 }
 
+async function extractImageB64FromGenerationResponse(
+  resp: Response,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const data = (await resp.json()) as {
+    data?: Array<{ b64_json?: string; url?: string }>;
+  };
+  const first = data.data?.[0];
+  if (typeof first?.b64_json === "string" && first.b64_json.length > 0) {
+    return first.b64_json;
+  }
+  if (typeof first?.url === "string" && first.url.startsWith("http")) {
+    const imgResp = await globalThis.fetch(first.url, { signal });
+    if (imgResp.ok && typeof imgResp.arrayBuffer === "function") {
+      return bytesToBase64(new Uint8Array(await imgResp.arrayBuffer()));
+    }
+  }
+  return null;
+}
+
 async function requestOpenAIImageB64(
   endpoint: string,
   apiKey: string,
@@ -615,7 +635,7 @@ async function requestOpenAIImageB64(
   label: string,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  const resp = await globalThis.fetch(endpoint, {
+  let resp = await globalThis.fetch(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -624,15 +644,23 @@ async function requestOpenAIImageB64(
     body: JSON.stringify(body),
     signal,
   });
+  if (!resp.ok && resp.status === 400 && "response_format" in body) {
+    const { response_format: _omitted, ...bodyWithoutFormat } = body;
+    resp = await globalThis.fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(bodyWithoutFormat),
+      signal,
+    });
+  }
   if (!resp.ok) {
     diagnostics.push(`${label}=${await extractOpenAIErrorDetail(resp)}`);
     return null;
   }
-  const data = (await resp.json()) as {
-    data?: Array<{ b64_json?: string }>;
-  };
-  const b64 = data.data?.[0]?.b64_json;
-  return typeof b64 === "string" && b64.length > 0 ? b64 : null;
+  return extractImageB64FromGenerationResponse(resp, signal);
 }
 
 async function requestResponsesImageGenerationB64(
@@ -647,12 +675,15 @@ async function requestResponsesImageGenerationB64(
   const isRasterSource =
     typeof sourceDataUrl === "string" &&
     /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(sourceDataUrl);
+  const editInstruction =
+    `Edit the attached source image in-place: ${prompt}. ` +
+    `Preserve the exact original background, composition, lighting, camera angle, and color/monochrome palette of everything outside the requested change.`;
   const input = isRasterSource
     ? [
         {
           role: "user",
           content: [
-            { type: "input_text", text: prompt },
+            { type: "input_text", text: editInstruction },
             { type: "input_image", image_url: sourceDataUrl },
           ],
         },
@@ -787,11 +818,20 @@ async function requestChatSvgIllustration(
   }
 }
 
+function formatCleanOpenAIImagePrompt(rawPrompt: string, style?: string): string {
+  const stripped = rawPrompt.replace(/\s*\[source:[^\]]+\]\s*$/i, "").trim();
+  const customStyle =
+    style && style !== "game-asset" && style !== "flux-4b-lora"
+      ? style.trim()
+      : "";
+  return customStyle ? `${stripped} (${customStyle})` : stripped;
+}
+
 async function tryOpenAIRasterEndpoints(
   baseUrl: string,
   apiKey: string,
   model: string,
-  effectivePrompt: string,
+  cleanPrompt: string,
   sourceDataUrl: string | undefined,
   diagnostics: string[],
   imageMode: ImageServiceMode,
@@ -801,18 +841,28 @@ async function tryOpenAIRasterEndpoints(
     return null;
   }
   const genUrl = `${baseUrl}/images/generations`;
-  if (imageMode === "openai-auto" && sourceDataUrl) {
+  if (sourceDataUrl) {
     const edited = await requestResponsesImageGenerationB64(
       baseUrl,
       apiKey,
       model,
-      effectivePrompt,
+      cleanPrompt,
       sourceDataUrl,
       diagnostics,
       signal,
     );
     if (edited) return { b64: edited, via: "openai:responses.image_generation(edit)" };
   }
+  const effectivePrompt = sourceDataUrl
+    ? await synthesizeTransformPromptViaVision(
+        baseUrl,
+        apiKey,
+        model,
+        cleanPrompt,
+        sourceDataUrl,
+        signal,
+      )
+    : cleanPrompt;
   const dalle3 = await requestOpenAIImageB64(
     genUrl,
     apiKey,
@@ -827,8 +877,8 @@ async function tryOpenAIRasterEndpoints(
     "dall-e-3",
     signal,
   );
-  if (dalle3 || imageMode === "openai-dalle3") {
-    return dalle3 ? { b64: dalle3, via: "openai:dall-e-3" } : null;
+  if (dalle3) {
+    return { b64: dalle3, via: "openai:dall-e-3" };
   }
 
   return tryOpenAIGptAndResponsesImage(
@@ -905,23 +955,16 @@ export function createOpenAIImageProvider(
       const baseUrl = cfg.baseUrl.replace(/\/+$/, "");
       const diagnostics: string[] = [];
       try {
-        const basePrompt = `${params.prompt} (${params.style ?? "game-asset"})`;
-        const effectivePrompt = params.sourceDataUrl
-          ? await synthesizeTransformPromptViaVision(
-              baseUrl,
-              cfg.apiKey,
-              cfg.model,
-              basePrompt,
-              params.sourceDataUrl,
-              params.signal,
-            )
-          : basePrompt;
+        const cleanPrompt = formatCleanOpenAIImagePrompt(
+          params.prompt,
+          params.style,
+        );
 
         const raster = await tryOpenAIRasterEndpoints(
           baseUrl,
           cfg.apiKey,
           cfg.model,
-          effectivePrompt,
+          cleanPrompt,
           params.sourceDataUrl,
           diagnostics,
           imageMode,
@@ -939,7 +982,7 @@ export function createOpenAIImageProvider(
           baseUrl,
           cfg.apiKey,
           cfg.model,
-          effectivePrompt,
+          cleanPrompt,
           params.sourceDataUrl,
           params.signal,
         );
