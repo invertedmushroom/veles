@@ -346,6 +346,7 @@ export type UiToWorkerRequestPayload =
   | {
       readonly type: "DELETE_RUN";
       readonly runId: RunId;
+      readonly revertFiles?: boolean;
     };
 
 export interface ContextEconomicsSummary {

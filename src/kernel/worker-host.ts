@@ -459,7 +459,9 @@ export class KernelWorkerHost {
       return this.okSnapshotResponse(requestId);
     }
     if (req.type === "DELETE_RUN") {
-      await this.store.deleteRun(req.runId);
+      await this.store.deleteRun(req.runId, {
+        revertFiles: req.revertFiles === true,
+      });
       await this.agentManager.recoverSessionsFromJournal();
       return this.okSnapshotResponse(requestId);
     }

@@ -707,7 +707,7 @@ function CenterRunStreamPane({
   readonly onSubmitPrompt: () => void;
   readonly onSwitchChat: (sessionId: string, title?: string) => void;
   readonly onCreateChat: () => void;
-  readonly onDeleteRun: (runId: string) => void;
+  readonly onDeleteRun: (runId: string, revertFiles?: boolean) => void;
   readonly onApprove: (approved: boolean) => void;
   readonly onResolveUncertain: (
     res: "mark_succeeded" | "retry_anyway" | "cancel_run",
@@ -1503,8 +1503,8 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
               .switchChatSession(chatId, `Chat ${topChatCount}`)
               .catch(() => {});
           }}
-          onDeleteRun={(runId) => {
-            void client.deleteChatRun(runId).catch(() => {});
+          onDeleteRun={(runId, revertFiles) => {
+            void client.deleteChatRun(runId, { revertFiles }).catch(() => {});
           }}
           onApprove={(approved) => {
             if (snap?.activeRunId) {

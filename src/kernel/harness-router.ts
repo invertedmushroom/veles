@@ -60,7 +60,7 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
             "- Organize multi-file apps/games under `preview/index.html`, `preview/style.css`, and `preview/script.js` (ensure `<link href=\"style.css\">` and `<script src=\"script.js\">` match your saved file paths).",
             "- Always reference workspace images by their exact workspace path (e.g. `<img src=\"assets/horse.png\">`) in both HTML and JS.",
             "- Deliver working gameplay for the requested genre, with visible state and usable controls; implement requested mechanics rather than placeholder gameLoop/render stubs.",
-            "- Use `requestAnimationFrame` with delta-time clamping for games, attach DOM listeners safely, and persist high scores or settings via `window.veles.kv.get(k)` / `window.veles.kv.set(k, v)` (never `localStorage`).",
+            "- Use `requestAnimationFrame` with delta-time clamping for games, pause or stop the loop on game-over (resetting position/velocity on restart), and persist high scores or settings via `window.veles.kv.get(k)` / `window.veles.kv.set(k, v)` (never `localStorage`).",
         ].join("\n"),
     },
     {
@@ -371,9 +371,9 @@ function resolveDecisionEndpointUrl(rawUrl: string): string {
 export function createDecisionClassifierAdapter(
     getConfig: () =>
         | {
-              readonly decision?: DecisionServiceConfigSpec;
-              readonly chatApiKey?: string;
-          }
+            readonly decision?: DecisionServiceConfigSpec;
+            readonly chatApiKey?: string;
+        }
         | undefined,
 ): OptionalClassifierAdapter {
     const unreachableEndpoints = new Set<string>();

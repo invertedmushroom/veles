@@ -291,6 +291,54 @@ function findLineTrimmedMatchRange(
     : null;
 }
 
+function scanCollapsedLineSpan(
+  contentLines: readonly string[],
+  startLine: number,
+  collapsedTarget: string,
+): number {
+  const firstNorm = contentLines[startLine]!.replace(/\s+/g, " ").trim();
+  if (!firstNorm || !collapsedTarget.startsWith(firstNorm)) return -1;
+  let acc = "";
+  const maxEnd = Math.min(contentLines.length - 1, startLine + 40);
+  for (let endLine = startLine; endLine <= maxEnd; endLine++) {
+    const seg = contentLines[endLine]!.replace(/\s+/g, " ").trim();
+    if (seg) acc = acc ? `${acc} ${seg}` : seg;
+    if (acc === collapsedTarget) return endLine;
+    if (acc.length >= collapsedTarget.length || !collapsedTarget.startsWith(acc)) {
+      break;
+    }
+  }
+  return -1;
+}
+
+function findCollapsedWhitespaceMatchRange(
+  content: string,
+  target: string,
+): { readonly start: number; readonly end: number; readonly matchCount: number } | null {
+  const collapsedTarget = target.replace(/\s+/g, " ").trim();
+  if (!collapsedTarget) return null;
+  const contentLines = content.split("\n");
+  const lineOffsets: number[] = [];
+  let offset = 0;
+  for (const line of contentLines) {
+    lineOffsets.push(offset);
+    offset += line.length + 1;
+  }
+  let firstStart = -1;
+  let firstEnd = -1;
+  let matchCount = 0;
+  for (let startLine = 0; startLine < contentLines.length; startLine++) {
+    const endLine = scanCollapsedLineSpan(contentLines, startLine, collapsedTarget);
+    if (endLine === -1) continue;
+    matchCount += 1;
+    if (firstStart === -1) {
+      firstStart = lineOffsets[startLine]!;
+      firstEnd = lineOffsets[endLine]! + contentLines[endLine]!.length;
+    }
+  }
+  return matchCount > 0 ? { start: firstStart, end: firstEnd, matchCount } : null;
+}
+
 function applySingleFileEdit(
   content: string,
   edit: WorkspaceFileEditOperation,
@@ -316,21 +364,23 @@ function applySingleFileEdit(
     }
     return content.split(normTarget).join(normReplacement);
   }
-  const trimmedMatch = findLineTrimmedMatchRange(content, normTarget);
-  if (!trimmedMatch) {
+  const fuzzyMatch =
+    findLineTrimmedMatchRange(content, normTarget) ??
+    findCollapsedWhitespaceMatchRange(content, normTarget);
+  if (!fuzzyMatch) {
     throw new Error(
       `ERR_EDIT_TARGET_NOT_FOUND: edit #${index + 1} target block not found in '${safePath}'; call workspace.read_file to verify exact contents`,
     );
   }
-  if (trimmedMatch.matchCount > 1) {
+  if (fuzzyMatch.matchCount > 1) {
     throw new Error(
-      `ERR_EDIT_AMBIGUOUS_TARGET: edit #${index + 1} target matched ${trimmedMatch.matchCount} line-trimmed locations in '${safePath}'; include more surrounding context lines`,
+      `ERR_EDIT_AMBIGUOUS_TARGET: edit #${index + 1} target matched ${fuzzyMatch.matchCount} line-trimmed locations in '${safePath}'; include more surrounding context lines`,
     );
   }
   return (
-    content.slice(0, trimmedMatch.start) +
+    content.slice(0, fuzzyMatch.start) +
     normReplacement +
-    content.slice(trimmedMatch.end)
+    content.slice(fuzzyMatch.end)
   );
 }
 

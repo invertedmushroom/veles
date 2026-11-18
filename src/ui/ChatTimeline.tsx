@@ -441,6 +441,28 @@ function RunEntry({
   return null;
 }
 
+const FILE_MUTATING_TOOLS = new Set([
+  "workspace.write_file",
+  "workspace.edit_file",
+  "workspace.delete_file",
+  "workspace.run_script",
+  "image.generate",
+  "image.transform",
+]);
+
+function runHasReversibleFileChanges(records: readonly RunJournalRecord[]): boolean {
+  return records.some((r) => {
+    if (r.type === "ToolResultCommitted") {
+      const obs = r.payload.observedFileHashes;
+      return typeof obs === "object" && obs !== null && Object.keys(obs).length > 0;
+    }
+    return (
+      r.type === "ToolIntentLogged" &&
+      FILE_MUTATING_TOOLS.has(String(r.payload.toolName ?? ""))
+    );
+  });
+}
+
 function RunConversation({
   run,
   isBusy,
@@ -449,24 +471,39 @@ function RunConversation({
 }: {
   readonly run: ChatRun;
   readonly isBusy: boolean;
-  readonly onDelete: (runId: string) => void;
+  readonly onDelete: (runId: string, revertFiles?: boolean) => void;
   readonly onInspect: (record: RunJournalRecord) => void;
 }) {
   const telemetry = projectRunTelemetry(run);
+  const hasFileChanges = runHasReversibleFileChanges(run.records);
   return (
     <article className="chat-run" data-run-id={run.runId}>
       <div className="msg-card user">
         <div className="msg-meta">
           <span>YOU</span>
-          <button
-            className="wb-btn turn-delete"
-            disabled={isBusy}
-            type="button"
-            title="Delete this conversation turn; keep workspace files"
-            onClick={() => onDelete(run.runId)}
-          >
-            ✕ Delete Turn
-          </button>
+          <div style={{ display: "inline-flex", gap: 6 }}>
+            {hasFileChanges && (
+              <button
+                className="wb-btn turn-delete"
+                data-testid="turn-revert-files"
+                disabled={isBusy}
+                type="button"
+                title="Revert workspace files modified by this turn and delete the turn"
+                onClick={() => onDelete(run.runId, true)}
+              >
+                ↺ Revert Files & Turn
+              </button>
+            )}
+            <button
+              className="wb-btn turn-delete"
+              disabled={isBusy}
+              type="button"
+              title="Delete this conversation turn; keep workspace files"
+              onClick={() => onDelete(run.runId, false)}
+            >
+              ✕ Delete Turn
+            </button>
+          </div>
         </div>
         <div className="chat-content">{run.prompt}</div>
       </div>
@@ -527,7 +564,7 @@ export function ChatTimeline({
   readonly sessionId: string;
   readonly pending: PendingUserTurn | null;
   readonly isBusy: boolean;
-  readonly onDelete: (runId: string) => void;
+  readonly onDelete: (runId: string, revertFiles?: boolean) => void;
   readonly onInspect: (record: RunJournalRecord) => void;
 }) {
   const runs = projectChatRuns(journal, sessionId);

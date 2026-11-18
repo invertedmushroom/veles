@@ -342,12 +342,16 @@ export class VelesAppClient {
     return this.applySnapshotFromResponse(res);
   }
 
-  public async deleteChatRun(runId: RunId): Promise<WorkspaceStateSnapshot> {
+  public async deleteChatRun(
+    runId: RunId,
+    options?: { readonly revertFiles?: boolean },
+  ): Promise<WorkspaceStateSnapshot> {
     this.streamingDraftText = "";
     this.lastError = null;
     const res = await this.sendRequest({
       type: "DELETE_RUN",
       runId,
+      ...(options?.revertFiles ? { revertFiles: true } : {}),
     });
     return this.applySnapshotFromResponse(res);
   }

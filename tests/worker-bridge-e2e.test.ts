@@ -726,8 +726,89 @@ describe("SYS-UI & SYS-KERNEL Worker MessagePort Bridge, Release Journey, & All 
       assert.equal(afterDelete.messages.length, 2);
       assert.equal(afterDelete.messages[0]?.runId, "run-chat2-2");
       assert.equal(afterDelete.messages[0]?.content, "Second turn in Chat 2");
-      // Workspace files are never touched when deleting a chat turn
+      // Workspace files are never touched when deleting a chat turn without revertFiles
       assert.equal(afterDelete.files["preview/index.html"], "<h1>Shared File</h1>");
+
+      // Verify deleteChatRun(..., { revertFiles: true }) restores files modified by a turn back to pre-turn SHA-256
+      await store.appendEvent({
+        eventId: "ev-revert-1",
+        runId: "run-file-edit",
+        type: "RunCreated",
+        nextState: "created",
+        payload: {
+          prompt: "Overwrite index.html and add temp.txt",
+          sessionId: "chat-2",
+          preRunFileTree: await store.getFileTree(),
+        },
+      });
+      await store.appendEvent({
+        eventId: "ev-revert-2",
+        runId: "run-file-edit",
+        type: "RunPreparing",
+        nextState: "preparing",
+        payload: {},
+      });
+      await store.appendEvent({
+        eventId: "ev-revert-3",
+        runId: "run-file-edit",
+        type: "CheckpointCommitted",
+        nextState: "inferring",
+        payload: {},
+      });
+      await store.appendEvent({
+        eventId: "ev-revert-4",
+        runId: "run-file-edit",
+        type: "ToolIntentLogged",
+        nextState: "awaiting_tool",
+        relatedOperationId: "op-rev-1",
+        payload: {
+          toolCallId: "tc-rev-1",
+          toolName: "workspace.write_file",
+          args: { path: "preview/index.html", content: "<h1>Modified in turn</h1>" },
+        },
+      });
+      await store.appendEvent({
+        eventId: "ev-revert-5",
+        runId: "run-file-edit",
+        type: "ToolDispatched",
+        nextState: "executing_tool",
+        relatedOperationId: "op-rev-1",
+        payload: { toolCallId: "tc-rev-1", toolName: "workspace.write_file" },
+      });
+      await store.appendEvent({
+        eventId: "ev-revert-6",
+        runId: "run-file-edit",
+        type: "ToolResultCommitted",
+        nextState: "inferring",
+        relatedOperationId: "op-rev-1",
+        payload: {
+          toolCallId: "tc-rev-1",
+          toolName: "workspace.write_file",
+          outputText: "Updated",
+          observedFileHashes: {
+            "preview/index.html": await store.computeBlobHashForPreview("<h1>Modified in turn</h1>"),
+            "preview/new-temp.txt": await store.computeBlobHashForPreview("temp"),
+          },
+        },
+        fileUpdates: {
+          "preview/index.html": "<h1>Modified in turn</h1>",
+          "preview/new-temp.txt": "temp",
+        },
+      });
+      await store.appendEvent({
+        eventId: "ev-revert-7",
+        runId: "run-file-edit",
+        type: "RunCompleted",
+        nextState: "completed",
+        payload: { assistantText: "Modified files", sessionId: "chat-2" },
+      });
+      const beforeRevert = await client.refreshSnapshot();
+      assert.equal(beforeRevert.files["preview/index.html"], "<h1>Modified in turn</h1>");
+      assert.equal(beforeRevert.files["preview/new-temp.txt"], "temp");
+
+      const afterRevert = await client.deleteChatRun("run-file-edit", { revertFiles: true });
+      assert.equal(afterRevert.files["preview/index.html"], "<h1>Shared File</h1>");
+      assert.equal(afterRevert.files["preview/new-temp.txt"], undefined);
 
       // 6. Export and re-import bundle to verify tombstone record preserves monotonic seq
       const bundle = await client.exportWorkspace();

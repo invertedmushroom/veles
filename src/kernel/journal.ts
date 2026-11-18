@@ -183,6 +183,132 @@ export class InMemoryJournalBackend implements JournalStorageBackend {
   }
 }
 
+function extractIntentTargetPath(payload: Record<string, unknown>): string | null {
+  const args =
+    typeof payload.args === "object" && payload.args !== null
+      ? (payload.args as Record<string, unknown>)
+      : null;
+  if (!args) return null;
+  for (const key of ["path", "outputPath", "saveToPath", "saveResultToPath"]) {
+    if (typeof args[key] === "string" && args[key].trim()) {
+      return normalizeSafeWorkspacePath(args[key]);
+    }
+  }
+  return null;
+}
+
+function addObservedPathsToSet(
+  observed: unknown,
+  targetSet: Set<string>,
+): void {
+  if (typeof observed !== "object" || observed === null) return;
+  for (const [p, h] of Object.entries(observed as Record<string, unknown>)) {
+    if (typeof h === "string") targetSet.add(p);
+  }
+}
+
+function collectRunTouchedPaths(
+  journal: readonly RunJournalRecord[],
+  targetRunId: RunId,
+): Set<string> {
+  const targetRuns = new Set<RunId>([targetRunId]);
+  for (const rec of journal) {
+    if (
+      rec.type === "RunCreated" &&
+      typeof rec.payload.parentRunId === "string" &&
+      targetRuns.has(rec.payload.parentRunId)
+    ) {
+      targetRuns.add(rec.runId);
+    }
+  }
+  const touched = new Set<string>();
+  for (const rec of journal) {
+    if (!targetRuns.has(rec.runId)) continue;
+    addObservedPathsToSet(rec.payload.observedFileHashes, touched);
+    const intentPath = extractIntentTargetPath(rec.payload);
+    if (intentPath) touched.add(intentPath);
+  }
+  return touched;
+}
+
+function applyRecordToPriorHashes(
+  rec: RunJournalRecord,
+  prior: Record<string, Sha256Hex>,
+): void {
+  if (
+    rec.type === "CheckpointCommitted" &&
+    typeof rec.payload.uploadedPath === "string" &&
+    typeof rec.payload.sha256 === "string"
+  ) {
+    prior[rec.payload.uploadedPath] = rec.payload.sha256;
+  }
+  if (rec.type === "ToolResultCommitted") {
+    const obs = rec.payload.observedFileHashes;
+    if (typeof obs === "object" && obs !== null) {
+      for (const [p, h] of Object.entries(obs as Record<string, unknown>)) {
+        if (typeof h === "string") prior[p] = h;
+      }
+    }
+  }
+  if (
+    rec.type === "ToolIntentLogged" &&
+    rec.payload.toolName === "workspace.delete_file"
+  ) {
+    const delPath = extractIntentTargetPath(rec.payload);
+    if (delPath) delete prior[delPath];
+  }
+}
+
+function buildPriorFileHashes(
+  journal: readonly RunJournalRecord[],
+  createdIdx: number,
+): Record<string, Sha256Hex> {
+  const deletedRuns = new Set<string>();
+  for (const rec of journal) {
+    if (typeof rec.payload.deletedRunId === "string") {
+      deletedRuns.add(rec.payload.deletedRunId);
+    }
+  }
+  const prior: Record<string, Sha256Hex> = {};
+  for (let i = 0; i < createdIdx; i++) {
+    const rec = journal[i]!;
+    if (!deletedRuns.has(rec.runId)) {
+      applyRecordToPriorHashes(rec, prior);
+    }
+  }
+  const preTree = journal[createdIdx]?.payload.preRunFileTree;
+  if (typeof preTree === "object" && preTree !== null) {
+    for (const [p, h] of Object.entries(preTree as Record<string, unknown>)) {
+      if (typeof h === "string") prior[p] = h;
+    }
+  }
+  return prior;
+}
+
+function computeRevertedFileTreeForRun(
+  currentTree: Record<string, Sha256Hex>,
+  journal: readonly RunJournalRecord[],
+  targetRunId: RunId,
+): { readonly tree: Record<string, Sha256Hex>; readonly revertedPaths: string[] } {
+  const createdIdx = journal.findIndex(
+    (r) => r.runId === targetRunId && r.type === "RunCreated",
+  );
+  if (createdIdx === -1) {
+    return { tree: currentTree, revertedPaths: [] };
+  }
+  const touched = collectRunTouchedPaths(journal, targetRunId);
+  const prior = buildPriorFileHashes(journal, createdIdx);
+  const nextTree: Record<string, Sha256Hex> = { ...currentTree };
+  for (const path of touched) {
+    if (prior[path] !== undefined) {
+      nextTree[path] = prior[path]!;
+    } else {
+      delete nextTree[path];
+    }
+  }
+  return { tree: nextTree, revertedPaths: Array.from(touched).sort() };
+}
+
 export class WorkspaceKernelStore {
   private readonly commitListeners = new Set<(record: RunJournalRecord) => void>();
 
@@ -473,9 +599,13 @@ export class WorkspaceKernelStore {
 
   /**
    * Appends a tombstone journal record deleting a chat turn (`runId`) from
-   * `ContextBuilder` message reconstruction without modifying any workspace files.
+   * `ContextBuilder` message reconstruction, and optionally reverts any workspace
+   * files created or modified by `runId` back to their pre-turn SHA-256 blobs.
    */
-  public async deleteRun(runId: RunId): Promise<void> {
+  public async deleteRun(
+    runId: RunId,
+    options?: { readonly revertFiles?: boolean },
+  ): Promise<void> {
     this.assertLeaderWriteAuthority();
     return this.enqueueCommit(async () => {
       const wsId = this.activeWorkspaceId;
@@ -484,7 +614,13 @@ export class WorkspaceKernelStore {
       if (meta.activeRunId === runId) {
         await this.assertNoActiveInFlightRun();
       }
-      const tree = await this.journalBackend.getFileTree(wsId);
+      const currentTree = await this.journalBackend.getFileTree(wsId);
+      const journal = options?.revertFiles
+        ? await this.journalBackend.getJournalRecords(wsId)
+        : [];
+      const { tree, revertedPaths } = options?.revertFiles
+        ? computeRevertedFileTreeForRun(currentTree, journal, runId)
+        : { tree: currentTree, revertedPaths: [] as string[] };
       const nextSeq = meta.headSeq + 1;
       const now = Date.now();
       const isClearingActive = meta.activeRunId === runId;
@@ -502,6 +638,7 @@ export class WorkspaceKernelStore {
           : (meta.runState ?? "completed"),
         payload: {
           deletedRunId: runId,
+          ...(revertedPaths.length > 0 ? { revertedFiles: revertedPaths } : {}),
         },
       };
       const nextMeta: WorkspaceMetadata = {

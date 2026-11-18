@@ -1446,7 +1446,37 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         assert.ok(afterSingle.includes("const bins = Number(window.veles.kv.get('bins', 12)); // $& literal"));
         await store.writeWorkspaceFile("preview/app.js", afterSingle);
 
-        // 2. Indentation-tolerant line match & multi-edit batch
+        // 2. Indentation-tolerant line match, single-line collapsed multi-line match (snake_e.json), & multi-edit batch
+        await store.writeWorkspaceFile(
+            "preview/snake.js",
+            [
+                "if (this.x >= canvas.width) {",
+                "    this.x = 0;",
+                "}",
+                "",
+                "if (this.y >= canvas.height) {",
+                "    this.y = 0;",
+                "}",
+            ].join("\n"),
+        );
+        const collapsedSnakeEdit = await tools.executeTool({
+            runId: "r-edit-snake",
+            operationId: "op-edit-snake",
+            toolName: "workspace.edit_file",
+            effectClass: "idempotent_write",
+            args: {
+                path: "preview/snake.js",
+                target: "if (this.x >= canvas.width) { this.x = 0; } if (this.y >= canvas.height) { this.y = 0; }",
+                replacement: "if (this.x >= canvas.width || this.y >= canvas.height) {\n    this.endGame();\n}",
+            },
+        });
+        assert.ok(
+            String(collapsedSnakeEdit.fileUpdates?.["preview/snake.js"]).includes(
+                "this.endGame();",
+            ),
+            "Single-line whitespace-collapsed target must match multi-line span in workspace.edit_file",
+        );
+
         const batchEdit = await tools.executeTool({
             runId: "r-edit-2",
             operationId: "op-edit-2",
@@ -2209,6 +2239,149 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         assert.equal(coldEcon.hotRunCount, 1);
         assert.ok(coldEcon.coldFoldedRunCount >= 1);
         assert.ok(coldEcon.foldedSavedChars > 800, `Expected >800 folded saved chars, got ${coldEcon.foldedSavedChars}`);
+
+        // 5. Verify Tier-0 Active Context Curation: intra-hot-run superseded file & resolved ToolError folding + outcome-aware hot window
+        const snakeCode = "const snake = 1;\n".repeat(250);
+        const curatedJournal: RunJournalRecord[] = [
+            {
+                ...journalAfterSig[0]!,
+                seq: 201,
+                runId: "run-good-1",
+                type: "RunCreated",
+                committedState: "created",
+                payload: { prompt: "Create snake game" },
+            },
+            {
+                ...journalAfterSig[0]!,
+                seq: 202,
+                runId: "run-good-1",
+                type: "ToolIntentLogged",
+                committedState: "awaiting_tool",
+                payload: {
+                    toolCallId: "c-write-v1",
+                    toolName: "workspace.write_file",
+                    args: { path: "preview/script.js", content: snakeCode },
+                },
+            },
+            {
+                ...journalAfterSig[0]!,
+                seq: 203,
+                runId: "run-good-1",
+                type: "ToolResultCommitted",
+                committedState: "inferring",
+                payload: {
+                    toolCallId: "c-write-v1",
+                    toolName: "workspace.write_file",
+                    outputText: "Updated preview/script.js",
+                },
+            },
+            {
+                ...journalAfterSig[0]!,
+                seq: 204,
+                runId: "run-err-2",
+                type: "RunCreated",
+                committedState: "created",
+                payload: { prompt: "Failed edit attempt" },
+            },
+            {
+                ...journalAfterSig[0]!,
+                seq: 205,
+                runId: "run-err-2",
+                type: "ToolIntentLogged",
+                committedState: "awaiting_tool",
+                payload: {
+                    toolCallId: "c-err-edit",
+                    toolName: "workspace.edit_file",
+                    args: {
+                        path: "preview/script.js",
+                        edits: [{ target: "missing".repeat(30), replacement: "noop" }],
+                    },
+                },
+            },
+            {
+                ...journalAfterSig[0]!,
+                seq: 206,
+                runId: "run-err-2",
+                type: "ToolResultCommitted",
+                committedState: "inferring",
+                payload: {
+                    toolCallId: "c-err-edit",
+                    toolName: "workspace.edit_file",
+                    outputText: "ToolError (workspace.edit_file): ERR_EDIT_TARGET_NOT_FOUND: edit #1 target block not found in 'preview/script.js'",
+                },
+            },
+            {
+                ...journalAfterSig[0]!,
+                seq: 207,
+                runId: "run-active-3",
+                type: "RunCreated",
+                committedState: "created",
+                payload: { prompt: "Read and edit snake" },
+            },
+            {
+                ...journalAfterSig[0]!,
+                seq: 208,
+                runId: "run-active-3",
+                type: "ToolIntentLogged",
+                committedState: "awaiting_tool",
+                payload: {
+                    toolCallId: "c-read-v1",
+                    toolName: "workspace.read_file",
+                    args: { path: "preview/script.js" },
+                },
+            },
+            {
+                ...journalAfterSig[0]!,
+                seq: 209,
+                runId: "run-active-3",
+                type: "ToolResultCommitted",
+                committedState: "inferring",
+                payload: {
+                    toolCallId: "c-read-v1",
+                    toolName: "workspace.read_file",
+                    outputText: snakeCode,
+                },
+            },
+            {
+                ...journalAfterSig[0]!,
+                seq: 210,
+                runId: "run-active-3",
+                type: "ToolIntentLogged",
+                committedState: "awaiting_tool",
+                payload: {
+                    toolCallId: "c-edit-ok",
+                    toolName: "workspace.edit_file",
+                    args: {
+                        path: "preview/script.js",
+                        target: "const snake = 1;",
+                        replacement: "const snake = 2;",
+                    },
+                },
+            },
+            {
+                ...journalAfterSig[0]!,
+                seq: 211,
+                runId: "run-active-3",
+                type: "ToolResultCommitted",
+                committedState: "inferring",
+                payload: {
+                    toolCallId: "c-edit-ok",
+                    toolName: "workspace.edit_file",
+                    outputText: "Edited preview/script.js (1 edit applied)",
+                },
+            },
+        ];
+        const curated = ContextBuilder.buildContext(curatedJournal, {
+            hotRunWindow: 2,
+        });
+        assert.ok(
+            curated.economics.foldedSavedChars > 7_000,
+            `Expected superseded write_file + read_file + resolved ToolError to save >7000 chars, got ${curated.economics.foldedSavedChars}`,
+        );
+        const resolvedErrMsg = curated.messages.find(
+            (m) => m.role === "tool" && m.toolCallId === "c-err-edit",
+        );
+        assert.ok(resolvedErrMsg?.content.includes("[resolved in later step]"));
     });
 
     it("supports Code Mode (Programmatic Tool Calling) in workspace.run_script with listFiles, searchFiles, editFile, and SSRF-guarded fetchUrl", async () => {
