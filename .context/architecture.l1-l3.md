@@ -22,8 +22,9 @@ Worker `MessagePort` host, Worker entrypoint, and UI client (`KernelWorkerHost` 
 `bootBrowserKernelWorker` + `VelesAppClient`), the PWA & device session controller
 (`usePwaDeviceSession`), and the chat-and-inspector workbench UI
 (`WorkbenchLayout` + `VelesWorkbenchApp` + `main.tsx`).
-The Node application suites and run-control regressions pass (63 tests), alongside 14
-Chromium tests across the workbench and boundary suites (12 offline plus live OpenAI and TypeSafe).
+The Node application suites and run-control regressions pass (70 tests), alongside 12
+offline Chromium tests across the workbench and boundary suites. Live OpenAI and TypeSafe
+cases retain prior baseline evidence and are excluded from offline checks.
 
 ```sh
 rtk proxy uv run --locked python .autoresearch/prepare_and_eval.py --check-only
@@ -66,6 +67,7 @@ retains raw output. This harness flow is separate from application verification.
 - **SEC-INV-02:** The gateway owns no durable workspace/conversation store.
 - **Data coupling:** UI accesses durable stores through typed kernel ports.
 - **Run telemetry:** Elapsed time starts at committed `RunCreated`; per-request usage checkpoints survive approval pauses and Worker restarts. Completion sums those checkpoints with the final request's usage.
+- **Workspace context:** Structural summaries are bounded, runtime-owned hash caches are disposable, and folding telemetry describes retained serialized messages; see `DL-0008` and [kernel contract](subsystems/browser-kernel.md).
 - **Preview repair:** Each checkbox activation permits one repair. The mounted generation and workspace file hashes identify the rendered revision independently of journal-only head advancement.
 - **Classifier deadline & routing provenance:** Routing falls back at its deadline even when the optional adapter ignores cancellation; each inference round checkpoints credential-free `harnessRouting` metadata (`source`, `specialistIds` $\le 2$, `configuredMode`, `fallbackReason?`) without granting tool authority (`DL-0006`).
 - **Explicit authority:** Session and run records preserve explicit unrestricted-tool authority, including denial, through Worker updates and recovery.

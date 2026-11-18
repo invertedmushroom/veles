@@ -82,5 +82,17 @@
     "canonical_evidence": "tests/run-control.test.ts; tests/browser/workbench-ui.spec.ts",
     "decision_status": "accepted",
     "verification_status": "63 Node tests and 13 Chromium tests including live OpenAI/TypeSafe; production build and static architecture checks. Run-control and UI regression tests verify Stop, delegation, archive restore, mobile navigation and iframe preservation."
+  },
+  {
+    "lore_id": "DL-0008",
+    "subsystem": "SYS-KERNEL",
+    "quality_tradeoff": "Bounded prompt and cache memory vs. complete structural names and unlimited cache reuse",
+    "context": "Workspace-derived field lengths can dominate protected system context, repeated blob scans add unnecessary work, and raw-record folding counters disagree with serialized retained messages.",
+    "chosen_decision": "Bound summary fields and total header contribution; use a runtime-owned bounded cache keyed by content hash and format with guarded manifest reads; measure folding deltas on emitted messages and count only retained origins.",
+    "rejected_alternative": "Keep unlimited field text, rescan all workspace assets, cache by mutable path, or credit raw records removed by budget trimming.",
+    "failure_if_violated": "Prompt expansion can exceed its budget, unchanged binary assets are reread each round, concurrent writes can poison cached summaries, and reported folding savings become inaccurate.",
+    "canonical_evidence": "tests/harness-slices.test.ts",
+    "decision_status": "accepted",
+    "verification_status": "70 Node tests, 12 offline Chromium tests, 157 Python harness regressions, production build, and static architecture checks pass. Reverting the production fixes restores four primary regression failures; reapplying restores their passes. Live provider tests were not rerun."
   }
 ]

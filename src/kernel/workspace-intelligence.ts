@@ -8,6 +8,28 @@
  */
 import type { WorkspaceKernelStore } from "./journal.ts";
 
+export const MAX_WORKSPACE_SIGNATURE_CHARS = 8_000;
+const MAX_FILE_SIGNATURE_CHARS = 256;
+const MAX_SIGNATURE_FIELD_CHARS = 64;
+const MAX_SIGNATURE_CACHE_ENTRIES = 512;
+
+function compactSignatureText(value: string, maxChars: number): string {
+  const line = value.replace(/[\u0000-\u0020\u007f-\u009f\u2028\u2029]+/g, " ").trim();
+  return line.length <= maxChars ? line : `${line.slice(0, maxChars - 1)}…`;
+}
+
+export function boundWorkspaceFileSignature(signature: string): string {
+  return compactSignatureText(signature, MAX_FILE_SIGNATURE_CHARS);
+}
+
+function formatSignatureField(value: string): string {
+  return compactSignatureText(value, MAX_SIGNATURE_FIELD_CHARS);
+}
+
+function workspaceSignatureExtension(path: string): string | undefined {
+  return /\.(csv|tsv|json|html?|m?js|tsx?|svg)$/i.exec(path)?.[1]?.toLowerCase();
+}
+
 function stripCommentsPreserveStrings(code: string): string {
   return code.replace(
     /("(?:\\[\s\S]|[^"\\])*")|('(?:\\[\s\S]|[^'\\])*')|(`(?:\\[\s\S]|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g,
@@ -189,7 +211,8 @@ function summarizeCsvSignature(
     .split(delimiter)
     .map((h) => h.trim().replace(/^["']|["']$/g, ""))
     .filter(Boolean)
-    .slice(0, 8);
+    .slice(0, 8)
+    .map(formatSignatureField);
   const rowCount = Math.max(0, lines.length - 1);
   return `${kind}: ${rowCount} rows, cols: [${headers.join(", ")}]`;
 }
@@ -201,14 +224,15 @@ function summarizeJsonSignature(content: string): string | null {
       const first = parsed[0];
       const itemKeys =
         typeof first === "object" && first !== null && !Array.isArray(first)
-          ? Object.keys(first as Record<string, unknown>).slice(0, 8)
+          ? Object.keys(first as Record<string, unknown>).slice(0, 8).map(formatSignatureField)
           : [];
       return itemKeys.length > 0
         ? `json: array[${parsed.length}], itemKeys: [${itemKeys.join(", ")}]`
         : `json: array[${parsed.length}]`;
     }
     if (typeof parsed === "object" && parsed !== null) {
-      const keys = Object.keys(parsed as Record<string, unknown>).slice(0, 8);
+      const keys = Object.keys(parsed as Record<string, unknown>)
+        .slice(0, 8).map(formatSignatureField);
       return `json: object, keys: [${keys.join(", ")}]`;
     }
     return `json: ${typeof parsed}`;
@@ -227,8 +251,9 @@ function extractRegexMatches(
   let match: RegExpExecArray | null;
   while ((match = re.exec(text)) !== null && found.length < limit) {
     const val = match[1]?.trim();
-    if (val && !found.includes(`${prefix}${val}`)) {
-      found.push(`${prefix}${val}`);
+    if (val) {
+      const field = formatSignatureField(`${prefix}${val}`);
+      if (!found.includes(field)) found.push(field);
     }
   }
   return found;
@@ -269,11 +294,10 @@ function summarizeJsSignature(code: string): string | null {
  * so `ContextBuilder` can expose dataset columns, JSON keys, HTML IDs, and JS functions
  * directly in the OPFS workspace tree without extra tool round-trips.
  */
-export function summarizeWorkspaceFileSignature(
+function extractWorkspaceFileSignature(
   path: string,
   content: string,
 ): string | null {
-  if (!content || content.startsWith("data:")) return null;
   if (/\.csv$/i.test(path)) return summarizeCsvSignature(content, ",", "csv");
   if (/\.tsv$/i.test(path)) return summarizeCsvSignature(content, "\t", "tsv");
   if (/\.json$/i.test(path)) return summarizeJsonSignature(content);
@@ -281,26 +305,65 @@ export function summarizeWorkspaceFileSignature(
   if (/\.(m?js|tsx?)$/i.test(path)) return summarizeJsSignature(content);
   if (/\.svg$/i.test(path)) {
     const vb = /\bviewBox=["']([^"']+)["']/i.exec(content)?.[1];
-    return vb ? `svg: viewBox="${vb}"` : "svg";
+    return vb ? `svg: viewBox="${formatSignatureField(vb)}"` : "svg";
   }
   return null;
 }
 
-export async function collectWorkspaceFileSignatures(
-  store: WorkspaceKernelStore,
-  fileTree: Readonly<Record<string, string>>,
-): Promise<Record<string, string>> {
-  const signatures: Record<string, string> = {};
-  for (const path of Object.keys(fileTree)) {
-    try {
-      const text = await store.readFileText(path);
-      if (text.length <= 250_000) {
-        const sig = summarizeWorkspaceFileSignature(path, text);
-        if (sig) signatures[path] = sig;
-      }
-    } catch {
-      // Binary or non-UTF8 blob; skip structural signature
+export function summarizeWorkspaceFileSignature(
+  path: string,
+  content: string,
+): string | null {
+  if (!content || content.startsWith("data:")) return null;
+  const signature = extractWorkspaceFileSignature(path, content);
+  return signature === null ? null : boundWorkspaceFileSignature(signature);
+}
+
+/** Runtime-owned, bounded cache; failures remain retryable and never poison a hash. */
+export class WorkspaceFileSignatureCollector {
+  private readonly cache = new Map<string, string | null>();
+
+  private remember(key: string, signature: string | null): void {
+    this.cache.delete(key);
+    this.cache.set(key, signature);
+    if (this.cache.size > MAX_SIGNATURE_CACHE_ENTRIES) {
+      this.cache.delete(this.cache.keys().next().value!);
     }
   }
-  return signatures;
+
+  private async readSignature(
+    store: WorkspaceKernelStore,
+    path: string,
+    hash: string,
+  ): Promise<string | null> {
+    const text = await store.readFileText(path, hash);
+    return text.length <= 250_000 ? summarizeWorkspaceFileSignature(path, text) : null;
+  }
+
+  public async collect(
+    store: WorkspaceKernelStore,
+    fileTree: Readonly<Record<string, string>>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, string>> {
+    const signatures: Record<string, string> = {};
+    for (const [path, hash] of Object.entries(fileTree)) {
+      signal?.throwIfAborted();
+      const extension = workspaceSignatureExtension(path);
+      if (!extension) continue;
+      const key = `${extension}:${hash}`;
+      try {
+        let signature = this.cache.get(key);
+        if (signature === undefined) {
+          signature = await this.readSignature(store, path, hash);
+        }
+        signal?.throwIfAborted();
+        this.remember(key, signature);
+        if (signature) signatures[path] = signature;
+      } catch {
+        signal?.throwIfAborted();
+        // Missing, changed, or unreadable files may succeed on the next round.
+      }
+    }
+    return signatures;
+  }
 }

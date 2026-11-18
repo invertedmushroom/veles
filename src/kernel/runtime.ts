@@ -38,7 +38,11 @@ import {
   type OptionalClassifierAdapter,
 } from "./harness-router.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
-import { collectWorkspaceFileSignatures } from "./workspace-intelligence.ts";
+import {
+  boundWorkspaceFileSignature,
+  MAX_WORKSPACE_SIGNATURE_CHARS,
+  WorkspaceFileSignatureCollector,
+} from "./workspace-intelligence.ts";
 
 export interface ToolExecutionRequest {
   readonly runId: RunId;
@@ -136,6 +140,18 @@ const STATIC_SYSTEM_CONTRACT_LINES = [
   "kv.get(k) returns a value or null synchronously (do not use top-level await in classic <script> tags or call .then() on kv.get). Keep the real host bridge intact.",
 ] as const;
 
+interface ContextMessageOrigin {
+  readonly runId: RunId;
+  readonly foldedSavedChars: number;
+}
+
+/** Provenance stays outside ChatMessage so it cannot enter the inference wire format. */
+interface CompiledContext {
+  readonly messages: ChatMessage[];
+  readonly origins: Map<ChatMessage, ContextMessageOrigin>;
+  readonly hotRunIds: ReadonlySet<RunId>;
+}
+
 /**
  * 4-Layer Tiered Context Compiler reconstructing LLM conversation messages strictly from
  * committed `RunJournalRecord[]` and OPFS file tree (`!INVARIANT [KERN-INV-01]`).
@@ -158,22 +174,35 @@ export class ContextBuilder {
     runIdOrOptions?: RunId | ContextBuildOptions,
   ): ChatMessage[] {
     const opts = ContextBuilder.normalizeOptions(runIdOrOptions);
+    return ContextBuilder.compileContext(records, opts).messages;
+  }
+
+  public static buildContext(
+    records: readonly RunJournalRecord[],
+    runIdOrOptions?: RunId | ContextBuildOptions,
+  ): { messages: ChatMessage[]; economics: ContextEconomicsSummary } {
+    const opts = ContextBuilder.normalizeOptions(runIdOrOptions);
+    const compiled = ContextBuilder.compileContext(records, opts);
+    return {
+      messages: compiled.messages,
+      economics: ContextBuilder.measureCompiledContext(compiled, opts),
+    };
+  }
+
+  private static compileContext(
+    records: readonly RunJournalRecord[],
+    opts: ContextBuildOptions,
+  ): CompiledContext {
     const { runOrder, byRun } = ContextBuilder.groupRecordsByRun(records, opts);
     const hotRunIds = ContextBuilder.selectHotRunIds(
       runOrder,
       byRun,
       opts.hotRunWindow,
     );
-    const messages: ChatMessage[] = [];
-
-    const sysHeader = ContextBuilder.formatWorkspaceHeader(
-      opts.fileTree,
-      opts.specialistCapsules,
-      opts.fileSignatures,
-    );
-    if (sysHeader !== null) {
-      messages.push({ role: "system", content: sysHeader });
-    }
+    const compiled: CompiledContext = {
+      messages: [], origins: new Map(), hotRunIds,
+    };
+    const messages = compiled.messages;
 
     for (let i = 0; i < runOrder.length; i++) {
       const rId = runOrder[i]!;
@@ -181,23 +210,63 @@ export class ContextBuilder {
       if (i < runOrder.length - 1 && ContextBuilder.isEmptyInterruptedRun(recs)) {
         continue;
       }
-      const isHot = hotRunIds.has(rId);
       const committedCallIds = ContextBuilder.collectCommittedToolCallIds(recs);
       for (const rec of recs) {
-        ContextBuilder.appendRecordMessage(
-          messages,
-          rec,
-          isHot,
-          opts.fileTree,
-          committedCallIds,
+        ContextBuilder.appendTrackedRecord(
+          compiled, rec, opts.fileTree, committedCallIds,
         );
       }
     }
 
-    if (opts.maxCharBudget !== undefined) {
-      return ContextBuilder.enforceCharBudget(messages, opts.maxCharBudget);
+    const activeStart = ContextBuilder.findLastUserTurnIndex(messages, 0);
+    const activeChars = ContextBuilder.totalMessageChars(
+      messages.slice(Math.max(0, activeStart)),
+    );
+    const headerBudget = opts.maxCharBudget === undefined
+      ? Infinity
+      : Math.max(0, opts.maxCharBudget - activeChars);
+    const sysHeader = ContextBuilder.formatWorkspaceHeader(
+      opts.fileTree, opts.specialistCapsules, opts.fileSignatures,
+      headerBudget,
+    );
+    if (sysHeader !== null) messages.unshift({ role: "system", content: sysHeader });
+    return {
+      ...compiled,
+      messages: opts.maxCharBudget === undefined
+        ? messages
+        : ContextBuilder.enforceCharBudget(messages, opts.maxCharBudget),
+    };
+  }
+
+  private static appendTrackedRecord(
+    compiled: CompiledContext,
+    rec: RunJournalRecord,
+    liveFileTree: Readonly<Record<string, string>> | undefined,
+    committedCallIds: ReadonlySet<string>,
+  ): void {
+    const isHot = compiled.hotRunIds.has(rec.runId);
+    const emitted: ChatMessage[] = [];
+    ContextBuilder.appendRecordMessage(
+      emitted, rec, isHot, liveFileTree, committedCallIds,
+    );
+    let savedChars = 0;
+    if (!isHot) {
+      const unfolded: ChatMessage[] = [];
+      ContextBuilder.appendRecordMessage(
+        unfolded, rec, true, liveFileTree, committedCallIds,
+      );
+      savedChars = Math.max(
+        0,
+        ContextBuilder.totalMessageChars(unfolded) - ContextBuilder.totalMessageChars(emitted),
+      );
     }
-    return messages;
+    for (const message of emitted) {
+      compiled.origins.set(message, {
+        runId: rec.runId, foldedSavedChars: savedChars,
+      });
+      savedChars = 0;
+      compiled.messages.push(message);
+    }
   }
 
   private static selectHotRunIds(
@@ -323,10 +392,9 @@ export class ContextBuilder {
   private static formatTreeEntryLine(
     path: string,
     hash: string,
-    fileSignatures?: Readonly<Record<string, string>>,
+    signature: string,
   ): string {
-    const sig = fileSignatures?.[path];
-    return `  - ${path} [sha256:${hash.slice(0, 8)}]${sig ? ` (${sig})` : ""}`;
+    return `  - ${path} [sha256:${hash.slice(0, 8)}]${signature}`;
   }
 
   private static formatSpecialistBlock(
@@ -342,21 +410,22 @@ export class ContextBuilder {
   private static formatWorkspaceTreeBlock(
     fileTree?: Readonly<Record<string, string>>,
     fileSignatures?: Readonly<Record<string, string>>,
+    signatureCharBudget = MAX_WORKSPACE_SIGNATURE_CHARS,
   ): string {
     const resolvedTree = fileTree ?? {};
     const paths = Object.keys(resolvedTree).sort();
-    const treeLines =
-      paths.length === 0
-        ? "  (empty workspace)"
-        : paths
-            .map((p) =>
-              ContextBuilder.formatTreeEntryLine(
-                p,
-                resolvedTree[p]!,
-                fileSignatures,
-              ),
-            )
-            .join("\n");
+    const lines: string[] = [];
+    let remaining = signatureCharBudget;
+    for (const path of paths) {
+      const raw = fileSignatures?.[path];
+      const suffix = raw ? ` (${boundWorkspaceFileSignature(raw)})` : "";
+      const signature = suffix.length <= remaining ? suffix : "";
+      remaining -= signature.length;
+      lines.push(ContextBuilder.formatTreeEntryLine(
+        path, resolvedTree[path]!, signature,
+      ));
+    }
+    const treeLines = lines.length === 0 ? "  (empty workspace)" : lines.join("\n");
     return `Current Committed OPFS Workspace Tree:\n${treeLines}`;
   }
 
@@ -370,6 +439,7 @@ export class ContextBuilder {
     fileTree?: Readonly<Record<string, string>>,
     capsules?: readonly InBrowserSpecialistProfile[],
     fileSignatures?: Readonly<Record<string, string>>,
+    maxHeaderChars = Infinity,
   ): string | null {
     const hasCapsules = Boolean(capsules && capsules.length > 0);
     if (!fileTree && !hasCapsules) {
@@ -380,43 +450,15 @@ export class ContextBuilder {
     if (specialistBlock) {
       sections.push(specialistBlock);
     }
-    sections.push(
-      ContextBuilder.formatWorkspaceTreeBlock(fileTree, fileSignatures),
+    const bareTree = ContextBuilder.formatWorkspaceTreeBlock(fileTree);
+    const bareHeaderChars = [...sections, bareTree].join("\n\n").length;
+    const signatureBudget = Math.max(
+      0, Math.min(MAX_WORKSPACE_SIGNATURE_CHARS, maxHeaderChars - bareHeaderChars),
     );
+    sections.push(ContextBuilder.formatWorkspaceTreeBlock(
+      fileTree, fileSignatures, signatureBudget,
+    ));
     return sections.join("\n\n");
-  }
-
-  private static computeColdRecordSavedChars(rec: RunJournalRecord): number {
-    const p = rec.payload;
-    if (rec.type === "ToolIntentLogged" || rec.type === "ToolDenied") {
-      const rawArgs =
-        typeof p.args === "object" && p.args !== null
-          ? (p.args as Record<string, unknown>)
-          : {};
-      if (typeof rawArgs.content === "string" && rawArgs.content.length > 120) {
-        const folded = `<folded ${rawArgs.content.length} chars; read from OPFS if needed>`;
-        return Math.max(0, rawArgs.content.length - folded.length);
-      }
-      return 0;
-    }
-    if (rec.type === "ToolResultCommitted") {
-      const rawText = String(p.outputText ?? "");
-      const textSaved =
-        rawText.length > 200
-          ? Math.max(0, rawText.length - (120 + `... [folded ${rawText.length} chars]`.length))
-          : 0;
-      const imgSaved = Array.isArray(p.imageDataUrls)
-        ? p.imageDataUrls.reduce(
-            (s, u) =>
-              typeof u === "string" && u.startsWith("data:image/")
-                ? s + Math.min(u.length, 4000)
-                : s,
-            0,
-          )
-        : 0;
-      return textSaved + imgSaved;
-    }
-    return 0;
   }
 
   private static tallyNonSystemMessages(messages: readonly ChatMessage[]): {
@@ -447,71 +489,57 @@ export class ContextBuilder {
   }
 
   private static tallyHotAndColdRunFolding(
-    runOrder: readonly RunId[],
-    byRun: ReadonlyMap<RunId, readonly RunJournalRecord[]>,
-    hotRunIds: ReadonlySet<RunId>,
+    compiled: CompiledContext,
   ): {
     hotRunCount: number;
     coldFoldedRunCount: number;
     foldedSavedChars: number;
   } {
-    let hotRunCount = 0;
-    let coldFoldedRunCount = 0;
+    const hotRuns = new Set<RunId>();
+    const coldRuns = new Set<RunId>();
     let foldedSavedChars = 0;
-    for (let i = 0; i < runOrder.length; i++) {
-      const rId = runOrder[i]!;
-      const recs = byRun.get(rId) ?? [];
-      if (i < runOrder.length - 1 && ContextBuilder.isEmptyInterruptedRun(recs)) {
-        continue;
-      }
-      if (hotRunIds.has(rId)) {
-        hotRunCount += 1;
-        continue;
-      }
-      coldFoldedRunCount += 1;
-      for (const rec of recs) {
-        foldedSavedChars += ContextBuilder.computeColdRecordSavedChars(rec);
-      }
+    for (const message of compiled.messages) {
+      const origin = compiled.origins.get(message);
+      if (!origin) continue;
+      const runs = compiled.hotRunIds.has(origin.runId) ? hotRuns : coldRuns;
+      runs.add(origin.runId);
+      foldedSavedChars += origin.foldedSavedChars;
     }
-    return { hotRunCount, coldFoldedRunCount, foldedSavedChars };
+    return {
+      hotRunCount: hotRuns.size,
+      coldFoldedRunCount: coldRuns.size,
+      foldedSavedChars,
+    };
   }
 
   public static measureContextEconomics(
     records: readonly RunJournalRecord[],
     runIdOrOptions?: RunId | ContextBuildOptions,
-    prebuiltMessages?: readonly ChatMessage[],
   ): ContextEconomicsSummary {
-    const opts = ContextBuilder.normalizeOptions(runIdOrOptions);
-    const messages =
-      prebuiltMessages ?? ContextBuilder.buildMessages(records, opts);
-    const { runOrder, byRun } = ContextBuilder.groupRecordsByRun(records, opts);
-    const hotRunIds = ContextBuilder.selectHotRunIds(
-      runOrder,
-      byRun,
-      opts.hotRunWindow,
-    );
-    const hasSysHeader =
-      Boolean(opts.fileTree) || Boolean(opts.specialistCapsules?.length);
+    return ContextBuilder.buildContext(records, runIdOrOptions).economics;
+  }
+
+  private static measureCompiledContext(
+    compiled: CompiledContext,
+    opts: ContextBuildOptions,
+  ): ContextEconomicsSummary {
+    const messages = compiled.messages;
+    const sysHeader = messages.find((message) => message.role === "system")?.content ?? "";
+    const hasSysHeader = sysHeader.length > 0;
     const systemContractChars = hasSysHeader
       ? STATIC_SYSTEM_CONTRACT_LINES.join("\n").length
       : 0;
     const specialistCapsuleChars = hasSysHeader
       ? ContextBuilder.formatSpecialistBlock(opts.specialistCapsules).length
       : 0;
-    const workspaceTreeChars = hasSysHeader
-      ? ContextBuilder.formatWorkspaceTreeBlock(
-          opts.fileTree,
-          opts.fileSignatures,
-        ).length
-      : 0;
+    const treeStart = sysHeader.indexOf("Current Committed OPFS Workspace Tree:");
+    const workspaceTreeChars = treeStart >= 0 ? sysHeader.length - treeStart : 0;
     const { conversationChars, toolIOChars, imageWeightChars } =
       ContextBuilder.tallyNonSystemMessages(messages);
     const { hotRunCount, coldFoldedRunCount, foldedSavedChars } =
-      ContextBuilder.tallyHotAndColdRunFolding(runOrder, byRun, hotRunIds);
+      ContextBuilder.tallyHotAndColdRunFolding(compiled);
     const totalChars =
-      systemContractChars +
-      specialistCapsuleChars +
-      workspaceTreeChars +
+      sysHeader.length +
       conversationChars +
       toolIOChars +
       imageWeightChars;
@@ -536,7 +564,16 @@ export class ContextBuilder {
   private static messageCharWeight(m: ChatMessage): number {
     const imgWeight =
       m.imageDataUrls?.reduce((s, u) => s + Math.min(u.length, 4000), 0) ?? 0;
-    return m.content.length + imgWeight;
+    const toolWeight = m.toolCalls?.reduce(
+      (sum, call) => sum + call.name.length + call.argumentsJson.length, 0,
+    ) ?? 0;
+    return m.content.length + imgWeight + toolWeight;
+  }
+
+  private static totalMessageChars(messages: readonly ChatMessage[]): number {
+    return messages.reduce(
+      (sum, message) => sum + ContextBuilder.messageCharWeight(message), 0,
+    );
   }
 
   private static enforceCharBudget(
@@ -867,6 +904,7 @@ export class AgentKernelRuntime {
   private readonly listeners = new Set<(ev: WorkerRuntimeEvent) => void>();
   private readonly options: AgentKernelRuntimeOptions;
   private readonly router: VelesHarnessRouter;
+  private readonly signatureCollector = new WorkspaceFileSignatureCollector();
   private readonly activeAborts = new Map<RunId, AbortController>();
   private readonly stopCommits = new Map<RunId, Promise<void>>();
   private serviceConfig: ServiceCapabilitiesConfigSpec =
@@ -1466,9 +1504,10 @@ export class AgentKernelRuntime {
         signal,
       );
       signal.throwIfAborted();
-      const fileSignatures = await collectWorkspaceFileSignatures(
+      const fileSignatures = await this.signatureCollector.collect(
         this.store,
         fileTree,
+        signal,
       );
       signal.throwIfAborted();
       const contextOpts: ContextBuildOptions = {
@@ -1479,11 +1518,8 @@ export class AgentKernelRuntime {
         hotRunWindow: this.options.hotRunWindow ?? 2,
         maxCharBudget: 48_000,
       };
-      const messages = ContextBuilder.buildMessages(journal, contextOpts);
-      const contextEconomics = ContextBuilder.measureContextEconomics(
-        journal,
-        contextOpts,
-        messages,
+      const { messages, economics: contextEconomics } = ContextBuilder.buildContext(
+        journal, contextOpts,
       );
       await this.store.appendEvent({
         eventId: this.nextEventId(runId, "harness-routing"),

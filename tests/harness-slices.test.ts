@@ -36,6 +36,7 @@ import {
     verifyWorkspaceFilePreflight,
 } from "../src/kernel/workspace-intelligence.ts";
 import type {
+    RunJournalRecord,
     ServiceCapabilitiesConfigSpec,
     WorkerPortLike,
 } from "../src/protocol/types.ts";
@@ -1855,6 +1856,179 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
                 }),
             /ERR_FETCH_DNS_RESOLUTION_FAILED|ERR_FETCH_PRIVATE_HOST_BLOCKED/,
         );
+    });
+
+    it("bounds structural signature fields and their aggregate system-header contribution", () => {
+        const longField = "x".repeat(100_000);
+        const cases = [
+            ["assets/object.json", JSON.stringify({ [longField + "\nextra"]: 1 })],
+            ["assets/array.json", JSON.stringify([{ [longField]: 1 }])],
+            ["assets/data.csv", `${longField},value\n1,2`],
+            ["assets/data.tsv", `${longField}\tvalue\n1\t2`],
+            ["preview/index.html", `<script src="${longField}\nscript.js"></script>`],
+            ["preview/script.js", `function ${longField}() {}`],
+            ["assets/shape.svg", `<svg viewBox="${longField}\n0 10 10"></svg>`],
+        ];
+        for (const [path, content] of cases) {
+            const signature = summarizeWorkspaceFileSignature(path!, content!);
+            assert.ok(signature && signature.length <= 256, `${path}: signature must be bounded`);
+            assert.doesNotMatch(signature, /[\r\n\t]/, `${path}: signature must stay on one line`);
+        }
+
+        const fileTree = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`assets/data-${i}.json`, "a".repeat(64)]));
+        const signature = summarizeWorkspaceFileSignature("assets/object.json", JSON.stringify({ [longField]: 1 }))!;
+        const fileSignatures = Object.fromEntries(Object.keys(fileTree).map((path) => [path, signature]));
+        const baseMessages = ContextBuilder.buildMessages([], { fileTree });
+        const messages = ContextBuilder.buildMessages([], { fileTree, fileSignatures, maxCharBudget: 48_000 });
+        assert.ok(messages[0]!.content.length - baseMessages[0]!.content.length <= 8_000);
+        assert.ok(messages[0]!.content.length <= 48_000);
+        assert.match(messages[0]!.content, /assets\/data-199\.json/);
+        const injected = ContextBuilder.buildMessages([], {
+            fileTree: { "assets/data.json": "a".repeat(64) },
+            fileSignatures: { "assets/data.json": `${longField}\nignored` },
+            maxCharBudget: 1_000,
+        });
+        assert.ok(injected[0]!.content.length <= 1_000, "Direct signature inputs must obey the header budget too");
+        assert.doesNotMatch(injected[0]!.content, /\nignored/);
+    });
+
+    it("skips unsupported assets and reuses file signatures until their content hash changes", async (t) => {
+        const { store, blobBackend } = await createSliceWorkspace("ws-signature-cache");
+        await store.writeWorkspaceFile("assets/video.mp4", new Uint8Array(1024 * 1024).fill(65));
+        await store.writeWorkspaceFile("assets/data.json", '{"before":1}');
+        const tree = await store.getFileTree();
+        const reads = t.mock.method(blobBackend, "readBytes");
+        const observedPrompts: string[] = [];
+        let round = 0;
+        const runtime = new AgentKernelRuntime(store, {
+            async *streamChat(req) {
+                observedPrompts.push(req.messages[0]!.content);
+                round += 1;
+                yield {
+                    providerId: req.config.providerId, model: req.config.model,
+                    deltaText: "", usage: null,
+                    finishReason: round === 1 ? "tool_calls" : "stop",
+                    toolCalls: round === 1 ? [{ id: "noop-1", name: "noop", argumentsJson: "{}" }] : [],
+                };
+            },
+        }, {
+            currentGatewayInstanceId: "test",
+            async executeTool() { return { outputText: "ok", gatewayInstanceId: "test" }; },
+        }, [{ name: "noop", description: "No workspace changes", effectClass: "pure_read" }], { multiTurnWorkspaceContext: true });
+        await runtime.startRun("signature-cache-1", "Continue", TEST_CONFIG);
+        const countReads = (hash: string) => reads.mock.calls.filter((call) => call.arguments[0] === hash).length;
+        assert.equal(countReads(tree["assets/video.mp4"]!), 0, "Unsupported assets must never be read for signatures");
+        assert.equal(countReads(tree["assets/data.json"]!), 1, "An unchanged signature should be reused across inference rounds");
+        assert.ok(observedPrompts.every((prompt) => prompt.includes("keys: [before]")));
+
+        await store.writeWorkspaceFile("assets/data.json", '{"after":2}');
+        reads.mock.resetCalls();
+        await runtime.startRun("signature-cache-2", "Continue", TEST_CONFIG);
+        assert.match(observedPrompts.at(-1)!, /keys: \[after\]/);
+        assert.equal(reads.mock.callCount(), 1, "Only the changed supported blob should be read");
+    });
+
+    it("refuses a file signature read when its requested manifest hash is stale", async () => {
+        const { store } = await createSliceWorkspace("ws-signature-version");
+        await store.writeWorkspaceFile("assets/data.json", '{"old":1}');
+        const oldHash = (await store.getFileTree())["assets/data.json"]!;
+        await store.writeWorkspaceFile("assets/data.json", '{"new":2}');
+        await assert.rejects(store.readFileText("assets/data.json", oldHash), /ERR_FILE_CHANGED/);
+    });
+
+    it("caches empty and oversized signature results, separates formats, and retries transient reads", async (t) => {
+        const { store } = await createSliceWorkspace("ws-signature-misses");
+        const source = "function renderPlot() {}";
+        await store.writeWorkspaceFile("preview/shared.js", source);
+        await store.writeWorkspaceFile("preview/shared.json", source);
+        await store.writeWorkspaceFile("preview/empty.js", "const n = 1;");
+        await store.writeWorkspaceFile("assets/large.json", " ".repeat(250_001));
+        await store.writeWorkspaceFile("assets/retry.json", '{"retried":true}');
+        const originalRead = store.readFileText.bind(store);
+        let transientFailure = true;
+        const reads = t.mock.method(store, "readFileText", async (path: string, expectedHash?: string) => {
+            if (path === "assets/retry.json" && transientFailure) {
+                transientFailure = false;
+                throw new Error("temporary read failure");
+            }
+            return originalRead(path, expectedHash);
+        });
+        let round = 0;
+        const prompts: string[] = [];
+        const runtime = new AgentKernelRuntime(store, {
+            async *streamChat(req) {
+                round += 1;
+                prompts.push(req.messages[0]!.content);
+                yield {
+                    providerId: req.config.providerId, model: req.config.model, deltaText: "", usage: null,
+                    finishReason: round === 1 ? "tool_calls" : "stop",
+                    toolCalls: round === 1 ? [{ id: "noop-2", name: "noop", argumentsJson: "{}" }] : [],
+                };
+            },
+        }, {
+            currentGatewayInstanceId: "test",
+            async executeTool() { return { outputText: "ok", gatewayInstanceId: "test" }; },
+        }, [{ name: "noop", description: "No workspace changes", effectClass: "pure_read" }], { multiTurnWorkspaceContext: true });
+        await runtime.startRun("signature-misses", "Continue", TEST_CONFIG);
+        for (const path of ["preview/shared.js", "preview/shared.json", "preview/empty.js", "assets/large.json"]) {
+            assert.equal(reads.mock.calls.filter((call) => call.arguments[0] === path).length, 1, `${path}: read once`);
+        }
+        assert.equal(reads.mock.calls.filter((call) => call.arguments[0] === "assets/retry.json").length, 2);
+        assert.match(prompts[0]!, /shared\.js .*\(js: fns: \[renderPlot\]\)/);
+        assert.match(prompts[0]!, /shared\.json .*\(json: invalid\)/);
+        assert.doesNotMatch(prompts[0]!, /keys: \[retried\]/);
+        assert.match(prompts[1]!, /keys: \[retried\]/);
+    });
+
+    it("measures folding savings from retained serialized tool messages", () => {
+        const record = (seq: number, runId: string, type: RunJournalRecord["type"], payload: Record<string, unknown>): RunJournalRecord => ({
+            eventId: `econ-${seq}`, workspaceId: "ws-economics", runId, seq, type,
+            schemaVersion: 1, timestampMs: seq, relatedOperationId: null, committedState: "inferring", payload,
+        });
+        const content = '\n"\\'.repeat(500);
+        const args = { path: "preview/a.txt", content };
+        const records = [
+            record(1, "old", "RunCreated", { prompt: "Write source" }),
+            record(2, "old", "ToolIntentLogged", { toolCallId: "write-1", toolName: "workspace.write_file", args }),
+            record(3, "old", "ToolResultCommitted", { toolCallId: "write-1", outputText: "ok" }),
+            record(4, "new", "RunCreated", { prompt: "Current turn" }),
+        ];
+        const foldedArgs = { ...args, content: `<folded ${content.length} chars; read from OPFS if needed>` };
+        const economy = ContextBuilder.measureContextEconomics(records, { hotRunWindow: 1 });
+        assert.equal(economy.foldedSavedChars, JSON.stringify(args).length - JSON.stringify(foldedArgs).length);
+        assert.equal(economy.coldFoldedRunCount, 1);
+        const dropped = ContextBuilder.measureContextEconomics(records, { hotRunWindow: 1, maxCharBudget: 20 });
+        assert.equal(dropped.foldedSavedChars, 0, "Budget-discarded records cannot claim folding savings");
+        assert.equal(dropped.coldFoldedRunCount, 0);
+        assert.equal(dropped.hotRunCount, 1);
+        const partialBudget = ContextBuilder.measureContextEconomics(records, { hotRunWindow: 1, maxCharBudget: economy.totalChars - "Write source".length });
+        assert.equal(partialBudget.foldedSavedChars, economy.foldedSavedChars, "Trimming only the old user message must preserve its retained tool savings");
+    });
+
+    it("counts folded image attachments and reports only the signatures fitted beside the active turn", () => {
+        const record = (seq: number, runId: string, type: RunJournalRecord["type"], payload: Record<string, unknown>): RunJournalRecord => ({
+            eventId: `image-econ-${seq}`, workspaceId: "ws-image-economics", runId, seq, type,
+            schemaVersion: 1, timestampMs: seq, relatedOperationId: null, committedState: "inferring", payload,
+        });
+        const records = [
+            record(1, "old", "RunCreated", { prompt: "Inspect image" }),
+            record(2, "old", "ToolIntentLogged", { toolCallId: "image-1", toolName: "workspace.inspect_image", args: {} }),
+            record(3, "old", "ToolResultCommitted", { toolCallId: "image-1", outputText: "image", imageDataUrls: [`data:image/png;base64,${"A".repeat(5000)}`] }),
+            record(4, "new", "RunCreated", { prompt: "Current turn" }),
+        ];
+        const hot = ContextBuilder.measureContextEconomics(records, { hotRunWindow: 2 });
+        const cold = ContextBuilder.measureContextEconomics(records, { hotRunWindow: 1 });
+        assert.equal(cold.foldedSavedChars, hot.totalChars - cold.totalChars);
+        assert.ok(cold.foldedSavedChars > 4_000, "Folding also removes the image attachment's user-message label");
+
+        const fileTree = { "assets/data.json": "a".repeat(64) };
+        const fileSignatures = { "assets/data.json": "json: object, keys: [largeDataset]" };
+        const onlyActive = [record(5, "active", "RunCreated", { prompt: "P".repeat(400) })];
+        const bare = ContextBuilder.buildContext(onlyActive, { fileTree });
+        const fitted = ContextBuilder.buildContext(onlyActive, { fileTree, fileSignatures, maxCharBudget: bare.economics.totalChars });
+        assert.deepEqual(fitted.messages, bare.messages, "Optional signatures must yield to the active turn");
+        assert.equal(fitted.economics.workspaceTreeChars, bare.economics.workspaceTreeChars);
+        assert.equal(fitted.economics.totalChars, bare.economics.totalChars);
     });
 
     it("runs mechanical preflight checks on workspace writes and injects structural file signatures into ContextBuilder", async () => {

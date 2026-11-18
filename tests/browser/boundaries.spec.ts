@@ -54,7 +54,8 @@ test("executes local calculations while CSP blocks a scanner-obfuscated module r
     code: 'writeFile("notes/result.txt", "42"); return { sum: 20 + 22, fetch: typeof fetch, indexedDB: typeof indexedDB };',
   });
   expect(calculation.error).toBeNull();
-  expect(JSON.parse(calculation.outputText!)).toEqual({ sum: 42, fetch: "undefined", indexedDB: "undefined" });
+  const expectedResult = JSON.stringify({ sum: 42, fetch: "undefined", indexedDB: "undefined" }, null, 2);
+  expect(calculation.outputText).toBe(`${expectedResult}\nWrote 'notes/result.txt' (2 chars). Preview: 42`);
   const blocked = await executeBrowserTool(page, "workspace.run_script", { code: maskedImport });
   expect(blocked.error).toMatch(/Failed to fetch dynamically imported module|ERR_SCRIPT_SANDBOX/);
   expect(requests).toBe(0);

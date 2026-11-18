@@ -569,11 +569,17 @@ export class WorkspaceKernelStore {
     return this.blobStore.getBytesVerified(hash);
   }
 
-  public async readFileText(relPath: string): Promise<string> {
+  public async readFileText(
+    relPath: string,
+    expectedSha256?: Sha256Hex,
+  ): Promise<string> {
     const tree = await this.journalBackend.getFileTree(this.activeWorkspaceId);
     const hash = tree[relPath];
     if (!hash) {
       throw new Error(`ERR_FILE_NOT_FOUND: ${relPath}`);
+    }
+    if (expectedSha256 !== undefined && hash !== expectedSha256) {
+      throw new Error(`ERR_FILE_CHANGED: ${relPath} no longer matches the requested manifest`);
     }
     return this.blobStore.getTextVerified(hash);
   }
