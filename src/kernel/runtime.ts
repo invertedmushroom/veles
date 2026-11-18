@@ -973,6 +973,34 @@ export class AgentKernelRuntime {
     this.tools.set(spec.name, spec);
   }
 
+  public forkForStore(
+    targetStore: WorkspaceKernelStore,
+    forkToolAdapter?: (
+      adapter: ToolExecutionAdapter,
+      store: WorkspaceKernelStore,
+    ) => ToolExecutionAdapter,
+  ): AgentKernelRuntime {
+    const nextAdapter = forkToolAdapter
+      ? forkToolAdapter(this.toolAdapter, targetStore)
+      : (
+          this.toolAdapter as ToolExecutionAdapter & {
+            forkForStore?: (s: WorkspaceKernelStore) => ToolExecutionAdapter;
+          }
+        ).forkForStore?.(targetStore) ?? this.toolAdapter;
+    const nonSubagentDefs = Array.from(this.tools.values()).filter(
+      (t) => t.name !== "agent.delegate" && t.name !== "agent.spawn",
+    );
+    const forked = new AgentKernelRuntime(
+      targetStore,
+      this.inference,
+      nextAdapter,
+      nonSubagentDefs,
+      this.options,
+    );
+    forked.setServiceConfig(this.serviceConfig);
+    return forked;
+  }
+
   public getLatestModelConfig(): ProviderModelConfig | undefined {
     let latest: ProviderModelConfig | undefined;
     for (const cfg of this.runConfigs.values()) {

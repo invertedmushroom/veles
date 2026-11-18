@@ -196,6 +196,7 @@ export class WorkspaceKernelStore {
   private readonly lockProvider?: LockProvider;
   private lease: WorkspaceLease;
   private activeWorkspaceId: WorkspaceId;
+  private leaseReleased = false;
   private commitQueue: Promise<void> = Promise.resolve();
 
   constructor(
@@ -233,18 +234,92 @@ export class WorkspaceKernelStore {
   }
 
   private async reacquireWorkspaceLease(targetWorkspaceId: WorkspaceId): Promise<void> {
-    if (!this.lockProvider || targetWorkspaceId === this.lease.workspaceId) {
+    if (!this.lockProvider || (targetWorkspaceId === this.lease.workspaceId && !this.leaseReleased)) {
       this.activeWorkspaceId = targetWorkspaceId;
       return;
     }
     const previousLease = this.lease;
+    const wasReleased = this.leaseReleased;
     const nextLease = await this.lockProvider.acquireWorkspaceLease(
       targetWorkspaceId,
       previousLease.holderId,
     );
-    await previousLease.release();
+    if (!wasReleased) {
+      await previousLease.release();
+    }
     this.lease = nextLease;
+    this.leaseReleased = false;
     this.activeWorkspaceId = targetWorkspaceId;
+  }
+
+  public async releaseWorkspaceLease(): Promise<void> {
+    if (this.leaseReleased) return;
+    this.leaseReleased = true;
+    await this.lease.release();
+  }
+
+  public async ensureWorkspaceLease(title?: string): Promise<WorkspaceMetadata> {
+    if (this.leaseReleased && this.lockProvider) {
+      this.lease = await this.lockProvider.acquireWorkspaceLease(
+        this.activeWorkspaceId,
+        this.lease.holderId,
+      );
+      this.leaseReleased = false;
+    }
+    if (this.lease.mode === "ReadOnly_Observer") {
+      const existing = await this.journalBackend.getMetadata(this.activeWorkspaceId);
+      if (existing) return existing;
+      return {
+        workspaceId: this.activeWorkspaceId,
+        title: title?.trim() || this.activeWorkspaceId,
+        headSeq: 0,
+        activeRunId: null,
+        runState: null,
+        updatedAtMs: Date.now(),
+      };
+    }
+    return this.initWorkspace(title?.trim() || this.activeWorkspaceId);
+  }
+
+  public async forkForWorkspace(
+    workspaceId: WorkspaceId,
+    title?: string,
+  ): Promise<WorkspaceKernelStore> {
+    this.assertLeaderWriteAuthority();
+    const cleanId = workspaceId.trim();
+    if (!cleanId) {
+      throw new Error("ERR_INVALID_WORKSPACE_ID: Workspace ID cannot be empty");
+    }
+    if (cleanId === this.activeWorkspaceId) {
+      await this.ensureWorkspaceLease(title);
+      return this;
+    }
+    const nextLease: WorkspaceLease = this.lockProvider
+      ? await this.lockProvider.acquireWorkspaceLease(
+          cleanId,
+          this.lease.holderId,
+        )
+      : {
+          workspaceId: cleanId,
+          holderId: this.lease.holderId,
+          mode: this.lease.mode,
+          release: async () => {},
+        };
+    const forked = new WorkspaceKernelStore(
+      this.journalBackend,
+      this.blobStore,
+      nextLease,
+      this.lockProvider,
+    );
+    await forked.ensureWorkspaceLease(title);
+    return forked;
+  }
+
+  public async deleteWorkspaceStorage(workspaceId: WorkspaceId): Promise<void> {
+    this.assertLeaderWriteAuthority();
+    if (this.journalBackend.deleteWorkspace) {
+      await this.journalBackend.deleteWorkspace(workspaceId);
+    }
   }
 
   public async initWorkspace(title: string): Promise<WorkspaceMetadata> {

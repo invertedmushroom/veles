@@ -2171,6 +2171,19 @@ export class BrowserToolRegistry implements ToolExecutionAdapter {
     this.tools.set(tool.spec.name, tool);
   }
 
+  public forkForStore(targetStore: WorkspaceKernelStore): BrowserToolRegistry {
+    const nonSubagentTools = Array.from(this.tools.values()).filter(
+      (t) => t.spec.name !== "agent.delegate" && t.spec.name !== "agent.spawn",
+    );
+    const forked = new BrowserToolRegistry(
+      targetStore,
+      nonSubagentTools,
+      this.fallbackGateway,
+    );
+    forked.registerGatewayToolSpecs(Array.from(this.remoteToolSpecs.values()));
+    return forked;
+  }
+
   /**
    * Registers tool schemas discovered from the remote Ephemeral Execution Gateway
    * (`GET /v1/capabilities`) so the LLM can invoke both browser and gateway tools seamlessly.

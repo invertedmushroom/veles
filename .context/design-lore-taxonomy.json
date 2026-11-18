@@ -94,5 +94,17 @@
     "canonical_evidence": "tests/harness-slices.test.ts",
     "decision_status": "accepted",
     "verification_status": "70 Node tests, 12 offline Chromium tests, 157 Python harness regressions, production build, and static architecture checks pass. Reverting the production fixes restores four primary regression failures; reapplying restores their passes. Live provider tests were not rerun."
+  },
+  {
+    "lore_id": "DL-0009",
+    "subsystem": "SYS-KERNEL / SYS-UI / SYS-PROTO",
+    "quality_tradeoff": "Concurrent background agent execution across workspaces vs. single-store mutation on workspace switch",
+    "context": "Mutating a single WorkspaceKernelStore's activeWorkspaceId on SWITCH_WORKSPACE required cancelling any in-flight run before switching workspaces so late tool writes could not leak into the newly selected workspace.",
+    "chosen_decision": "Maintain a Map<WorkspaceId, WorkspaceRuntimeSlot> pool in KernelWorkerHost via WorkspaceKernelStore.forkForWorkspace, AgentKernelRuntime.forkForStore, and BrowserToolRegistry.forkForStore. Keep a background slot's Web Lock lease while activeRequests.size > 0 and release it once idle; scope VelesAppClient in-flight/draft state by workspaceId.",
+    "rejected_alternative": "Share one mutable WorkspaceKernelStore across workspaces and cancel active runs on every SWITCH_WORKSPACE, or keep Web Lock leases permanently pinned on idle background workspaces.",
+    "failure_if_violated": "Switching workspaces either aborts long-running tool calls (such as image generation or multi-round scripts) or leaks late tool writes into the wrong workspace, or blocks other browser tabs from acquiring leader authority on idle background workspaces.",
+    "canonical_evidence": "tests/run-control.test.ts; tests/worker-bridge-e2e.test.ts",
+    "decision_status": "accepted",
+    "verification_status": "71 Node tests, 14 Chromium tests, production build, and static architecture checks pass."
   }
 ]

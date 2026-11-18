@@ -220,6 +220,7 @@ export interface WorkspaceSummary {
   readonly title: string;
   readonly headSeq: number;
   readonly updatedAtMs: number;
+  readonly runState?: RunState | null;
 }
 
 export type AgentSessionStatus =

@@ -300,16 +300,22 @@ it("restores an older archive after live commits without retaining newer files o
 });
 
 
-it("keeps a new workspace selected when an old run settles or returns late", async () => {
+it("keeps a new workspace selected while an old workspace run continues concurrently in the background", async () => {
   const store = await fixture();
   const entered = deferred();
   const release = deferred();
   const registry = new BrowserToolRegistry(store);
-  const inference: InferenceAdapter = { async *streamChat() {
-    entered.resolve(); await release.promise;
-    yield { providerId: "test", model: "fixture", deltaText: "", usage: null, finishReason: "tool_calls",
-      toolCalls: [{ id: "late-write", name: "workspace.write_file", argumentsJson: JSON.stringify({ path: "wrong-workspace.txt", content: "bad" }) }],
-    };
+  const inference: InferenceAdapter = { async *streamChat(req) {
+    const userPrompt = [...req.messages].reverse().find((m) => m.role === "user")?.content ?? "";
+    const hasToolOutput = req.messages.some((m) => m.role === "tool");
+    if (userPrompt === "Wait" && !hasToolOutput) {
+      entered.resolve(); await release.promise;
+      yield { providerId: "test", model: "fixture", deltaText: "", usage: null, finishReason: "tool_calls",
+        toolCalls: [{ id: "late-write", name: "workspace.write_file", argumentsJson: JSON.stringify({ path: "old-workspace-only.txt", content: "isolated" }) }],
+      };
+      return;
+    }
+    yield { providerId: "test", model: "fixture", deltaText: `Done:${userPrompt}`, usage: null, finishReason: "stop", toolCalls: [] };
   } };
   const runtime = new AgentKernelRuntime(store, inference, registry, registry.getToolDefinitions());
   const channel = new MessageChannel();
@@ -320,16 +326,24 @@ it("keeps a new workspace selected when an old run settles or returns late", asy
     const run = client.startRun("old-workspace-run", "Wait", config);
     await entered.promise;
     const next = await bounded(client.switchWorkspace("ws-next", "Next"));
-    await bounded(run);
     assert.equal(next.workspaceId, "ws-next");
     assert.equal(client.getStateView().snapshot?.workspaceId, "ws-next");
+    assert.equal(client.getStateView().inFlightRunId, null);
+    // Start and complete a concurrent run in ws-next while old-workspace-run is still in flight in ws-stop
+    const nextDone = await bounded(client.startRun("next-workspace-run", "Concurrent", config));
+    assert.equal(nextDone.workspaceId, "ws-next");
+    assert.equal(nextDone.runState, "completed");
+    assert.deepEqual(nextDone.files, {});
+    // Now release old-workspace-run in the background and verify it writes only to ws-stop, keeping ws-next selected
     release.resolve();
-    await new Promise((done) => setTimeout(done, 10));
-    assert.deepEqual(await store.listFiles(), []);
+    const oldSettled = await bounded(run);
+    assert.equal(oldSettled.workspaceId, "ws-stop");
+    assert.equal(oldSettled.runState, "completed");
     assert.equal(client.getStateView().snapshot?.workspaceId, "ws-next");
+    assert.deepEqual(client.getStateView().snapshot?.files, {});
     const old = await client.switchWorkspace("ws-stop");
-    assert.equal(old.runState, "cancelled");
-    assert.deepEqual(old.files, {});
+    assert.equal(old.runState, "completed");
+    assert.deepEqual(old.files, { "old-workspace-only.txt": "isolated" });
   } finally { release.resolve(); client.dispose(); host.dispose(); channel.port1.close(); channel.port2.close(); }
 });
 

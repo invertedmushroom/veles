@@ -594,7 +594,7 @@ function TopAuthorityBar({
         onSwitchWorkspace(event.target.value, found?.title);
       }}>
       {workspaces.length === 0 && <option value={snap?.workspaceId ?? "ws-alpha"}>{snap?.title ?? "Alpha"}</option>}
-      {workspaces.map((workspace) => <option key={workspace.workspaceId} value={workspace.workspaceId}>{workspace.title}</option>)}
+      {workspaces.map((workspace) => <option key={workspace.workspaceId} value={workspace.workspaceId}>{workspace.title}{isActiveRun(workspace.runState) ? " · ⟳" : ""}</option>)}
     </select>
       <details ref={menu} className="workspace-create" onToggle={(event) => {
         if (event.currentTarget.open) event.currentTarget.querySelector("input")?.focus();
