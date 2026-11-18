@@ -22,7 +22,7 @@ Worker `MessagePort` host, Worker entrypoint, and UI client (`KernelWorkerHost` 
 `bootBrowserKernelWorker` + `VelesAppClient`), the PWA & device session controller
 (`usePwaDeviceSession`), and the chat-and-inspector workbench UI
 (`WorkbenchLayout` + `VelesWorkbenchApp` + `main.tsx`).
-The Node application suites and run-control regressions pass (96 tests), alongside 13
+The Node application suites and run-control regressions pass (100 tests), alongside 13
 offline Chromium tests across the workbench and boundary suites. Live OpenAI and TypeSafe
 cases retain prior baseline evidence and are excluded from offline checks.
 
@@ -70,7 +70,7 @@ retains raw output. This harness flow is separate from application verification.
 - **Workspace context:** Structural summaries are bounded, runtime-owned hash caches are disposable, and folding telemetry describes retained serialized messages; see `DL-0008` and [kernel contract](subsystems/browser-kernel.md).
 - **File history authority:** Revert targets require canonical workspace paths and workspace-owned, verified blob bytes. Archive import derives history authority from its verified blob map, never from supplied journal hashes or metadata (`DL-0010`).
 - **Preview repair:** Each checkbox activation permits one repair. The mounted generation and workspace file hashes identify the rendered revision independently of journal-only head advancement.
-- **Classifier deadline & routing provenance:** Routing falls back at its deadline even when the optional adapter ignores cancellation; each inference round checkpoints credential-free `harnessRouting` metadata (`source`, `specialistIds` $\le 2$, `configuredMode`, `fallbackReason?`) without granting tool authority (`DL-0006`).
+- **Classifier deadline & routing provenance:** Routing falls back at its deadline even when the optional adapter ignores cancellation. A timeout permits one retry on the next round for unchanged context; decision-setting changes invalidate reuse and fence obsolete in-flight cache writes. Each inference round checkpoints credential-free `harnessRouting` metadata (`source`, `specialistIds` $\le 2$, `configuredMode`, `fallbackReason?`, `cacheHit`, `attemptCount`) without granting tool authority (`DL-0006`).
 - **Explicit authority:** Session and run records preserve explicit unrestricted-tool authority, including denial, through Worker updates and recovery.
 - **Protected browser services:** Local script computation and public fetching use the Vite dev/preview protected worker and validating proxy. Missing services return errors without less-restricted fallback execution. See `DL-0005`.
 - **Session-scoped run control & live journal projection:** Durable journal commits stream over the typed Worker port (`JOURNAL_COMMITTED`) only after `commitAtomic` succeeds. Workspace navigation preserves background runs; mutating requests retain their originating workspace lease and provider credentials. Client cleanup and responses remain scoped to their originating workspace (`DL-0007`, `DL-0009`).

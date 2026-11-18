@@ -36,6 +36,7 @@ import {
   VelesHarnessRouter,
   type InBrowserSpecialistProfile,
   type OptionalClassifierAdapter,
+  type SpecialistRoutingResult,
 } from "./harness-router.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
 import {
@@ -136,6 +137,15 @@ export interface AgentKernelRuntimeOptions {
   readonly hotRunWindow?: number;
   readonly router?: VelesHarnessRouter;
   readonly classifier?: OptionalClassifierAdapter;
+}
+
+interface RoundRoutingCacheEntry {
+  readonly result: SpecialistRoutingResult;
+  readonly attemptCount: number;
+}
+
+interface ResolvedRoundRouting extends RoundRoutingCacheEntry {
+  readonly cacheHit: boolean;
 }
 
 const STATIC_SYSTEM_CONTRACT_LINES = [
@@ -1105,10 +1115,8 @@ export class AgentKernelRuntime {
   private readonly options: AgentKernelRuntimeOptions;
   private readonly router: VelesHarnessRouter;
   private readonly signatureCollector = new WorkspaceFileSignatureCollector();
-  private readonly routingCache = new Map<
-    string,
-    Awaited<ReturnType<VelesHarnessRouter["routeWithOptionalClassifier"]>>
-  >();
+  private readonly routingCache = new Map<string, RoundRoutingCacheEntry>();
+  private routingGeneration = 0;
   private readonly activeAborts = new Map<RunId, AbortController>();
   private readonly stopCommits = new Map<RunId, Promise<void>>();
   private serviceConfig: ServiceCapabilitiesConfigSpec =
@@ -1152,6 +1160,11 @@ export class AgentKernelRuntime {
   }
 
   public setServiceConfig(config: ServiceCapabilitiesConfigSpec): void {
+    const decisionFields = ["mode", "endpointUrl", "model", "apiKey", "threshold", "timeoutMs"] as const;
+    if (decisionFields.some((field) => this.serviceConfig.decision[field] !== config.decision[field])) {
+      this.routingGeneration += 1;
+      this.routingCache.clear();
+    }
     this.serviceConfig = {
       ...config,
       decision: { ...config.decision },
@@ -1728,17 +1741,24 @@ export class AgentKernelRuntime {
     filePaths: readonly string[],
     configuredMode: string,
     signal: AbortSignal,
-  ): Promise<Awaited<ReturnType<VelesHarnessRouter["routeWithOptionalClassifier"]>>> {
+  ): Promise<ResolvedRoundRouting> {
     const cacheKey = `${runId}\0${configuredMode}\0${prompt}\0${[...filePaths].sort().join("\0")}`;
     const cached = this.routingCache.get(cacheKey);
-    if (cached) return cached;
+    // Retry one transient timeout on the next round, then retain the fallback.
+    if (cached && (cached.result.fallbackReason !== "timeout" || cached.attemptCount >= 2)) {
+      return { ...cached, cacheHit: true };
+    }
+    const generation = this.routingGeneration;
     const routed = await this.router.routeWithOptionalClassifier(
       prompt,
       filePaths,
       signal,
     );
-    this.routingCache.set(cacheKey, routed);
-    return routed;
+    signal.throwIfAborted();
+    const entry = { result: routed, attemptCount: (cached?.attemptCount ?? 0) + 1 };
+    // Settings may have changed while the classifier request was in flight.
+    if (generation === this.routingGeneration) this.routingCache.set(cacheKey, entry);
+    return { ...entry, cacheHit: false };
   }
 
   private async buildRoundMessages(
@@ -1755,7 +1775,7 @@ export class AgentKernelRuntime {
           .find((r) => r.runId === runId && r.type === "RunCreated")?.payload
           .prompt ?? "";
       const configuredMode = this.serviceConfig.decision.mode;
-      const routed = await this.resolveRoundRouting(
+      const { result: routed, cacheHit, attemptCount } = await this.resolveRoundRouting(
         runId,
         String(latestPrompt),
         Object.keys(fileTree),
@@ -1790,6 +1810,8 @@ export class AgentKernelRuntime {
             source: routed.source,
             specialistIds: routed.profiles.map((p) => p.id),
             configuredMode,
+            cacheHit,
+            attemptCount,
             ...(routed.fallbackReason ? { fallbackReason: routed.fallbackReason } : {}),
           },
           contextEconomics,

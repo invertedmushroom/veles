@@ -62,14 +62,14 @@
   {
     "lore_id": "DL-0006",
     "subsystem": "SYS-KERNEL",
-    "quality_tradeoff": "Focused specialist guidance and routing traceability vs. broader prompts and fewer journal writes",
-    "context": "Combining SVG authoring with raster services or generic app keywords with game rules dilutes specialist guidance, and omitting routing checkpoints prevents verifying whether Tier-1 or Tier-0 selected the active capsules.",
-    "chosen_decision": "Separate vector, diagram, article, raster, app, and game specialist profiles under a two-capsule budget, keep capsule instructions concise and browser-native, and commit credential-free harnessRouting checkpoints before each inference round.",
-    "rejected_alternative": "Bundle raster and vector rules into one profile, trigger game instructions on generic preview paths, or discard routing provenance after prompt assembly.",
-    "failure_if_violated": "Unrelated instructions compete for context, generic app prompts trigger game rules, and exported journals cannot distinguish Tier-1 classifier matches from Tier-0 fallbacks.",
+    "quality_tradeoff": "Focused specialist guidance and recoverable routing vs. prompt breadth and additional classifier requests",
+    "context": "Combining unrelated specialist domains dilutes guidance. Per-round provenance is needed to verify selection; real exports also show transient timeouts reused across later rounds without fresh attempts.",
+    "chosen_decision": "Separate specialist profiles under a two-capsule budget, keep instructions concise and browser-native, and checkpoint credential-free routing provenance including cache reuse and attempt count. Retry a timeout once on the next round for unchanged context within the existing per-attempt deadline. Invalidate reuse when decision settings change and fence obsolete in-flight cache writes.",
+    "rejected_alternative": "Bundle unrelated profiles, trigger game instructions on generic preview paths, discard routing provenance, retain transient timeouts indefinitely, or repeatedly call the classifier on every unchanged tool round.",
+    "failure_if_violated": "Unrelated instructions compete for context, generic app prompts trigger game rules, transient failures suppress later specialist selection, settings changes reuse obsolete results, and exported journals misrepresent cache reuse as fresh routing work.",
     "canonical_evidence": "tests/harness-slices.test.ts; tests/browser/workbench.spec.ts",
     "decision_status": "accepted",
-    "verification_status": "50 Node tests and all 10 Chromium cases pass across offline/live runs, including live TypeSafe System One specialist selection and live OpenAI durable routing/usage checkpoints."
+    "verification_status": "100 Node tests, 13 offline Chromium cases, 157 Python harness tests, the production build, and static architecture checks pass. Four routing-cache regressions fail with the runtime fix reverted and pass when restored. Prior live TypeSafe System One and OpenAI routing/usage evidence was not rerun."
   },
   {
     "lore_id": "DL-0007",

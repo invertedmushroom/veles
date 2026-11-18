@@ -638,6 +638,144 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         }
     });
 
+    it("retries an initial routing timeout once before caching the recovered route", async () => {
+        const { store } = await createSliceWorkspace("ws-route-recover");
+        let classified = 0;
+        let round = 0;
+        const runtime = new AgentKernelRuntime(store, {
+            async *streamChat(req) {
+                round += 1;
+                yield {
+                    providerId: req.config.providerId, model: req.config.model, deltaText: "", usage: null,
+                    finishReason: round < 3 ? "tool_calls" : "stop",
+                    toolCalls: round < 3 ? [{ id: `route-${round}`, name: "noop", argumentsJson: JSON.stringify({ round }) }] : [],
+                };
+            },
+        }, { currentGatewayInstanceId: "test", async executeTool() { return { outputText: "ok", gatewayInstanceId: "test" }; } },
+        [{ name: "noop", description: "Keep paths unchanged", effectClass: "pure_read" }], {
+            multiTurnWorkspaceContext: true,
+            classifier: async () => {
+                classified += 1;
+                if (classified === 1) return new Promise(() => {});
+                return { status: "matched", specialistIds: ["svg-multimodal-designer"] };
+            },
+        });
+        const config = runtime.getServiceConfig();
+        runtime.setServiceConfig({ ...config, decision: { ...config.decision, timeoutMs: 10 } });
+        await runtime.startRun("route-recover", "Create an editable SVG", TEST_CONFIG);
+        assert.equal(classified, 2);
+        const routes = (await store.getJournal()).filter((r) => r.payload.harnessRouting).map((r) => r.payload.harnessRouting as Record<string, unknown>);
+        assert.equal(routes[0]!.fallbackReason, "timeout");
+        assert.deepEqual(routes.map((route) => route.source), ["tier0_deterministic", "tier1_classifier", "tier1_classifier"]);
+        assert.deepEqual(routes.map((route) => route.cacheHit), [false, false, true]);
+        assert.deepEqual(routes.map((route) => route.attemptCount), [1, 2, 2]);
+    });
+
+    it("bounds repeated routing timeouts to two attempts for an unchanged context", async () => {
+        const { store } = await createSliceWorkspace("ws-route-timeout-bound");
+        let classified = 0;
+        let round = 0;
+        const runtime = new AgentKernelRuntime(store, {
+            async *streamChat(req) {
+                round += 1;
+                yield {
+                    providerId: req.config.providerId, model: req.config.model, deltaText: "", usage: null,
+                    finishReason: round < 4 ? "tool_calls" : "stop",
+                    toolCalls: round < 4 ? [{ id: `bound-${round}`, name: "noop", argumentsJson: JSON.stringify({ round }) }] : [],
+                };
+            },
+        }, { currentGatewayInstanceId: "test", async executeTool() { return { outputText: "ok", gatewayInstanceId: "test" }; } },
+        [{ name: "noop", description: "Keep paths unchanged", effectClass: "pure_read" }], {
+            multiTurnWorkspaceContext: true,
+            classifier: async () => { classified += 1; return new Promise(() => {}); },
+        });
+        const config = runtime.getServiceConfig();
+        runtime.setServiceConfig({ ...config, decision: { ...config.decision, timeoutMs: 10 } });
+        await runtime.startRun("route-timeout-bound", "Create an SVG", TEST_CONFIG);
+        assert.equal(classified, 2, "The fallback must not trigger paid classification on every tool round");
+        const routes = (await store.getJournal()).filter((r) => r.payload.harnessRouting).map((r) => r.payload.harnessRouting as Record<string, unknown>);
+        assert.deepEqual(routes.map((route) => route.cacheHit), [false, false, true, true]);
+        assert.deepEqual(routes.map((route) => route.attemptCount), [1, 2, 2, 2]);
+    });
+
+    it("invalidates routing when decision settings change and preserves unrelated setting cache hits", async () => {
+        const changes: readonly Partial<ServiceCapabilitiesConfigSpec["decision"]>[] = [
+            { timeoutMs: 900 },
+            { endpointUrl: "https://other.example.test/decisions" },
+            { model: "other-classifier" },
+            { apiKey: "replacement-test-key" },
+            { threshold: 0.9 },
+            { mode: "openai-decisions" },
+        ];
+        for (const change of changes) {
+            const { store } = await createSliceWorkspace("ws-route-settings");
+            let classified = 0;
+            let round = 0;
+            const runtime = new AgentKernelRuntime(store, {
+                async *streamChat(req) {
+                    round += 1;
+                    const config = runtime.getServiceConfig();
+                    if (round === 1) runtime.setServiceConfig({ ...config, imageMode: "local-deterministic-svg" });
+                    if (round === 2) runtime.setServiceConfig({ ...config, decision: { ...config.decision, ...change } });
+                    yield {
+                        providerId: req.config.providerId, model: req.config.model, deltaText: "", usage: null,
+                        finishReason: round < 3 ? "tool_calls" : "stop",
+                        toolCalls: round < 3 ? [{ id: `settings-${round}`, name: "noop", argumentsJson: JSON.stringify({ round }) }] : [],
+                    };
+                },
+            }, { currentGatewayInstanceId: "test", async executeTool() { return { outputText: "ok", gatewayInstanceId: "test" }; } },
+            [{ name: "noop", description: "Keep paths unchanged", effectClass: "pure_read" }], {
+                multiTurnWorkspaceContext: true,
+                classifier: async () => {
+                    classified += 1;
+                    return { status: "matched", specialistIds: [classified === 1 ? "svg-multimodal-designer" : "diagram-design"] };
+                },
+            });
+            await runtime.startRun("route-settings", "Draw a diagram", TEST_CONFIG);
+            assert.equal(classified, 2, `Routing must refresh after changing ${Object.keys(change)[0]}`);
+            const routes = (await store.getJournal()).filter((r) => r.payload.harnessRouting).map((r) => r.payload.harnessRouting as Record<string, unknown>);
+            assert.deepEqual(routes.map((route) => route.cacheHit), [false, true, false]);
+            assert.deepEqual(routes.map((route) => route.attemptCount), [1, 1, 1]);
+            assert.deepEqual(routes[2]!.specialistIds, ["diagram-design"]);
+        }
+    });
+
+    it("does not refill the routing cache with an obsolete in-flight settings result", async () => {
+        const { store } = await createSliceWorkspace("ws-route-settings-race");
+        let enter!: () => void;
+        let release!: () => void;
+        const entered = new Promise<void>((done) => { enter = done; });
+        const held = new Promise<void>((done) => { release = done; });
+        let classified = 0;
+        let round = 0;
+        const runtime = new AgentKernelRuntime(store, {
+            async *streamChat(req) {
+                round += 1;
+                yield {
+                    providerId: req.config.providerId, model: req.config.model, deltaText: "", usage: null,
+                    finishReason: round === 1 ? "tool_calls" : "stop",
+                    toolCalls: round === 1 ? [{ id: "settings-race", name: "noop", argumentsJson: "{}" }] : [],
+                };
+            },
+        }, { currentGatewayInstanceId: "test", async executeTool() { return { outputText: "ok", gatewayInstanceId: "test" }; } },
+        [{ name: "noop", description: "Keep paths unchanged", effectClass: "pure_read" }], {
+            multiTurnWorkspaceContext: true,
+            classifier: async () => {
+                classified += 1;
+                if (classified === 1) { enter(); await held; }
+                return { status: "matched", specialistIds: [classified === 1 ? "svg-multimodal-designer" : "diagram-design"] };
+            },
+        });
+        const run = runtime.startRun("route-settings-race", "Draw a diagram", TEST_CONFIG);
+        try {
+            await entered;
+            const config = runtime.getServiceConfig();
+            runtime.setServiceConfig({ ...config, decision: { ...config.decision, threshold: 0.9 } });
+        } finally { release(); }
+        await run;
+        assert.equal(classified, 2, "An old in-flight response must not repopulate the new-settings cache");
+    });
+
     it("routes vector, raster, app, diagram, and article tasks without adding unrelated game guidance", () => {
         const router = new VelesHarnessRouter();
         const cases: readonly [string, readonly string[], readonly string[]][] = [
@@ -692,8 +830,8 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         const exported = await store.exportWorkspaceBundle();
         const routing = exported.journal.filter((r) => r.payload.harnessRouting).map((r) => r.payload.harnessRouting);
         assert.deepEqual(routing, [
-            { source: "tier1_classifier", specialistIds: ["svg-multimodal-designer"], configuredMode: "typesafe" },
-            { source: "tier0_deterministic", specialistIds: ["svg-multimodal-designer"], configuredMode: "typesafe", fallbackReason: "below_threshold" },
+            { source: "tier1_classifier", specialistIds: ["svg-multimodal-designer"], configuredMode: "typesafe", cacheHit: false, attemptCount: 1 },
+            { source: "tier0_deterministic", specialistIds: ["svg-multimodal-designer"], configuredMode: "typesafe", fallbackReason: "below_threshold", cacheHit: false, attemptCount: 1 },
         ]);
         assert.equal(rounds, 2);
         assert.ok(!JSON.stringify(exported).includes("private-test-credential"));
