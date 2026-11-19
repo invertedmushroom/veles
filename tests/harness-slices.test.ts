@@ -204,6 +204,7 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         ];
         const tools = ContextBuilder.buildMessages(records, { hotRunWindow: 2 }).filter((m) => m.role === "tool");
         assert.match(tools[0]!.content, /\[folded/);
+        assert.ok(tools[0]!.content.includes("[history.read seq=3]"));
         assert.equal(tools[1]!.content, records[5]!.payload.outputText);
         const sameRun = records.filter((record) => record.seq !== 4).map((record) => ({
             ...record,

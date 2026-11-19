@@ -527,7 +527,7 @@ export class ContextBuilder {
     return rec.payload.sessionId === sessionId;
   }
 
-  private static resolveAllowedSessionRuns(
+  public static resolveAllowedSessionRuns(
     records: readonly RunJournalRecord[],
     opts: ContextBuildOptions,
   ): Set<RunId> {
@@ -905,7 +905,7 @@ export class ContextBuilder {
     if (rec.type === "ToolResultCommitted" && typeof p.outputText === "string") {
       ContextBuilder.appendToolResultRecord(
         messages,
-        p,
+        rec,
         isHotRun,
         liveFileTree,
         isSuperseded,
@@ -969,11 +969,12 @@ export class ContextBuilder {
 
   private static appendToolResultRecord(
     messages: ChatMessage[],
-    p: Record<string, unknown>,
+    rec: RunJournalRecord,
     isHotRun: boolean,
     liveFileTree?: Readonly<Record<string, string>>,
     isSuperseded = false,
   ): void {
+    const p = rec.payload;
     const rawText = String(p.outputText ?? "");
     const text = ContextBuilder.formatFoldedToolOutput(
       rawText,
@@ -984,9 +985,12 @@ export class ContextBuilder {
       p.observedFileHashes,
       liveFileTree,
     );
+    const reference = text !== rawText && !String(p.toolName).startsWith("history.")
+      ? ` [history.read seq=${rec.seq}]`
+      : "";
     messages.push({
       role: "tool",
-      content: `${text}${driftNote}`,
+      content: `${text}${reference}${driftNote}`,
       toolCallId: typeof p.toolCallId === "string" ? p.toolCallId : undefined,
     });
     if (!isHotRun || !Array.isArray(p.imageDataUrls) || p.imageDataUrls.length === 0) {

@@ -47,6 +47,85 @@ async function setupToolsStore(workspaceId = "ws-tools") {
 }
 
 describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Isolation", () => {
+  it("recovers an evicted user correction through search and a cited history read", async () => {
+    const { store } = await setupToolsStore("ws-recall");
+    const registry = new BrowserToolRegistry(store);
+    const correction = "Preserve card IDs when dragging.";
+    const old = await store.appendEvent({
+      runId: "early", eventId: "early-prompt", type: "RunCreated", nextState: "created",
+      payload: { prompt: correction }, // Legacy main-session turn
+    });
+    await store.appendEvent({
+      runId: "filler", eventId: "filler-prompt", type: "RunCreated", nextState: "created",
+      payload: { sessionId: "session-main", prompt: "x".repeat(50_000) },
+    });
+    let round = 0;
+    const runtime = new AgentKernelRuntime(store, {
+      async *streamChat(req) {
+        round++;
+        const common = { providerId: req.config.providerId, model: req.config.model, usage: null };
+        if (round === 1) {
+          assert.ok(req.tools?.some((t) => t.name === "history.search"));
+          assert.ok(!req.messages.some((m) => m.content.includes(correction)));
+          yield { ...common, deltaText: "", finishReason: "tool_calls",
+            toolCalls: [{ id: "s", name: "history.search", argumentsJson: '{"query":"card IDs"}' }] };
+        } else if (round === 2) {
+          const [hit] = JSON.parse(req.messages.find((m) => m.toolCallId === "s")!.content);
+          assert.equal(hit.seq, old.seq);
+          yield { ...common, deltaText: "", finishReason: "tool_calls",
+            toolCalls: [{ id: "r", name: "history.read", argumentsJson: JSON.stringify({ seq: hit.seq }) }] };
+        } else {
+          const entry = JSON.parse(req.messages.find((m) => m.toolCallId === "r")!.content);
+          assert.equal(entry.text, correction);
+          yield { ...common, deltaText: `${entry.text} (seq ${entry.seq})`, finishReason: "stop", toolCalls: [] };
+        }
+      },
+    }, registry, registry.getToolDefinitions());
+    assert.equal(await runtime.startRun("recall", "What was my earlier constraint?", DEFAULT_CONFIG,
+      { sessionId: "session-main" }), "completed");
+    assert.equal((await store.getJournal()).at(-1)?.payload.assistantText, `${correction} (seq ${old.seq})`);
+  });
+
+  it("applies session visibility and redaction before searching or paging history", async () => {
+    const { store } = await setupToolsStore("ws-recall-visibility");
+    const registry = new BrowserToolRegistry(store);
+    const start = (runId: string, payload: Record<string, unknown>) => store.appendEvent({
+      runId, eventId: runId, type: "RunCreated", nextState: "created", payload,
+    });
+    await start("main", { sessionId: "session-main", prompt: "question" });
+    await start("child", { sessionId: "child-session", parentSessionId: "session-main", prompt: "child-only" });
+    await start("other", { sessionId: "other-session", prompt: "sibling-only" });
+    const legacy = await start("legacy", { prompt: "legacy-only" });
+    const hidden = await start("removed", { sessionId: "session-main", prompt: "deleted-only" });
+    const result = await store.appendEvent({
+      runId: "main", type: "ToolResultCommitted", nextState: "preparing", eventId: "long",
+      payload: { outputText: 'password="private value" ' + "a".repeat(2600) + " tail.[x]", args: { private: "argument-only" } },
+    });
+    await store.deleteRun("removed");
+    const call = async (runId: string, toolName: string, args: Record<string, unknown>) => JSON.parse((await registry.executeTool({
+      runId, operationId: "test-history", toolName, effectClass: "pure_read", args,
+    })).outputText);
+    for (const query of ["deleted-only", "child-only", "sibling-only", "argument-only", "private value"]) {
+      assert.deepEqual(await call("main", "history.search", { query, sessionId: "other-session" }), []);
+    }
+    for (const runId of ["child", "other", "removed", "missing"]) {
+      await assert.rejects(call(runId, "history.read", { seq: legacy.seq }), /unavailable/);
+    }
+    await assert.rejects(call("main", "history.read", { seq: hidden.seq }), /unavailable/);
+    assert.equal((await call("main", "history.read", { seq: legacy.seq })).text, "legacy-only");
+    const page = await call("main", "history.read", { seq: result.seq });
+    assert.match(page.text, /<REDACTED>/);
+    assert.equal(page.nextOffset, page.text.length);
+    const next = await call("main", "history.read", { seq: result.seq, offset: page.nextOffset });
+    assert.match(next.text, /tail\.\[x\]$/);
+    assert.equal(next.nextOffset, null);
+    const [hit] = await call("main", "history.search", { query: "TAIL.[x]" });
+    assert.equal(hit.seq, result.seq);
+    assert.ok((await call("main", "history.read", { seq: hit.seq, offset: hit.offset })).text.includes("tail.[x]"));
+    await assert.rejects(call("main", "history.search", { query: " " }), /query/);
+    await assert.rejects(call("main", "history.read", { seq: result.seq, offset: -1 }), /offset/);
+  });
+
   it("executes browser workspace tools (write, list, read) and blocks path traversal", async () => {
     const { store } = await setupToolsStore("ws-tools-basic");
     const registry = new BrowserToolRegistry(store);

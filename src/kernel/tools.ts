@@ -23,6 +23,7 @@ import type {
 import type { AgentManager, AgentSession } from "./agent-session.ts";
 import { base64ToBytes, bytesToBase64 } from "./blobs.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
+import { historyTools } from "./history.ts";
 import type {
   ToolExecutionAdapter,
   ToolExecutionOutcome,
@@ -2356,6 +2357,7 @@ export function createDefaultWorkspaceTools(
     : defaultLocalImageProvider;
   return [
     readWorkspaceFileTool,
+    ...historyTools,
     inspectWorkspaceImageTool,
     listWorkspaceFilesTool,
     writeWorkspaceFileTool,

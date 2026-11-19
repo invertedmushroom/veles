@@ -249,8 +249,12 @@ function matchDeterministicTier0(
 const SECRET_TOKEN_RE =
     /(sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|apikey_[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|Bearer\s+[A-Za-z0-9_.~+/-]+=*)/gi;
 
+export function redactKnownTokens(text: string): string {
+    return text.replace(SECRET_TOKEN_RE, "<REDACTED>");
+}
+
 export function redactClassifierSecrets(text: string): string {
-    return (text || "").replace(SECRET_TOKEN_RE, "<REDACTED>").slice(-3000);
+    return redactKnownTokens(text || "").slice(-3000);
 }
 
 function buildDecisionRequestPayload(
