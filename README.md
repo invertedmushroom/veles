@@ -61,6 +61,8 @@ live modes. Verified readers in parentheses.
 
 ## Checks
 
+`npm run eval:recall` runs an opt-in live recall evaluation using the workbench's OpenAI model and a configured OpenAI key. Each trial asks for a synthetic decision after it leaves the prompt and records which history tools the model used.
+
 Browser script execution and public fetching use the protected worker and stateless
 validation proxy supplied by Vite dev and preview. Serving only `dist/` requires
 equivalent endpoints; missing services produce explicit tool errors.

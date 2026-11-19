@@ -7,6 +7,8 @@ import type { LocalToolExecutionContext, RegisteredBrowserTool } from "./tools.t
 const PAGE_CHARS = 2400;
 const MAX_HITS = 12;
 const MAX_QUERY_CHARS = 160;
+const SNIPPET_CHARS = 320;
+const SEARCH_TEXT_BUDGET = MAX_HITS * SNIPPET_CHARS;
 const CREDENTIAL_FIELD = /((?:["']?\b(?:api[_-]?key|password|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization)\b["']?)\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:basic|bearer)\s+[^\s,;}]+|[^\s,;}]+)/gi;
 
 async function sessionHistory(store: WorkspaceKernelStore, caller?: LocalToolExecutionContext) {
@@ -45,10 +47,33 @@ function identify(record: RunJournalRecord) {
   return { seq: record.seq, runId: record.runId, type: record.type };
 }
 
+// Match each term literally and keep offsets in the original UTF-16 string.
+function literalPattern(term: string): RegExp {
+  return new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+}
+
+function locateMatch(text: string, phrase: RegExp, terms: RegExp[]): number {
+  const exact = text.search(phrase);
+  if (exact >= 0 || terms.length < 2) return exact;
+  let first = text.length;
+  for (const term of terms) {
+    const at = text.search(term);
+    if (at < 0) return -1;
+    first = Math.min(first, at);
+  }
+  return first;
+}
+
+function excerpt(text: string, at: number, remaining: number) {
+  const size = text.length <= Math.min(PAGE_CHARS, remaining) ? text.length : SNIPPET_CHARS;
+  const offset = Math.max(0, Math.min(at - 80, text.length - size));
+  return { offset, snippet: text.slice(offset, offset + size), truncated: size < text.length };
+}
+
 const search: RegisteredBrowserTool = {
   spec: {
     name: "history.search", effectClass: "pure_read", requiresApproval: false,
-    description: "Find earlier user instructions, assistant messages and tool output in this session by literal text. Returns up to 12 recent matches. Use history.read to expand a match.",
+    description: "Find earlier user instructions, assistant messages and tool output containing all query terms, newest first. When a relevant hit is truncated, call history.read with its seq for the full decision before relying on older matches.",
     parametersSchema: {
       type: "object", properties: { query: { type: "string", maxLength: MAX_QUERY_CHARS } }, required: ["query"],
     },
@@ -58,16 +83,20 @@ const search: RegisteredBrowserTool = {
     if (!query || query.length > MAX_QUERY_CHARS) throw new Error("Expected a query of 1–160 characters");
     const records = await sessionHistory(store, caller);
     const hits = [];
-    // A literal, case-insensitive match keeps offsets in the original UTF-16 string.
-    const literal = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+    let remaining = SEARCH_TEXT_BUDGET;
+    const phrase = literalPattern(query);
+    const terms = query.split(/\s+/).map(literalPattern);
     for (let i = records.length - 1; i >= 0 && hits.length < MAX_HITS; i--) {
       const record = records[i]!;
+      if (record.type === "RunCreated" && record.runId === caller?.runId) continue;
       const text = historyText(record);
       if (!text) continue;
-      const at = text.search(literal);
+      const at = locateMatch(text, phrase, terms);
       if (at < 0) continue;
-      const offset = Math.max(0, at - 80);
-      hits.push({ ...identify(record), offset, snippet: text.slice(offset, at + query.length + 80) });
+      const hit = excerpt(text, at, remaining);
+      hits.push({ ...identify(record), ...hit });
+      remaining -= hit.snippet.length;
+      if (remaining < SNIPPET_CHARS) break;
     }
     return { outputText: JSON.stringify(hits) };
   },

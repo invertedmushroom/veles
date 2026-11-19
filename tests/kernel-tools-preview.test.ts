@@ -96,6 +96,8 @@ describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Is
     await start("child", { sessionId: "child-session", parentSessionId: "session-main", prompt: "child-only" });
     await start("other", { sessionId: "other-session", prompt: "sibling-only" });
     const legacy = await start("legacy", { prompt: "legacy-only" });
+    const decisionText = "packing slip. " + "Details. ".repeat(20) + "Use the blue label.";
+    await start("decision", { sessionId: "session-main", prompt: decisionText });
     const hidden = await start("removed", { sessionId: "session-main", prompt: "deleted-only" });
     const result = await store.appendEvent({
       runId: "main", type: "ToolResultCommitted", nextState: "preparing", eventId: "long",
@@ -108,6 +110,7 @@ describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Is
     for (const query of ["deleted-only", "child-only", "sibling-only", "argument-only", "private value"]) {
       assert.deepEqual(await call("main", "history.search", { query, sessionId: "other-session" }), []);
     }
+    assert.deepEqual(await call("main", "history.search", { query: "question" }), [], "the current question is not evidence for its own answer");
     for (const runId of ["child", "other", "removed", "missing"]) {
       await assert.rejects(call(runId, "history.read", { seq: legacy.seq }), /unavailable/);
     }
@@ -121,9 +124,39 @@ describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Is
     assert.equal(next.nextOffset, null);
     const [hit] = await call("main", "history.search", { query: "TAIL.[x]" });
     assert.equal(hit.seq, result.seq);
+    assert.equal(hit.truncated, true, "a match near the end omits the beginning");
+    const [prefix] = await call("main", "history.search", { query: "password" });
+    assert.equal(prefix.truncated, true, "a match at the beginning omits the end");
+    const [whole] = await call("main", "history.search", { query: "legacy-only" });
+    assert.equal(whole.truncated, false, "a short complete entry needs no expansion");
+    const [decision] = await call("main", "history.search", { query: "packing slip" });
+    assert.equal(decision.snippet, decisionText, "a decision within the per-hit budget is returned in full");
+    const [reordered] = await call("main", "history.search", { query: "TAIL.[x] password" });
+    assert.equal(reordered?.seq, result.seq, "all terms may occur in a different order");
+    assert.deepEqual(await call("main", "history.search", { query: "TAIL.[x] missing" }), []);
     assert.ok((await call("main", "history.read", { seq: hit.seq, offset: hit.offset })).text.includes("tail.[x]"));
     await assert.rejects(call("main", "history.search", { query: " " }), /query/);
     await assert.rejects(call("main", "history.read", { seq: result.seq, offset: -1 }), /offset/);
+  });
+
+  it("gives recent history matches more space within the combined snippet budget", async () => {
+    const { store } = await setupToolsStore();
+    const registry = new BrowserToolRegistry(store);
+    const prompt = "receipt ".padEnd(2000, "x");
+    for (let i = 0; i <= 12; i++) {
+      await store.appendEvent({
+        runId: String(i), eventId: String(i), type: "RunCreated", nextState: "created",
+        payload: { sessionId: "session-main", prompt },
+      });
+    }
+    const result = await registry.executeTool({
+      runId: "12", operationId: "budget", toolName: "history.search", effectClass: "pure_read", args: { query: "receipt" },
+    });
+    const hits: { runId: string; truncated: boolean; snippet: string }[] = JSON.parse(result.outputText);
+    assert.equal(hits[0].runId, "11");
+    assert.equal(hits[0].snippet, prompt);
+    assert.ok(hits.some((hit) => hit.truncated));
+    assert.ok(hits.reduce((length, hit) => length + hit.snippet.length, 0) <= 3840);
   });
 
   it("executes browser workspace tools (write, list, read) and blocks path traversal", async () => {
