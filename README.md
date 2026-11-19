@@ -61,7 +61,7 @@ live modes. Verified readers in parentheses.
 
 ## Checks
 
-`npm run eval:recall` runs an opt-in live recall evaluation using the workbench's OpenAI model and a configured OpenAI key. Each trial asks for a synthetic decision after it leaves the prompt and records which history tools the model used.
+`npm run eval:recall` runs four label-recall trials and one historical patch trial against the workbench's OpenAI model using a configured key. The patch trial passes when the model finds and cites an earlier user instruction, quotes the reason, and retrieves the exact changed lines after a later run edits the same file. Each trial uses synthetic data in an in-memory workspace.
 
 Browser script execution and public fetching use the protected worker and stateless
 validation proxy supplied by Vite dev and preview. Serving only `dist/` requires

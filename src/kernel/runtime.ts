@@ -985,7 +985,7 @@ export class ContextBuilder {
       p.observedFileHashes,
       liveFileTree,
     );
-    const reference = text !== rawText && !String(p.toolName).startsWith("history.")
+    const reference = text !== rawText && !String(p.toolName).startsWith("history.") && p.toolName !== "workspace.diff"
       ? ` [history.read seq=${rec.seq}]`
       : "";
     messages.push({
@@ -2273,7 +2273,7 @@ export class AgentKernelRuntime {
       signal,
     }), signal);
 
-    const observedFileHashes = await this.captureObservedFileHashes(args, outcome);
+    const observedFileHashes = toolName === "workspace.diff" ? {} : await this.captureObservedFileHashes(args, outcome);
     signal.throwIfAborted();
     await this.store.appendEvent({
       eventId: this.nextEventId(runId, "result"),

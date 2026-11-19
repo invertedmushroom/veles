@@ -24,6 +24,7 @@ import type { AgentManager, AgentSession } from "./agent-session.ts";
 import { base64ToBytes, bytesToBase64 } from "./blobs.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
 import { historyTools } from "./history.ts";
+import { workspaceDiffTool } from "./workspace-diff.ts";
 import type {
   ToolExecutionAdapter,
   ToolExecutionOutcome,
@@ -2358,6 +2359,7 @@ export function createDefaultWorkspaceTools(
   return [
     readWorkspaceFileTool,
     ...historyTools,
+    workspaceDiffTool,
     inspectWorkspaceImageTool,
     listWorkspaceFilesTool,
     writeWorkspaceFileTool,

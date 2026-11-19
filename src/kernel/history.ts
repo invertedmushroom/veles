@@ -11,7 +11,7 @@ const SNIPPET_CHARS = 320;
 const SEARCH_TEXT_BUDGET = MAX_HITS * SNIPPET_CHARS;
 const CREDENTIAL_FIELD = /((?:["']?\b(?:api[_-]?key|password|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization)\b["']?)\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:basic|bearer)\s+[^\s,;}]+|[^\s,;}]+)/gi;
 
-async function sessionHistory(store: WorkspaceKernelStore, caller?: LocalToolExecutionContext) {
+export async function sessionHistory(store: WorkspaceKernelStore, caller?: LocalToolExecutionContext) {
   const records = await store.getJournal();
   const start = records.find((r) => r.type === "RunCreated" && r.runId === caller?.runId);
   if (!start) return [];
@@ -20,6 +20,10 @@ async function sessionHistory(store: WorkspaceKernelStore, caller?: LocalToolExe
   const allowed = ContextBuilder.resolveAllowedSessionRuns(records, scope);
   if (!allowed.has(start.runId)) return [];
   return records.filter((r) => allowed.has(r.runId));
+}
+
+export function redactHistoryText(text: string): string {
+  return redactKnownTokens(text.replace(CREDENTIAL_FIELD, "$1<REDACTED>"));
 }
 
 // Only conversation text and ordinary tool output can be quoted. Never serialize
@@ -35,12 +39,12 @@ function historyText(record: RunJournalRecord): string | undefined {
       text = record.payload.assistantText;
       break;
     case "ToolResultCommitted":
-      if (String(record.payload.toolName).startsWith("history.")) return;
+      if (String(record.payload.toolName).startsWith("history.") || record.payload.toolName === "workspace.diff") return;
       text = record.payload.outputText;
       break;
   }
   if (typeof text !== "string") return;
-  return redactKnownTokens(text.replace(CREDENTIAL_FIELD, "$1<REDACTED>"));
+  return redactHistoryText(text);
 }
 
 function identify(record: RunJournalRecord) {
@@ -73,7 +77,7 @@ function excerpt(text: string, at: number, remaining: number) {
 const search: RegisteredBrowserTool = {
   spec: {
     name: "history.search", effectClass: "pure_read", requiresApproval: false,
-    description: "Find earlier user instructions, assistant messages and tool output containing all query terms, newest first. When a relevant hit is truncated, call history.read with its seq for the full decision before relying on older matches.",
+    description: "Search earlier user instructions, assistant messages and tool output, newest first. Every query word must occur literally. Start with distinctive topic words. If no hits, retry with fewer words. Use the latest applicable correction and quote exact values from it. For truncated entries, call history.read with the seq.",
     parametersSchema: {
       type: "object", properties: { query: { type: "string", maxLength: MAX_QUERY_CHARS } }, required: ["query"],
     },

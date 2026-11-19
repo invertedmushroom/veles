@@ -202,6 +202,7 @@ const READ_ONLY_FILE_TOOLS = new Set([
   "workspace.read_file",
   "workspace.inspect_image",
   "workspace.list_files",
+  "workspace.diff",
 ]);
 
 function isReadOnlyFileTool(toolName: unknown): boolean {
@@ -775,7 +776,7 @@ export class WorkspaceKernelStore {
     }
 
     // Step 1: Write content-addressed blobs BEFORE committing the journal transaction
-    const { tree, historyBlobHashes } = await this.stageFileUpdates(
+    const { tree, historyBlobHashes, changes } = await this.stageFileUpdates(
       wsId, input.fileUpdates, meta.historyBlobHashes,
     );
 
@@ -791,7 +792,9 @@ export class WorkspaceKernelStore {
       timestampMs: now,
       relatedOperationId: input.relatedOperationId ?? null,
       committedState: input.nextState,
-      payload: input.payload,
+      payload: input.type === "ToolResultCommitted"
+        ? { ...input.payload, fileChanges: changes }
+        : input.payload,
     };
 
     const nextMeta: WorkspaceMetadata = {
@@ -816,26 +819,38 @@ export class WorkspaceKernelStore {
     wsId: WorkspaceId,
     fileUpdates?: Readonly<Record<string, Uint8Array | string | null>>,
     ownedHashes?: readonly Sha256Hex[],
-  ): Promise<{ tree: Record<string, Sha256Hex>; historyBlobHashes: readonly Sha256Hex[] }> {
+  ) {
     const tree = await this.journalBackend.getFileTree(wsId);
+    const changes: { path: string; before: Sha256Hex | null; after: Sha256Hex | null }[] = [];
     if (!fileUpdates) {
-      return { tree, historyBlobHashes: ownedHashes ?? Object.values(tree) };
+      return { tree, historyBlobHashes: ownedHashes ?? Object.values(tree), changes };
     }
     const history = new Set([...(ownedHashes ?? []), ...Object.values(tree)]);
     for (const [relPath, content] of Object.entries(fileUpdates)) {
       const safePath = normalizeSafeWorkspacePath(relPath);
+      const before = Object.hasOwn(tree, safePath) ? tree[safePath]! : null;
       if (content === null) {
         delete tree[safePath];
+        if (before !== null) changes.push({ path: safePath, before, after: null });
         continue;
       }
       const sha256 =
         typeof content === "string"
           ? await this.blobStore.putText(content)
           : await this.blobStore.putBytes(content);
-      tree[safePath] = sha256;
+      Object.defineProperty(tree, safePath, { value: sha256, writable: true, enumerable: true, configurable: true });
       history.add(sha256);
+      if (before !== sha256) changes.push({ path: safePath, before, after: sha256 });
     }
-    return { tree, historyBlobHashes: [...history] };
+    return { tree, historyBlobHashes: [...history], changes };
+  }
+
+  public async readHistoricalBytes(workspaceId: WorkspaceId, hash: Sha256Hex): Promise<Uint8Array> {
+    if (workspaceId !== this.activeWorkspaceId) throw new Error("Workspace file history unavailable");
+    const meta = await this.journalBackend.getMetadata(workspaceId);
+    const owned = meta?.historyBlobHashes ?? Object.values(await this.journalBackend.getFileTree(workspaceId));
+    if (!owned.includes(hash)) throw new Error("Workspace file history unavailable");
+    return this.blobStore.getBytesVerified(hash);
   }
 
   public async readFileBytes(relPath: string): Promise<Uint8Array> {

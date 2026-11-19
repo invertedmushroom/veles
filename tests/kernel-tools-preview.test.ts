@@ -51,13 +51,23 @@ describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Is
     const { store } = await setupToolsStore("ws-recall");
     const registry = new BrowserToolRegistry(store);
     const correction = "Preserve card IDs when dragging.";
+    const path = "preview/drag.js";
+    await store.writeWorkspaceFile(path, "copy(card)\n");
     const old = await store.appendEvent({
       runId: "early", eventId: "early-prompt", type: "RunCreated", nextState: "created",
       payload: { prompt: correction }, // Legacy main-session turn
     });
     await store.appendEvent({
+      runId: "early", eventId: "drag-edit", type: "ToolResultCommitted", nextState: "preparing",
+      payload: { toolName: "workspace.edit_file" }, fileUpdates: { [path]: "move(card)\n" },
+    });
+    await store.appendEvent({
       runId: "filler", eventId: "filler-prompt", type: "RunCreated", nextState: "created",
       payload: { sessionId: "session-main", prompt: "x".repeat(50_000) },
+    });
+    await store.appendEvent({
+      runId: "filler", eventId: "later-edit", type: "ToolResultCommitted", nextState: "preparing",
+      payload: { toolName: "workspace.write_file" }, fileUpdates: { [path]: "animate(card)\n" },
     });
     let round = 0;
     const runtime = new AgentKernelRuntime(store, {
@@ -74,9 +84,17 @@ describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Is
           assert.equal(hit.seq, old.seq);
           yield { ...common, deltaText: "", finishReason: "tool_calls",
             toolCalls: [{ id: "r", name: "history.read", argumentsJson: JSON.stringify({ seq: hit.seq }) }] };
-        } else {
+        } else if (round === 3) {
           const entry = JSON.parse(req.messages.find((m) => m.toolCallId === "r")!.content);
           assert.equal(entry.text, correction);
+          yield { ...common, deltaText: "", finishReason: "tool_calls",
+            toolCalls: [{ id: "diff", name: "workspace.diff", argumentsJson: JSON.stringify({ runId: entry.runId, path }) }] };
+        } else {
+          const entry = JSON.parse(req.messages.find((m) => m.toolCallId === "r")!.content);
+          const result = JSON.parse(req.messages.find((m) => m.toolCallId === "diff")!.content);
+          assert.equal(result.complete, true);
+          assert.match(result.patch, /-copy\(card\)\n\+move\(card\)/);
+          assert.doesNotMatch(result.patch, /animate/);
           yield { ...common, deltaText: `${entry.text} (seq ${entry.seq})`, finishReason: "stop", toolCalls: [] };
         }
       },
@@ -84,6 +102,72 @@ describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Is
     assert.equal(await runtime.startRun("recall", "What was my earlier constraint?", DEFAULT_CONFIG,
       { sessionId: "session-main" }), "completed");
     assert.equal((await store.getJournal()).at(-1)?.payload.assistantText, `${correction} (seq ${old.seq})`);
+  });
+
+  it("isolates historical patches, splits interleaved writes and reports unavailable evidence", async () => {
+    const { store } = await setupToolsStore();
+    const registry = new BrowserToolRegistry(store);
+    const start = (runId: string, sessionId: string) => store.appendEvent({
+      runId, eventId: runId, type: "RunCreated", nextState: "created", payload: { sessionId },
+    });
+    const change = (runId: string, eventId: string, fileUpdates: Record<string, string | Uint8Array | null>) =>
+      store.appendEvent({ runId, eventId, type: "ToolResultCommitted", nextState: "preparing", payload: {}, fileUpdates });
+    const diff = async (caller: string, runId: string, args: Record<string, unknown> = {}) =>
+      JSON.parse((await registry.executeTool({ runId: caller, operationId: "diff", toolName: "workspace.diff",
+        effectClass: "pure_read", args: { runId, ...args } })).outputText);
+    await start("one", "session-main");
+    await start("other", "sibling");
+    await change("one", "create", { "a.txt": "password=private", "binary": new Uint8Array([0, 1]) });
+    await change("other", "interleave", { "a.txt": "second version" });
+    await change("one", "delete", { "a.txt": null });
+    assert.deepEqual((await diff("one", "one")).paths, ["a.txt", "binary"]);
+    const first = await diff("one", "one", { path: "a.txt" });
+    assert.match(first.patch, /--- \/dev\/null/);
+    assert.match(first.patch, /password=<REDACTED>/);
+    assert.doesNotMatch(first.patch, /private|second version/);
+    const last = await diff("one", "one", { path: "a.txt", offset: first.nextOffset });
+    assert.match(last.patch, /-second version/);
+    assert.match(last.patch, /\+\+\+ \/dev\/null/);
+    assert.equal(last.nextOffset, null);
+    assert.equal((await diff("one", "one", { path: "binary" })).reason, "binary content");
+    await assert.rejects(diff("other", "one"), /unavailable/);
+    await assert.rejects(diff("one", "other"), /unavailable/);
+    await assert.rejects(diff("one", "one", { path: "../a.txt" }), /UNSAFE_PATH/);
+    await start("reader", "session-main");
+    const bundle = await store.exportWorkspaceBundle();
+    const legacy = structuredClone(bundle);
+    for (const rec of legacy.journal) delete rec.payload.fileChanges;
+    await store.importWorkspaceBundle(legacy);
+    assert.equal((await diff("reader", "one")).complete, false);
+    await assert.rejects(diff("reader", "one", { path: "a.txt" }), /unavailable/);
+    await store.importWorkspaceBundle(bundle);
+    assert.equal((await diff("reader", "one", { path: "a.txt" })).patch, first.patch);
+    const missingBytes = structuredClone(bundle);
+    delete (missingBytes.blobsBase64 as Record<string, string>)[first.after];
+    await store.importWorkspaceBundle(missingBytes);
+    await assert.rejects(diff("reader", "one", { path: "a.txt" }), /history unavailable/);
+    await store.deleteRun("one");
+    await assert.rejects(diff("reader", "one"), /unavailable/);
+  });
+
+  it("combines consecutive changes and bounds historical text patches", async () => {
+    const { store } = await setupToolsStore();
+    const registry = new BrowserToolRegistry(store);
+    await store.appendEvent({ runId: "writer", eventId: "start", type: "RunCreated", nextState: "created", payload: {} });
+    for (const [index, text] of ["draft", "x".repeat(9000)].entries()) {
+      await store.appendEvent({ runId: "writer", eventId: "write-" + index, type: "ToolResultCommitted",
+        nextState: "preparing", payload: {}, fileUpdates: { "story.txt": text } });
+    }
+    const args = { runId: "writer", path: "story.txt" };
+    const result = await registry.executeTool({ runId: "writer", operationId: "diff", toolName: "workspace.diff",
+      effectClass: "pure_read", args });
+    const patch = JSON.parse(result.outputText);
+    assert.equal(patch.nextOffset, null);
+    assert.equal(patch.truncated, true);
+    assert.equal(patch.patch.length, 8000);
+    assert.equal(patch.firstSeq, 2);
+    assert.equal(patch.lastSeq, 3);
+    assert.doesNotMatch(patch.patch, /draft/);
   });
 
   it("applies session visibility and redaction before searching or paging history", async () => {
