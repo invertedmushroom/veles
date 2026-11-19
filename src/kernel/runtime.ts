@@ -2029,13 +2029,17 @@ export class AgentKernelRuntime {
   }
 
   private async toolCallWorkspaceVersion(call: ToolCallSpec): Promise<string | null> {
-    if (!["workspace.read_file", "workspace.inspect_image", "workspace.list_files"].includes(call.name)) {
+    if (!["workspace.read_file", "workspace.inspect_image", "workspace.list_files", "workspace.verify"].includes(call.name)) {
       return null;
     }
     try {
       const tree = await this.store.getFileTree();
       if (call.name === "workspace.list_files") return JSON.stringify(Object.keys(tree).sort());
-      const path = String(parseToolArgs(call.argumentsJson).path ?? "").trim();
+      const args = parseToolArgs(call.argumentsJson);
+      if (call.name === "workspace.verify") {
+        return JSON.stringify([args.sourcePath, args.testPath].map(path => tree[String(path).trim()] ?? null));
+      }
+      const path = String(args.path ?? "").trim();
       return JSON.stringify(tree[path] ?? null);
     } catch {
       // Duplicate detection must not prevent the tool's normal error recovery.

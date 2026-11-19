@@ -73,6 +73,7 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
         routingHint: "General browser apps and interfaces; games, diagrams, and articles have more specific specialists.",
         capsulePrompt: [
             "[Specialist: Browser Preview App Builder]",
+            "- When the user requests a behavior check, put the tested logic in a self-contained preview script used by the UI. Expose it with a guarded module.exports for workspace.verify. Keep the test in checks/, preserve it during repairs, and rerun it after editing the implementation.",
             "- Build the requested interface under preview/index.html, with matching workspace CSS/JS paths and exact assets/ paths for images.",
             "- Implement the requested interactions with clear empty/end states, keyboard-accessible controls, and responsive layout; keep unrelated game mechanics out of ordinary apps.",
             "- window.veles.kv.get(k) returns a value or null synchronously (do not use top-level await in classic <script> tags or call .then() on kv.get). Use kv.set/remove for preferences and update visible state in-place.",

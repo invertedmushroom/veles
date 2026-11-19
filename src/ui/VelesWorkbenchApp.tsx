@@ -6,7 +6,8 @@
  * Zero imports from `src/kernel/**`, `IndexedDB`, or `OPFS` (`!INVARIANT [Coupling_Cohesion_Law]`).
  * Cyclomatic complexity V(G) <= 10 per function.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { latestVerification } from "./verification.ts";
 import { DECISION_MODE_PRESETS, PROVIDER_PRESETS } from "./service-presets.ts";
 import { ModelCatalog } from "./ModelCatalog.tsx";
 import { loadServiceSettings, saveServiceSettings } from "./service-settings.ts";
@@ -964,6 +965,7 @@ function usePreviewSensorBridge(
 }
 
 function RightArtifactAndPreviewPane({
+  verification,
   rightTab, expanded, onExpand,
   previewGen,
   activeFilePath,
@@ -982,6 +984,7 @@ function RightArtifactAndPreviewPane({
   onToggleAutoRepair,
   onFixPreviewError, runBusy,
 }: {
+  readonly verification: ReturnType<typeof latestVerification>;
   readonly expanded: boolean;
   readonly onExpand: () => void;
   readonly rightTab: "code" | "preview";
@@ -1030,6 +1033,20 @@ function RightArtifactAndPreviewPane({
       </div>
       <div className="pane-body inspector-body">
         <div className="inspector-code" style={{ display: rightTab === "code" ? "flex" : "none" }}>
+          {verification && <section className="section-box" aria-label="Workspace test">
+            <div className="section-title">
+              <span>Workspace test</span>
+              <strong>{verification.stale ? "Stale" : { passed: "Passed", failed: "Failed", unavailable: "Unavailable" }[verification.status]}</strong>
+            </div>
+            <div>
+              <code>{verification.testPath}</code>
+              {verification.stale && <p>Inputs changed since this test {verification.status === "unavailable" ? "was attempted" : verification.status}.</p>}
+              {verification.diagnostic && <pre className="code-pre">{verification.diagnostic}</pre>}
+              <details><summary>Checked versions</summary>
+                <pre className="code-pre">{verification.sourcePath}{"\n"}{verification.sourceHash ?? "Missing"}{"\n"}{verification.testPath}{"\n"}{verification.testHash ?? "Missing"}</pre>
+              </details>
+            </div>
+          </section>}
           {!selectedRecord && <div className="section-box">
             <div className="section-title">
               <span>File: {activeFilePath ?? "(none)"}</span>
@@ -1322,6 +1339,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   }, [hasRenderableEntry, workspaceAssetsSignature, selectedFile, rightTab]);
 
   const snap = view.snapshot;
+  const verification = useMemo(() => snap && latestVerification(snap, view.manifestSeq), [snap, view.manifestSeq]);
   const isObserver = snap?.leaseMode === "ReadOnly_Observer";
   const activeFilePath =
     (selectedFile && snap?.files[selectedFile] !== undefined
@@ -1557,6 +1575,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
       }
       inspectorPane={
         <RightArtifactAndPreviewPane
+          verification={verification}
           expanded={expandedPane === "inspector"}
           onExpand={() => setExpandedPane((pane) => pane === "inspector" ? null : "inspector")}
           rightTab={rightTab}

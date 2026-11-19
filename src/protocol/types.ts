@@ -14,6 +14,15 @@ export type OperationId = string;
 export type GatewayInstanceId = string;
 export type Sha256Hex = string;
 
+export interface WorkspaceVerificationResult {
+  readonly sourcePath: string;
+  readonly sourceHash: Sha256Hex | null;
+  readonly testPath: string;
+  readonly testHash: Sha256Hex | null;
+  readonly status: "passed" | "failed" | "unavailable";
+  readonly diagnostic: string;
+}
+
 /**
  * Side-effect classification for every tool.
  * Governs deterministic crash recovery when the browser or gateway disconnects mid-execution.

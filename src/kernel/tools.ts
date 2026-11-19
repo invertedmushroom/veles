@@ -25,6 +25,7 @@ import { base64ToBytes, bytesToBase64 } from "./blobs.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
 import { historyTools } from "./history.ts";
 import { workspaceDiffTool } from "./workspace-diff.ts";
+import { createVerificationTool, VERIFY_BODY } from "./verification.ts";
 import type {
   ToolExecutionAdapter,
   ToolExecutionOutcome,
@@ -1800,6 +1801,7 @@ function assertNoDynamicImportSyntax(code: string): void {
 
 export function buildIsolatedWorkerBootstrapSource(): string {
   return `
+(() => {
 const __postToHost = self.postMessage.bind(self);
 const __origSetTimeout = self.setTimeout.bind(self);
 const __origSetInterval = self.setInterval.bind(self);
@@ -1842,7 +1844,10 @@ self.onmessage = async (ev) => {
     const AsyncFn = Object.getPrototypeOf(async function(){}).constructor;
     const GenFn = Object.getPrototypeOf(function*(){}).constructor;
     const AsyncGenFn = Object.getPrototypeOf(async function*(){}).constructor;
-    const __runUserScript = new AsyncFn(
+    const checking = msg.kind === "verify";
+    const loadSubject = checking ? new Function("module", "exports", "'use strict';\\n" + msg.source) : null;
+    const checkSubject = checking ? new Function("subject", "'use strict';\\n" + msg.test) : null;
+    const __runUserScript = checking ? null : new AsyncFn(
       "files", "readFile", "writeFile", "console", "tools", "listFiles", "searchFiles", "editFile", "fetchUrl",
       "'use strict';\\n" + code
     );
@@ -1860,6 +1865,11 @@ self.onmessage = async (ev) => {
       if (typeof cb !== "function") blockedCtor();
       return __origSetInterval(cb, ms, ...rest);
     };
+    if (checking) {
+      ${VERIFY_BODY}
+      __postToHost({ ok: true, hasResult: true, resultJson: "true" });
+      return;
+    }
     const __initialFilesJson = initialFilesJson;
     ${SANDBOX_SCRIPT_RUNNER_BODY}
     __postToHost({
@@ -1875,6 +1885,7 @@ self.onmessage = async (ev) => {
   }
 };
 __postToHost({ ready: true });
+})();
 `;
 }
 
@@ -1927,8 +1938,7 @@ async function handleWorkerFetchRpc(
 }
 
 async function runScriptInBrowserWorker(
-  code: string,
-  initialFiles: Record<string, string>,
+  request: { code: string; initialFilesJson: string } | { kind: "verify"; source: string; test: string },
   signal?: AbortSignal,
 ): Promise<IsolatedScriptExecutionResult> {
   if (signal?.aborted) throw new Error("ERR_TOOL_ABORTED: Script execution cancelled");
@@ -1958,7 +1968,7 @@ async function runScriptInBrowserWorker(
         return;
       }
       if (data?.rpc === "fetch_url" && typeof data.rpcId === "number") {
-        void handleWorkerFetchRpc(worker, data.rpcId, data.url, signal);
+        if (!("kind" in request)) void handleWorkerFetchRpc(worker, data.rpcId, data.url, signal);
         return;
       }
       cleanup();
@@ -1974,10 +1984,7 @@ async function runScriptInBrowserWorker(
         ? err.message || "ERR_SCRIPT_WORKER_ERROR"
         : "ERR_SCRIPT_SANDBOX_UNAVAILABLE: The protected /api/sandbox/worker.js service is required (Vite dev or preview)."));
     };
-    worker.postMessage({
-      code,
-      initialFilesJson: JSON.stringify(initialFiles),
-    });
+    worker.postMessage(request);
   });
 }
 
@@ -2051,8 +2058,33 @@ async function executeIsolatedWorkspaceScript(
   const isNodeEnv =
     typeof process !== "undefined" && Boolean(process.versions?.node);
   if (isNodeEnv) return runScriptInNodeVm(code, initialFiles, signal);
-  if (typeof Worker === "function") return runScriptInBrowserWorker(code, initialFiles, signal);
+  if (typeof Worker === "function") return runScriptInBrowserWorker({ code, initialFilesJson: JSON.stringify(initialFiles) }, signal);
   throw new Error("ERR_SCRIPT_SANDBOX_UNAVAILABLE: Browser Workers are required.");
+}
+
+async function executeWorkspaceCheck(source: string, test: string, signal?: AbortSignal): Promise<void> {
+  assertNoDynamicImportSyntax(source);
+  assertNoDynamicImportSyntax(test);
+  signal?.throwIfAborted();
+  if (typeof process !== "undefined" && process.versions?.node) {
+    const vm = await import("node:vm");
+    const context = vm.createContext(Object.create(null), {
+      codeGeneration: { strings: false, wasm: false }, microtaskMode: "afterEvaluate",
+    });
+    const options = { parsingContext: context };
+    context.loadSubject = vm.compileFunction("'use strict';\n" + source, ["module", "exports"], options);
+    context.checkSubject = vm.compileFunction("'use strict';\n" + test, ["subject"], options);
+    const diagnostic = new vm.Script(`((loadSubject, checkSubject) => {
+      delete globalThis.loadSubject; delete globalThis.checkSubject;
+      try { ${VERIFY_BODY}; return null; }
+      catch (err) { return String(err?.message ?? err).slice(0, 500); }
+    })(globalThis.loadSubject, globalThis.checkSubject)`).runInContext(context, { timeout: 5000 });
+    if (diagnostic !== null) throw new Error(diagnostic);
+    return;
+  }
+  if (typeof Worker !== "function") throw new Error("ERR_SCRIPT_SANDBOX_UNAVAILABLE: Browser Workers are required.");
+  const outcome = await runScriptInBrowserWorker({ kind: "verify", source, test }, signal);
+  if (outcome.result !== true) throw new Error("Verification worker returned no verdict.");
 }
 
 const runWorkspaceScriptTool: RegisteredBrowserTool = {
@@ -2360,6 +2392,7 @@ export function createDefaultWorkspaceTools(
     readWorkspaceFileTool,
     ...historyTools,
     workspaceDiffTool,
+    createVerificationTool(assertSafeWorkspacePath, executeWorkspaceCheck),
     inspectWorkspaceImageTool,
     listWorkspaceFilesTool,
     writeWorkspaceFileTool,

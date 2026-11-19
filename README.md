@@ -63,6 +63,12 @@ live modes. Verified readers in parentheses.
 
 `npm run eval:recall` runs four label-recall trials and one historical patch trial against the workbench's OpenAI model using a configured key. The patch trial passes when the model finds and cites an earlier user instruction, quotes the reason, and retrieves the exact changed lines after a later run edits the same file. Each trial uses synthetic data in an in-memory workspace.
 
+### Checking a generated app
+
+Ask the workbench agent to run `workspace.verify` with a source path and a test path. The source exports its functions with `module.exports`. The test is a synchronous JavaScript function body that calls those functions through `subject`, returns `true` on success, and throws or returns a diagnostic string on failure. Both files must be self-contained. The Code Inspector shows the latest result and the two SHA-256 hashes. Changing either input marks that result stale.
+
+The [task board example](examples/task-board/preview/index.html) uses the same move function in its preview and its test. Open the example in a browser to try the board. With the workbench's OpenAI key configured, `npm run eval:board` seeds a temporary workspace with a duplication bug and asks the model to repair the move and pass the original test.
+
 Browser script execution and public fetching use the protected worker and stateless
 validation proxy supplied by Vite dev and preview. Serving only `dist/` requires
 equivalent endpoints; missing services produce explicit tool errors.

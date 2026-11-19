@@ -29,6 +29,7 @@ import {
 import type { PreviewSandboxHost } from "./preview-sandbox.ts";
 
 export interface AppClientStateView {
+  readonly manifestSeq: number;
   readonly snapshot: WorkspaceStateSnapshot | null;
   readonly selectedProvider: ProviderModelConfigSpec;
   readonly serviceConfig: ServiceCapabilitiesConfigSpec;
@@ -171,6 +172,7 @@ export class VelesAppClient {
 
   public getStateView(): AppClientStateView {
     return {
+      manifestSeq: this.materializedHeadSeq,
       snapshot: this.snapshot,
       selectedProvider: { ...this.selectedProvider },
       serviceConfig: {

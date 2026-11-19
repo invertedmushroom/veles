@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Editorial board</title>
+<style>
+  body { margin: 2rem; font: 1rem/1.5 "Source Sans 3", system-ui, sans-serif; color: #21322d; background: #f7f7f2; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; max-width: 48rem; }
+  section { border-top: 3px solid #526e60; }
+  ul { list-style: none; padding: 0; }
+  li { display: flex; align-items: center; justify-content: space-between; padding: .65rem; margin-bottom: .4rem; background: white; border: 1px solid #cdd6cc; }
+  button { font: inherit; cursor: pointer; }
+</style>
+<h1>Editorial board</h1>
+<main>
+  <section><h2>To do</h2><ul id="todo"></ul></section>
+  <section><h2>Done</h2><ul id="done"></ul></section>
+</main>
+<script src="board.js"></script>
+<script>
+  let board = { todo: ["draft", "review"], done: ["publish"] };
+  function render() {
+    for (const [column, cards] of Object.entries(board)) {
+      const list = document.getElementById(column);
+      list.replaceChildren();
+      for (const id of cards) {
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        const destination = column === "todo" ? "done" : "todo";
+        button.textContent = destination === "done" ? "Complete" : "Reopen";
+        button.setAttribute("aria-label", button.textContent + " " + id);
+        button.onclick = () => { board = moveCard(board, id, destination); render(); };
+        item.append(id, button);
+        list.append(item);
+      }
+    }
+  }
+  render();
+</script>
+</html>

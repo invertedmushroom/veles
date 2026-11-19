@@ -47,6 +47,28 @@ async function setupToolsStore(workspaceId = "ws-tools") {
 }
 
 describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Isolation", () => {
+  it("verifies committed JS inputs with a strict verdict and reports unavailable revisions", async () => {
+    const { store } = await setupToolsStore();
+    const registry = new BrowserToolRegistry(store);
+    const testPath = "checks/double.js";
+    const sourcePath = "preview/double.js";
+    const check = async () => JSON.parse((await registry.executeTool({
+      runId: "checks", operationId: "verify", toolName: "workspace.verify", effectClass: "pure_read", args: { sourcePath, testPath },
+    })).outputText);
+    await store.writeWorkspaceFile(sourcePath, "exports.double = n => 2 * n;");
+    const missing = await check();
+    assert.equal(missing.status, "unavailable");
+    assert.equal(missing.testHash, null);
+    for (const body of ["", "return false;", "return Promise.reject(new Error('async test'));"]) {
+      await store.writeWorkspaceFile(testPath, body);
+      assert.equal((await check()).status, "failed");
+    }
+    await store.writeWorkspaceFile(testPath, "return typeof fetchUrl === 'undefined' && typeof writeFile === 'undefined' && subject.double(3) === 6;");
+    const tree = await store.getFileTree();
+    const passed = await check();
+    assert.deepEqual(passed, { sourcePath, testPath, sourceHash: tree[sourcePath], testHash: tree[testPath], status: "passed", diagnostic: "" });
+    assert.deepEqual(await store.getFileTree(), tree);
+  });
   it("recovers an evicted user correction through search and a cited history read", async () => {
     const { store } = await setupToolsStore("ws-recall");
     const registry = new BrowserToolRegistry(store);
