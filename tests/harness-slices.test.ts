@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type {
-    InferenceAdapter,
-    NormalizedStreamChunk,
-    ProviderModelConfig,
+import {
+    type InferenceAdapter,
+    type NormalizedStreamChunk,
+    OpenAICompatibleAdapter,
+    type ProviderModelConfig,
 } from "../src/inference/openai-compatible.ts";
 import { AgentManager } from "../src/kernel/agent-session.ts";
 import {
@@ -3210,6 +3211,103 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         assert.ok(
             ws12Warnings.some((w) => w.includes("snake.slice(1).some")),
             `Expected post-unshift snake[0] self-collision warning, got ${JSON.stringify(ws12Warnings)}`,
+        );
+
+        // 8. Streams delta.reasoning_content live via STREAM_DELTA, preserves truncated reasoning fallback, and routes "continue" with prior task prompt (veles-ws-workspace-5-qfdw-seq-10.json)
+        const sseBody = [
+            `data: ${JSON.stringify({
+                id: "chatcmpl-lao3sqo60wbedeekzib39",
+                object: "chat.completion.chunk",
+                model: "underdog-saluki-27b-1.0",
+                choices: [{ index: 0, delta: { reasoning_content: " edge cases" }, finish_reason: null }],
+            })}`,
+            `data: ${JSON.stringify({
+                id: "chatcmpl-lao3sqo60wbedeekzib39",
+                object: "chat.completion.chunk",
+                model: "underdog-saluki-27b-1.0",
+                choices: [{ index: 0, delta: { reasoning_content: " in Snake." }, finish_reason: "length" }],
+            })}`,
+            "data: [DONE]",
+            "",
+        ].join("\n\n");
+        const reasoningAdapter = new OpenAICompatibleAdapter(async () => ({
+            ok: true,
+            status: 200,
+            body: new ReadableStream({
+                start(controller) {
+                    controller.enqueue(new TextEncoder().encode(sseBody));
+                    controller.close();
+                },
+            }),
+        }));
+        const { store: ws5Store } = await createSliceWorkspace("ws-5-reasoning");
+        const ws5Runtime = new AgentKernelRuntime(
+            ws5Store,
+            reasoningAdapter,
+            new BrowserToolRegistry(ws5Store, createDefaultWorkspaceTools()),
+            createDefaultWorkspaceTools().map((t) => t.spec),
+            { multiTurnWorkspaceContext: true },
+        );
+        const streamedDeltas: string[] = [];
+        ws5Runtime.onEvent((ev) => {
+            if (ev.type === "STREAM_DELTA" && typeof ev.detail?.deltaText === "string") {
+                streamedDeltas.push(ev.detail.deltaText);
+            }
+        });
+        await ws5Runtime.startRun(
+            "run-ws5-1",
+            "let's create a snake game with canvas and high score",
+            {
+                providerId: "lm-studio",
+                baseUrl: "http://127.0.0.1:1234/v1",
+                model: "underdog-saluki-27b-1.0",
+            },
+            { sessionId: "session-main" },
+        );
+        assert.ok(
+            streamedDeltas.join("").includes("💭 Thinking...\n edge cases in Snake."),
+            `Expected live STREAM_DELTA for reasoning_content, got ${JSON.stringify(streamedDeltas)}`,
+        );
+        const ws5JournalAfter1 = await ws5Store.getJournal();
+        const completedRec1 = ws5JournalAfter1.find(
+            (r) => r.runId === "run-ws5-1" && r.type === "RunCompleted",
+        );
+        assert.match(
+            String(completedRec1?.payload.assistantText ?? ""),
+            /\[Reasoning truncated before tool call[\s\S]*edge cases in Snake\./,
+        );
+
+        // Follow-up "continue" run retains canvas-game-builder routing and appends the anti-spiral nudge to wire messages
+        await ws5Runtime.startRun(
+            "run-ws5-2",
+            "continue",
+            {
+                providerId: "lm-studio",
+                baseUrl: "http://127.0.0.1:1234/v1",
+                model: "underdog-saluki-27b-1.0",
+            },
+            { sessionId: "session-main" },
+        );
+        const ws5JournalAfter2 = await ws5Store.getJournal();
+        const routingRec2 = ws5JournalAfter2.find(
+            (r) =>
+                r.runId === "run-ws5-2" &&
+                r.type === "CheckpointCommitted" &&
+                Boolean(r.payload.harnessRouting),
+        );
+        const routing2 = routingRec2?.payload.harnessRouting as
+            | { specialistIds?: string[] }
+            | undefined;
+        assert.deepEqual(routing2?.specialistIds, ["canvas-game-builder"]);
+        const builtWs5Msgs = ContextBuilder.buildMessages(ws5JournalAfter2, {
+            sessionId: "session-main",
+        });
+        const continueUserMsg = builtWs5Msgs.find(
+            (m) => m.role === "user" && m.runId === "run-ws5-2",
+        );
+        assert.match(
+            String(continueUserMsg?.content ?? ""),
+            /Skip extended thinking and emit the required tool calls immediately/,
         );
     });
 });
