@@ -48,7 +48,7 @@ def list_subsystems() -> list[dict[str, str]]:
         return results
     for path in sorted(SUBSYSTEMS_DIR.glob("*.md")):
         meta, _ = context_query.parse_meta_header(path.read_text(encoding="utf-8", errors="replace"))
-        results.append({"subsystem": path.stem, "path": str(path.relative_to(REPO_ROOT)), "meta": meta})
+        results.append({"subsystem": path.stem, "path": context_query.relative_posix(path, REPO_ROOT), "meta": meta})
     return results
 
 
@@ -87,7 +87,7 @@ def query_design_lore(subsystem_or_concern: str) -> list[dict[str, Any]]:
 
 
 @mcp.tool()
-def get_context_for_change(file_paths: list[str] | str = "", query: str = "") -> dict[str, Any]:
+def get_context_for_change(file_paths: list[str] = (), query: str = "") -> dict[str, Any]:
     """Return sliced subsystem specs, matching symptom rows, DesignLore, and specialist routing in one call."""
     return context_query.get_context_for_change(
         REPO_ROOT,

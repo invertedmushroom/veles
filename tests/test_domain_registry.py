@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 from io import StringIO
 import json
 import os
@@ -311,6 +312,118 @@ class DomainRegistryTests(unittest.TestCase):
                     trace,
                 )
             self.assertEqual(buf.getvalue(), "")
+
+    def test_parse_symptom_rows_preserves_escaped_pipes(self):
+        cq = load_script("context_query_pipe_test", REPO_ROOT / ".harness/gates/context_query.py")
+        symptom_file = self.root / ".context/symptom-cause-fix.md"
+        symptom_file.parent.mkdir(parents=True, exist_ok=True)
+        symptom_file.write_text(
+            "| Subsystem / path | Reproducible symptom | Verified cause | Recovery and verification |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            r"| `src/ui/preview-sandbox.ts` | Canvas sizes to `0x0` (`w \|\| 0`) | Hidden tab (`tab \|\| none`) | Guard with `clientWidth \|\| 800` and preserve trailing tail. |"
+            "\n",
+            encoding="utf-8",
+        )
+        rows = cq.parse_symptom_rows(symptom_file)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["symptom"], "Canvas sizes to `0x0` (`w || 0`)")
+        self.assertEqual(rows[0]["cause"], "Hidden tab (`tab || none`)")
+        self.assertIn("`clientWidth || 800`", rows[0]["fix"])
+        self.assertTrue(rows[0]["fix"].endswith("preserve trailing tail."))
+
+    def test_prompt_context_pointers_ranks_by_prompt_keywords_for_file_prompts(self):
+        cq = load_script("context_query_rank_test", REPO_ROOT / ".harness/gates/context_query.py")
+        symptom_file = self.root / ".context/symptom-cause-fix.md"
+        symptom_file.parent.mkdir(parents=True, exist_ok=True)
+        symptom_file.write_text(
+            "| Subsystem / path | Reproducible symptom | Verified cause | Recovery and verification |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| `src/kernel/runtime.ts` | Old timeout retry glitch | Stale cache | Clear timeout cache |\n"
+            "| `src/kernel/runtime.ts` | Old read freshness issue | Cached digest | Check file revision |\n"
+            "| `src/kernel/runtime.ts` | Folding savings undercount escaped args | Raw counter drift | Count retained folding deltas |\n"
+            "| `src/ui/other.ts` | Unrelated folding layout glitch | CSS wrap | Fix layout |\n",
+            encoding="utf-8",
+        )
+        pointers = cq.build_prompt_context_pointers(self.root, "fix folding bug in runtime.ts", limit=2)
+        symptom_ptrs = [p for p in pointers if "symptom-cause-fix.md" in p]
+        self.assertTrue(symptom_ptrs)
+        self.assertIn("Folding savings undercount escaped args", symptom_ptrs[0])
+        self.assertFalse(any("src/ui/other.ts" in p for p in symptom_ptrs))
+
+    def test_path_extraction_ignores_prose_slashes_and_handles_anchors_and_absolute_paths(self):
+        cq = load_script("context_query_path_test", REPO_ROOT / ".harness/gates/context_query.py")
+        subsystem = self.root / ".context/subsystems/core-ownership.md"
+        subsystem.parent.mkdir(parents=True, exist_ok=True)
+        subsystem.write_text(
+            "# Core Ownership\n@META subsystem=SYS-CORE | globs=[\"crates/**/*.rs\"]\n\n## Invariants\n!INVARIANT [Guard]: Hold lock.\n",
+            encoding="utf-8",
+        )
+        (self.root / ".context/symptom-cause-fix.md").write_text(
+            "| Subsystem / path | Reproducible symptom | Verified cause | Recovery and verification |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| `crates/core/src/lib.rs` | `ERR_LEASE_LOST` on switch | Early release | Hold lease |\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(cq.extract_path_tokens("check read/write behavior in kernel/runtime", repo_root=self.root), [])
+        self.assertEqual(cq.build_prompt_context_pointers(self.root, "compare push/pull vs preview/sandbox"), [])
+        self.assertEqual(
+            cq.extract_path_tokens("fix bug in lib.rs:316 and crates/core/src/lib.rs#L10-L20", repo_root=self.root),
+            ["lib.rs", "crates/core/src/lib.rs"],
+        )
+        abs_target = str(self.root / "crates" / "core" / "src" / "lib.rs") + ":42"
+        bundle = self.context_server().get_context_for_change(file_paths=[abs_target], query="ERR_LEASE_LOST")
+        self.assertEqual(bundle["resolved_paths"], ["crates/core/src/lib.rs"])
+        self.assertEqual(bundle["subsystems"][0]["matched_by"], "glob")
+
+    def test_mcp_paths_are_posix_and_get_context_for_change_avoids_union_schema(self):
+        subsystem = self.root / ".context/subsystems/core-ownership.md"
+        subsystem.parent.mkdir(parents=True, exist_ok=True)
+        subsystem.write_text(
+            "# Core Ownership\n@META subsystem=SYS-CORE | globs=[\"crates/**/*.rs\"]\n\nOwnership rules.\n",
+            encoding="utf-8",
+        )
+        module = self.context_server()
+        listed = module.list_subsystems()
+        self.assertEqual(listed[0]["path"], ".context/subsystems/core-ownership.md")
+        found = module.find_relevant_context("ownership")
+        self.assertEqual(found[0]["path"], ".context/subsystems/core-ownership.md")
+        bundle = module.get_context_for_change(file_paths=["crates/core/src/lib.rs"])
+        self.assertEqual(bundle["subsystems"][0]["path"], ".context/subsystems/core-ownership.md")
+        sig = inspect.signature(module.get_context_for_change)
+        self.assertEqual(sig.parameters["file_paths"].annotation, "list[str]")
+        self.assertEqual(sig.parameters["file_paths"].default, ())
+        omitted = module.get_context_for_change(query="ownership")
+        self.assertEqual(omitted["resolved_paths"], [])
+
+    def test_prompt_context_pointers_matches_design_lore_by_owning_subsystem_and_topic(self):
+        cq = load_script("context_query_lore_test", REPO_ROOT / ".harness/gates/context_query.py")
+        subsystem = self.root / ".context/subsystems/core-ownership.md"
+        subsystem.parent.mkdir(parents=True, exist_ok=True)
+        subsystem.write_text(
+            "# Core Ownership\n@META subsystem=SYS-CORE | globs=[\"crates/**/*.rs\"]\n",
+            encoding="utf-8",
+        )
+        (self.root / ".context/design-lore-taxonomy.json").write_text(
+            json.dumps([
+                {
+                    "lore_id": "DL-0001",
+                    "subsystem": "SYS-CORE",
+                    "quality_tradeoff": "Storage snapshots vs write amplification",
+                    "chosen_decision": "Content-addressed snapshots.",
+                },
+                {
+                    "lore_id": "DL-0008",
+                    "subsystem": "SYS-CORE",
+                    "quality_tradeoff": "Bounded prompt folding vs raw counters",
+                    "chosen_decision": "Measure folding savings on retained messages.",
+                },
+            ]),
+            encoding="utf-8",
+        )
+        folding_ptrs = cq.build_prompt_context_pointers(self.root, "fix folding bug in crates/core/src/lib.rs")
+        self.assertTrue(any("DL-0008" in p for p in folding_ptrs))
+        typo_ptrs = cq.build_prompt_context_pointers(self.root, "fix typo in crates/core/src/lib.rs")
+        self.assertFalse(any("DesignLore" in p for p in typo_ptrs))
 
 
 if __name__ == "__main__":
