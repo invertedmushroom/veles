@@ -40,7 +40,22 @@ def _resolved_lore_file() -> Path:
     return LORE_FILE if LORE_FILE != _DEFAULT_LORE_FILE else (CONTEXT_DIR / "design-lore-taxonomy.json")
 
 
-@mcp.tool()
+def _read_only_tool():
+    try:
+        from mcp.types import ToolAnnotations
+        return mcp.tool(
+            annotations=ToolAnnotations(
+                readOnlyHint=True,
+                destructiveHint=False,
+                idempotentHint=True,
+                openWorldHint=False,
+            )
+        )
+    except (ImportError, TypeError):
+        return mcp.tool()
+
+
+@_read_only_tool()
 def list_subsystems() -> list[dict[str, str]]:
     """List all documented Tier 3 subsystem specifications and their @META headers."""
     results = []
@@ -52,7 +67,7 @@ def list_subsystems() -> list[dict[str, str]]:
     return results
 
 
-@mcp.tool()
+@_read_only_tool()
 def find_relevant_context(query: str) -> list[dict[str, str]]:
     """Search Tier 3 cold-memory specs and symptom-cause-fix matrices with section/row slicing."""
     search_files = list(SUBSYSTEMS_DIR.glob("*.md")) + [
@@ -66,7 +81,7 @@ def find_relevant_context(query: str) -> list[dict[str, str]]:
     return context_query.search_context_files(REPO_ROOT, search_files, query)
 
 
-@mcp.tool()
+@_read_only_tool()
 def suggest_agent(task_or_file_path: str) -> dict[str, str]:
     """Recommend the Tier 2 Specialist and Tier 3 spec based on task signals or file paths."""
     try:
@@ -80,13 +95,13 @@ def suggest_agent(task_or_file_path: str) -> dict[str, str]:
     }
 
 
-@mcp.tool()
+@_read_only_tool()
 def query_design_lore(subsystem_or_concern: str) -> list[dict[str, Any]]:
     """Retrieve historical design trade-offs and rejected alternatives (DesignLore)."""
     return context_query.query_lore(_resolved_lore_file(), query=subsystem_or_concern)
 
 
-@mcp.tool()
+@_read_only_tool()
 def get_context_for_change(file_paths: list[str] = (), query: str = "") -> dict[str, Any]:
     """Return sliced subsystem specs, matching symptom rows, DesignLore, and specialist routing in one call."""
     return context_query.get_context_for_change(

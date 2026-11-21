@@ -394,6 +394,18 @@ class DomainRegistryTests(unittest.TestCase):
         self.assertEqual(sig.parameters["file_paths"].default, ())
         omitted = module.get_context_for_change(query="ownership")
         self.assertEqual(omitted["resolved_paths"], [])
+        captured = []
+        annot_server = SimpleNamespace(tool=lambda annotations=None: (captured.append(annotations) or (lambda fn: fn)))
+        annot_stub = SimpleNamespace(FastMCP=lambda name: annot_server)
+        types_stub = SimpleNamespace(ToolAnnotations=lambda **kwargs: kwargs)
+        with patch.dict("sys.modules", {"mcp.server.fastmcp": annot_stub, "mcp.types": types_stub}):
+            load_script("context_annotations_test", REPO_ROOT / ".context/mcp_context_server.py")
+        self.assertEqual(len(captured), 5)
+        for item in captured:
+            self.assertEqual(
+                item,
+                {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+            )
 
     def test_prompt_context_pointers_matches_design_lore_by_owning_subsystem_and_topic(self):
         cq = load_script("context_query_lore_test", REPO_ROOT / ".harness/gates/context_query.py")
