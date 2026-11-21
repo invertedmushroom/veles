@@ -13,7 +13,8 @@
     "test": "node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-storage.test.ts tests/kernel-runtime.test.ts tests/kernel-tools-preview.test.ts tests/gateway.test.ts tests/worker-bridge-e2e.test.ts tests/multimodal-subagent.test.ts tests/harness-slices.test.ts tests/run-control.test.ts",
     "test:browser": "playwright test",
     "eval:recall": "node --experimental-strip-types tests/live/history-recall.ts",
-    "eval:board": "node --experimental-strip-types tests/live/board-repair.ts"
+    "eval:board": "node --experimental-strip-types tests/live/board-repair.ts",
+    "eval:bend-board": "node --experimental-strip-types tests/live/bend-board.ts"
   },
   "dependencies": {
     "diff": "9.0.0",

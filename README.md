@@ -69,6 +69,8 @@ Ask the workbench agent to run `workspace.verify` with a source path and a test 
 
 The [task board example](examples/task-board/preview/index.html) uses the same move function in its preview and its test. Open the example in a browser to try the board. With the workbench's OpenAI key configured, `npm run eval:board` seeds a temporary workspace with a duplication bug and asks the model to repair the move and pass the original test.
 
+The [Bend comparison](examples/task-board/bend/README.md) checks the card-ID law over arbitrary finite boards and runs the same JavaScript test against the compiled move function in Chromium. It is an opt-in experiment.
+
 Browser script execution and public fetching use the protected worker and stateless
 validation proxy supplied by Vite dev and preview. Serving only `dist/` requires
 equivalent endpoints; missing services produce explicit tool errors.
