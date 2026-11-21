@@ -32,6 +32,14 @@ _routing_spec = importlib.util.spec_from_file_location("harness_routing", Path(_
 routing = importlib.util.module_from_spec(_routing_spec)
 _routing_spec.loader.exec_module(routing)
 
+_context_query_path = Path(__file__).with_name("context_query.py")
+context_query = None
+if _context_query_path.is_file():
+    _cq_spec = importlib.util.spec_from_file_location("harness_context_query", _context_query_path)
+    if _cq_spec is not None and _cq_spec.loader is not None:
+        context_query = importlib.util.module_from_spec(_cq_spec)
+        _cq_spec.loader.exec_module(context_query)
+
 # ---------------------------------------------------------------------------
 # Tier 0: Deterministic Redaction & Fast-Path Regex Rules (0ms, $0)
 # ---------------------------------------------------------------------------
@@ -214,11 +222,30 @@ def log_gate_event(trace_path: Path, record: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 # Gate Handlers
 # ---------------------------------------------------------------------------
-def _emit_prompt_context(matched: list[dict[str, Any]], scores: dict[str, float]) -> None:
-    if not matched:
+def _context_pointers(prompt: str) -> list[str]:
+    if context_query is None:
+        return []
+    try:
+        return context_query.build_prompt_context_pointers(ROOT, prompt)
+    except Exception:
+        return []
+
+
+def _emit_prompt_context(
+    matched: list[dict[str, Any]],
+    scores: dict[str, float],
+    extra_pointers: list[str] | tuple[str, ...] = (),
+) -> None:
+    if not matched and not extra_pointers:
         return
     pointers = [f"- Load `{item['inject_path']}` (Routing score: {scores[item['id']]:.2f})" for item in matched]
-    context = "[System-1 Conditional Router] Relevant skills detected for this prompt:\n" + "\n".join(pointers)
+    pointers.extend(extra_pointers)
+    header = (
+        "[System-1 Conditional Router] Relevant skills detected for this prompt:\n"
+        if matched
+        else "[System-1 Conditional Router] Relevant Tier-3 context detected for this prompt:\n"
+    )
+    context = header + "\n".join(pointers)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}}))
 
 
@@ -240,6 +267,7 @@ def handle_user_prompt_submit(payload: dict[str, Any], cfg: dict[str, Any], trac
         return 0
 
     matched = [c for c in conditions if scores.get(c["id"], 0.0) >= threshold]
+    extra_pointers = _context_pointers(prompt)
     log_gate_event(
         trace_path,
         {
@@ -249,11 +277,12 @@ def handle_user_prompt_submit(payload: dict[str, Any], cfg: dict[str, Any], trac
             "latency_ms": round((time.time() - t0) * 1000, 1),
             "scores": scores,
             "matched_ids": [c["id"] for c in matched],
+            "context_pointer_count": len(extra_pointers),
         },
     )
 
     if mode == "active":
-        _emit_prompt_context(matched, scores)
+        _emit_prompt_context(matched, scores, extra_pointers)
     return 0
 
 

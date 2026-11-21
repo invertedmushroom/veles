@@ -21,6 +21,7 @@ TOOLING_FILES = (
     Path(".harness/gates/decision-gates.json"),
     Path(".harness/gates/run_gate.py"),
     Path(".harness/gates/routing.py"),
+    Path(".harness/gates/context_query.py"),
     Path(".context/subsystems/tooling.md"),
 )
 

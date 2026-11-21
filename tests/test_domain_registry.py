@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from io import StringIO
 import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -46,6 +48,7 @@ class DomainRegistryTests(unittest.TestCase):
         module.REPO_ROOT = self.root
         module.CONTEXT_DIR = self.root / ".context"
         module.SUBSYSTEMS_DIR = module.CONTEXT_DIR / "subsystems"
+        module.LORE_FILE = module.CONTEXT_DIR / "design-lore-taxonomy.json"
         module.SYMPTOM_FILE = module.CONTEXT_DIR / "symptom-cause-fix.md"
         return module
 
@@ -150,6 +153,164 @@ class DomainRegistryTests(unittest.TestCase):
         contract.write_text("# Tooling\nOwnership contract lookup.\n", encoding="utf-8")
         result = self.context_server().find_relevant_context("ownership")
         self.assertEqual([item["path"].replace("\\", "/") for item in result], [".context/subsystems/tooling.md"])
+
+    def test_find_relevant_context_slices_symptom_rows_and_deep_markdown_sections(self):
+        subsystem = self.root / ".context/subsystems/runtime.md"
+        subsystem.parent.mkdir(parents=True, exist_ok=True)
+        filler = "\n".join(f"- filler detail {idx}" for idx in range(55))
+        subsystem.write_text(
+            "# Runtime\n@META subsystem=runtime | globs=[\"crates/**/*.rs\"]\n\n"
+            f"## Overview\n{filler}\n\n"
+            "## Fencing Invariants\n!INVARIANT [LeaseFence]: Drop stale worker replies when generation mismatches.\n",
+            encoding="utf-8",
+        )
+        symptom_file = self.root / ".context/symptom-cause-fix.md"
+        filler_rows = "\n".join(
+            f"| other/file_{idx}.rs | Noise symptom {idx} | Noise cause {idx} | Noise fix {idx} |"
+            for idx in range(50)
+        )
+        symptom_file.write_text(
+            "# Symptom-Cause-Fix Matrix\n\n"
+            "| Subsystem / path | Reproducible symptom | Verified cause | Recovery and verification |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            f"{filler_rows}\n"
+            "| `crates/core/src/lib.rs` | `ERR_SANDBOX_DOWN` stalls worker retry | Missing worker endpoint | Mount protected worker |\n",
+            encoding="utf-8",
+        )
+        module = self.context_server()
+        runtime_hits = module.find_relevant_context("LeaseFence generation")
+        self.assertTrue(runtime_hits)
+        self.assertIn("LeaseFence", runtime_hits[0]["excerpt"])
+        self.assertNotIn("filler detail 40", runtime_hits[0]["excerpt"])
+
+        symptom_hits = module.find_relevant_context("ERR_SANDBOX_DOWN")
+        self.assertTrue(symptom_hits)
+        self.assertIn("ERR_SANDBOX_DOWN", symptom_hits[0]["excerpt"])
+        self.assertNotIn("Noise symptom 10", symptom_hits[0]["excerpt"])
+
+    def test_query_design_lore_supports_non_adjacent_multi_word_queries(self):
+        lore_file = self.root / ".context/design-lore-taxonomy.json"
+        lore_file.parent.mkdir(parents=True, exist_ok=True)
+        lore_file.write_text(
+            json.dumps([
+                {
+                    "lore_id": "DL-0001",
+                    "subsystem": "SYS-UI",
+                    "quality_tradeoff": "Isolated preview execution vs direct host DOM",
+                    "chosen_decision": "Run untrusted artifacts inside a fenced sandbox iframe.",
+                },
+                {
+                    "lore_id": "DL-0002",
+                    "subsystem": "SYS-STORAGE",
+                    "quality_tradeoff": "Compact snapshots vs write amplification",
+                    "chosen_decision": "Store blobs by content hash.",
+                },
+            ]),
+            encoding="utf-8",
+        )
+        hits = self.context_server().query_design_lore("preview sandbox")
+        self.assertEqual([item["lore_id"] for item in hits], ["DL-0001"])
+
+    def test_get_context_for_change_bundles_glob_subsystems_symptoms_lore_and_specialist(self):
+        subsystem = self.root / ".context/subsystems/core-ownership.md"
+        subsystem.parent.mkdir(parents=True, exist_ok=True)
+        subsystem.write_text(
+            "# Core Ownership\n"
+            "@META subsystem=core-ownership | globs=[\"crates/**/*.rs\"]\n\n"
+            "## Invariants\n!INVARIANT [LeaseGuard]: Keep lease alive until write settles.\n",
+            encoding="utf-8",
+        )
+        (self.root / ".context/symptom-cause-fix.md").write_text(
+            "| Subsystem / path | Reproducible symptom | Verified cause | Recovery and verification |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| `crates/core/src/lib.rs` | `ERR_LEASE_LOST` on switch | Early release | Hold lease until settle |\n",
+            encoding="utf-8",
+        )
+        (self.root / ".context/design-lore-taxonomy.json").write_text(
+            json.dumps([
+                {
+                    "lore_id": "DL-0009",
+                    "subsystem": "SYS-CORE",
+                    "quality_tradeoff": "Concurrent lease stability vs early release",
+                    "chosen_decision": "Hold lease until crates/core/src/lib.rs settles.",
+                }
+            ]),
+            encoding="utf-8",
+        )
+        bundle = self.context_server().get_context_for_change(
+            file_paths=["crates/core/src/lib.rs"],
+            query="ERR_LEASE_LOST",
+        )
+        self.assertEqual(bundle["resolved_paths"], ["crates/core/src/lib.rs"])
+        self.assertEqual(bundle["recommended_specialist"]["specialist"], self.domain["inject_path"])
+        self.assertEqual([item["subsystem"] for item in bundle["subsystems"]], ["core-ownership"])
+        self.assertEqual(bundle["subsystems"][0]["matched_by"], "glob")
+        self.assertTrue(any("ERR_LEASE_LOST" in row["symptom"] for row in bundle["symptoms"]))
+        self.assertEqual([item["lore_id"] for item in bundle["design_lore"]], ["DL-0009"])
+
+    def test_prompt_hook_pushes_compact_tier3_pointers_only_for_file_or_error_signals(self):
+        (self.root / ".context").mkdir(parents=True, exist_ok=True)
+        (self.root / ".context/symptom-cause-fix.md").write_text(
+            "| Subsystem / path | Reproducible symptom | Verified cause | Recovery and verification |\n"
+            "| :--- | :--- | :--- | :--- |\n"
+            "| `crates/core/src/lib.rs` | `ERR_LEASE_LOST` on switch | Early release | Hold lease until settle |\n",
+            encoding="utf-8",
+        )
+        (self.root / ".context/design-lore-taxonomy.json").write_text(
+            json.dumps([
+                {
+                    "lore_id": "DL-0009",
+                    "quality_tradeoff": "Concurrent lease stability",
+                    "canonical_evidence": "crates/core/src/lib.rs",
+                }
+            ]),
+            encoding="utf-8",
+        )
+        gate = load_script("run_gate_tier3_test", REPO_ROOT / ".harness/gates/run_gate.py")
+        gate.ROOT = self.root
+        trace = self.root / ".autoresearch/traces/test.jsonl"
+        cfg = {
+            "gates": {
+                "prompt_skill_router": {
+                    "mode": "active",
+                    "threshold": 0.85,
+                    "conditions": self.conditions,
+                }
+            }
+        }
+        clean_env = {
+            k: v for k, v in os.environ.items()
+            if k not in {"OPENAI_API_KEY", "JEV_API_KEY", "TYPESAFE_API_KEY"}
+        }
+        with patch.dict(os.environ, clean_env, clear=True):
+            buf = StringIO()
+            with patch("sys.stdout", buf):
+                gate.handle_user_prompt_submit({"prompt": "hello"}, cfg, trace)
+            self.assertEqual(buf.getvalue(), "")
+
+            buf = StringIO()
+            with patch("sys.stdout", buf):
+                gate.handle_user_prompt_submit(
+                    {"prompt": "Investigate ERR_LEASE_LOST in crates/core/src/lib.rs"},
+                    cfg,
+                    trace,
+                )
+            emitted = json.loads(buf.getvalue())
+            ctx = emitted["hookSpecificOutput"]["additionalContext"]
+            self.assertIn(".harness/specialists/ownership.md", ctx)
+            self.assertIn("ERR_LEASE_LOST", ctx)
+            self.assertIn("DL-0009", ctx)
+            self.assertIn("get_context_for_change", ctx)
+
+            cfg["gates"]["prompt_skill_router"]["mode"] = "shadow"
+            buf = StringIO()
+            with patch("sys.stdout", buf):
+                gate.handle_user_prompt_submit(
+                    {"prompt": "Investigate ERR_LEASE_LOST in crates/core/src/lib.rs"},
+                    cfg,
+                    trace,
+                )
+            self.assertEqual(buf.getvalue(), "")
 
 
 if __name__ == "__main__":

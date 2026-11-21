@@ -25,8 +25,10 @@ inherit its working directory. Codex requires project trust before loading
 project configuration; client discovery and hook enforcement need session checks.
 
 The graph runner is pinned to `code-review-graph==2.3.9`. The context script uses
-`mcp>=1.0.0,<2` for the v1 FastMCP API and exposes subsystem, context, specialist,
-and design-lore lookup. See [decision gates](decision-gates.md),
+`mcp>=1.0.0,<2` for the v1 FastMCP API and delegates to `.harness/gates/context_query.py`
+for subsystem listing, section/row-sliced context search, specialist routing, tokenized
+design-lore lookup, and one-call `get_context_for_change(file_paths, query)` retrieval.
+See [decision gates](decision-gates.md),
 [Copilot hooks](copilot-hooks.md), and [Google hooks](antigravity-hooks.md).
 
 ## Graph and structural search

@@ -62,6 +62,7 @@ REQUIRED_FILES = [
     ROOT / ".harness" / "gates" / "decision-gates.json",
     ROOT / ".harness" / "gates" / "run_gate.py",
     ROOT / ".harness" / "gates" / "routing.py",
+    ROOT / ".harness" / "gates" / "context_query.py",
     ROOT / ".harness" / "gates" / "copilot_gate.py",
     ROOT / ".harness" / "gates" / "antigravity_gate.py",
     ROOT / ".agents" / "hooks.json",

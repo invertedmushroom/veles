@@ -31,7 +31,7 @@ Before modifying files or finalizing an output, match observable task signals ag
 | :--- | :--- | :--- | :--- |
 | **Session Start / Handoff** | Resuming work, checking progress, or finishing a milestone slice | `specialists/cmcts-solver.md` | `plan.md`, `architecture.l1-l3.md` |
 | **Pre-Task** | Any multi-step reasoning, planning, or analysis | `router/sot-paradigm-router.md` | `architecture.l1-l3.md` (L1 View) |
-| **Pre-Change** | Unfamiliar directory or cross-subsystem impact | Call `suggest_agent(task)` via MCP | Call `find_relevant_context(task)` |
+| **Pre-Change** | Unfamiliar directory, cross-subsystem impact, or cold subagent start | Call `get_context_for_change(file_paths, query)` (or `suggest_agent`) via Tier-3 MCP | Returned sliced specs, symptoms, and lore (or `find_relevant_context`) |
 | **Pre-Change** | System decomposition, new seams, or NFR trade-offs | `specialists/system-architect-atam.md` | `architecture.l1-l3.md` (L2), `design-lore-taxonomy.json` |
 | **Pre-Change** | Creating or substantially revising a subsystem contract in `.context/subsystems/` | `specialists/system-architect-atam.md`, `templates/00-subsystem-template.md` | Owning subsystem contract; `architecture.l1-l3.md` (L2) |
 | **Pre-Change / In-Flight** | Task matches a registered domain condition in `.harness/gates/decision-gates.json` | Matching condition's `inject_path` | Matching `cold_memory`; supporting `references` on demand; owning project contract |

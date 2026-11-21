@@ -30,7 +30,7 @@ fails. Reference manuals are searchable when registered and are excluded from
 
 ## Policy and client seams
 
-- Prompt routing appends applicable specialist pointers.
+- Prompt routing appends applicable specialist pointers and, when a prompt names concrete file paths or error/decision tokens (`ERR_*`, `DL-*`), compact `.context/symptom-cause-fix.md` and `design-lore-taxonomy.json` pointers via `.harness/gates/context_query.py` (with a Tier-3 `get_context_for_change` pull hint).
 - Pre-tool policy locally checks argument text for restricted credential paths.
 - Stop policy detects announced unexecuted work and guards repeated continuation.
 - Codex and Claude use the shared runner; Copilot and Google use native adapters.
