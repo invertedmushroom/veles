@@ -61,6 +61,8 @@ Eliminate verbose Chain-of-Thought filler. Route all intermediate reasoning thro
 - `!INVARIANT [Lehman_Entropy_Law]`: Every feature addition increases structural entropy unless paired with active complexity reduction.
 - `!INVARIANT [Dijkstra_Verification_Law]`: Testing shows the presence of bugs, never their absence. Critical state invariants require formal boundary guards or property proofs alongside basis-path tests.
 - `!INVARIANT [Test_Preservation_Law]`: No diff may delete, skip, or weaken an existing test (loosened assertion, broadened tolerance, removed case) without explicit reviewed justification. A bug fix requires a regression test proven to fail when the fix is reverted; a suite exiting 0 without that flip establishes nothing.
+- `!INVARIANT [Verification_Before_Completion]`: Never claim tests pass, a build succeeds, or a bug is fixed without running the exact verification command fresh after the last edit and observing its exit status and output in the current turn.
+- `!INVARIANT [Receiving_Code_Review]`: Verify external review feedback against actual code, invariants, and tests before applying changes; push back with concrete evidence when a comment is factually wrong or breaks an invariant rather than agreeing reflexively.
 
 ---
 

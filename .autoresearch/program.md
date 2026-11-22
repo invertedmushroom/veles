@@ -21,18 +21,12 @@ For each optimization iteration:
 4. **Propose Surgical Harness Mutation ($\Phi_k \to \Phi'$):** Edit the specific `.harness/` file responsible for the classified failure.
 5. **Evaluate & Update Pareto Set ($D_{\text{pareto}}$):** Run `uv run .autoresearch/prepare_and_eval.py --candidate <id>`. Retain $\Phi'$ in `pareto_frontier.json` if and only if it improves minibatch performance without regressing non-dominated Pareto instances.
 
-## 3. Opt-in behavioral task adapters
+## 3. Opt-in behavioral tasks
 
-`.autoresearch/tasks.example.json` demonstrates three separate skill-evaluation
-dimensions. Copy it to `tasks.json` and configure `runner.local.json` explicitly
-before enabling headless model runs. See the
-[browser evaluation guide](../.context/evals/typescript-browser-apps/EVALUATION.md)
-while that optional domain pack is installed. Remove its task entries if removing
-the pack. `--check-only` never launches these commands.
-
-Tasks accept `test_argv` (preferred, no shell) or legacy `test_command` (shell),
-and an optional `timeout_sec`. Each failing, missing, or timed-out executable
-scores zero with retained logs; invalid task configuration fails evaluation.
-Keep evaluation conditions fixed across candidates, inspect raw traces, and
-distinguish fake-runner regression results from actual model performance.
+Add `.autoresearch/tasks.json` when you want behavioral checks recorded alongside
+static validation (`--check-only` never launches tasks). Tasks accept `test_argv`
+(preferred, no shell) or legacy `test_command` (shell), plus an optional
+`timeout_sec`. Each failing, missing, or timed-out executable scores zero with
+retained logs; invalid task configuration fails evaluation. Keep evaluation
+conditions fixed across candidates and inspect raw traces.
 

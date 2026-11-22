@@ -75,9 +75,6 @@ REQUIRED_FILES = [
     ROOT / ".context" / "symptom-cause-fix.md",
     ROOT / ".harness" / "templates" / "00-subsystem-template.md",
     ROOT / ".context" / "subsystems" / "tooling.md",
-    # Application contracts owned by Veles.
-    ROOT / ".context" / "subsystems" / "browser-kernel.md",
-    ROOT / ".context" / "subsystems" / "execution-protocol.md",
 ]
 
 

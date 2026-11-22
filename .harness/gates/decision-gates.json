@@ -16,6 +16,30 @@
       "description": "Zero-context-load pointer router: evaluates specialist trigger conditions outside the main LLM context and injects only matching .harness/ files.",
       "conditions": [
         {
+          "id": "codebase-map",
+          "inject_path": ".harness/specialists/codebase-map.md",
+          "keywords": [
+            "codebase-map",
+            "codebase map",
+            "map this codebase",
+            "map the codebase",
+            "map this repository",
+            "map this repo",
+            "floorplan of this app",
+            "how does this app fit together",
+            "how this app fits together",
+            "trace the request path",
+            "map the impact of this change"
+          ],
+          "condition": "The reader wants to understand an existing application through a source-linked map, trace how a user action reaches an endpoint or stored state, or see which behaviors a change could affect. A standalone illustration, a design proposal, or a request for a review verdict alone is outside this scope.",
+          "cold_memory": ".context/architecture.l1-l3.md",
+          "references": [
+            ".context/references/codebase-map/approaches.md"
+          ],
+          "paradigm": "CONCEPTUAL_CHAINING",
+          "priority": 104
+        },
+        {
           "id": "concept-article",
           "inject_path": ".harness/specialists/concept-article.md",
           "keywords": [
@@ -91,10 +115,7 @@
             "*.webmanifest",
             "**/*.webmanifest",
             "**/service-worker.*",
-            "**/sw.*",
-            "src/kernel/**",
-            "src/ui/**",
-            "src/protocol/**"
+            "**/sw.*"
           ],
           "references": [
             ".context/references/typescript-browser-apps/pwa-delivery.md"
@@ -208,6 +229,39 @@
           "priority": 80
         },
         {
+          "id": "tdd",
+          "inject_path": ".harness/specialists/tdd.md",
+          "keywords": [
+            "tdd",
+            "test-driven",
+            "test driven",
+            "red-green",
+            "vertical slice",
+            "vertical slices",
+            "tracer bullet"
+          ],
+          "condition": "The user wants test-driven feature development using vertical tracer-bullet slices, behavior-focused public-interface tests, or boundary-only mocking.",
+          "cold_memory": ".context/references/tdd/tests.md",
+          "references": [
+            ".context/references/tdd/mocking.md"
+          ],
+          "paradigm": "CHUNKED_SYMBOLISM",
+          "priority": 72
+        },
+        {
+          "id": "wayfinder",
+          "inject_path": ".harness/specialists/wayfinder.md",
+          "keywords": [
+            "wayfinder",
+            "wayfinding",
+            "decision map"
+          ],
+          "condition": "The user explicitly asks to map a large, ambiguous multi-session effort as a decision map and one-session decision tickets before committing to an implementation plan.",
+          "cold_memory": ".context/plan.md",
+          "paradigm": "CONCEPTUAL_CHAINING",
+          "priority": 85
+        },
+        {
           "id": "system-architect-atam",
           "inject_path": ".harness/specialists/system-architect-atam.md",
           "keywords": [
@@ -218,12 +272,18 @@
             "cohesion",
             "seam",
             "seams",
+            "deep module",
+            "deep modules",
+            "design it twice",
             "trade-offs",
             "tradeoff",
             "non-functional"
           ],
-          "condition": "The user wants to design system architecture, evaluate module seams or coupling/cohesion, or analyze non-functional quality trade-offs.",
+          "condition": "The user wants to design system architecture, evaluate module depth, seams, or coupling/cohesion, or analyze non-functional quality trade-offs.",
           "cold_memory": ".context/architecture.l1-l3.md",
+          "references": [
+            ".context/references/architecture/deep-modules.md"
+          ],
           "paradigm": "EXPERT_LEXICON",
           "priority": 60
         },

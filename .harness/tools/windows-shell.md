@@ -20,7 +20,7 @@ Identify the execution environment, shell/version, and receiving program's path 
 - Write the command for the actual executing shell. POSIX env prefixes, heredocs, and `&&` fail in Windows PowerShell 5.1; PowerShell double quotes expand `$variables`, `$()`, and backtick escapes before a child process receives the string.
 - `rtk proxy <program>` launches executables, not shell builtins: cmdlets need a spawned PowerShell process (`rtk proxy powershell -NoProfile -Command "..."`).
 - Use `-NoProfile` for child PowerShell processes. Put multiline or variable-heavy logic in a `.ps1` or `.py` file instead of nesting quoting layers inside `-Command` or `python -c`.
-- Google Antigravity hook launchers follow the quote-free command and configuration-directory cwd constraints in [the owning hook contract](../../.context/subsystems/antigravity-hooks.md). Other clients and commands follow their own invocation rules. Verify changed hooks in the intended client.
+- Google Antigravity hook launchers require quote-free commands and execute with the `.agents/` configuration directory as cwd. Other clients and commands follow their own invocation rules; verify changed hooks in the intended client.
 
 ## Encoding and paths
 

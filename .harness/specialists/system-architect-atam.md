@@ -19,8 +19,10 @@ alternate entry points. Separate unresolved domain/ownership choices from
 implementation defects and missing verification. Ground omissions in existing
 requirements, invariants, or concrete failure scenarios.
 
-## Step 2: Coupling & Cohesion Gate (Region of Minimum Cost $M$)
-Balance module granularity so $\text{Cost(Module Effort)} + \text{Cost(Integration)}$ sits in the **Region of Minimum Cost ($M$)**. Audit every proposed interface against the NPTEL taxonomy:
+For a consequential action, ask **“What could also be true that would make this action wrong?”** Pair a test where the required evidence permits the action with one where that same evidence is present alongside a conflicting fact. Assert the blocked effect and the reason the caller receives. If evidence can be unavailable, test that case separately.
+
+## Step 2: Deep Modules, Seams & Coupling/Cohesion Gate (Region of Minimum Cost $M$)
+Balance module granularity so $\text{Cost(Module Effort)} + \text{Cost(Integration)}$ sits in the **Region of Minimum Cost ($M$)**. Read [deep modules, seams, and Design It Twice](../../.context/references/architecture/deep-modules.md) when placing module boundaries, choosing between real stand-ins vs. ports/adapters, or comparing radically different candidate interfaces for high-risk seams. Audit every proposed interface against the NPTEL taxonomy:
 - **Required:** `Data Coupling` (typed value structs) + `Functional Cohesion` (interface simpler to use than to build).
 - **Rejected:** `Control Coupling` (boolean mode flags), `Stamp Coupling` (passing whole domain aggregates when 1 field is needed), `Common Coupling` (shared mutable state), `Content Coupling` (reaching past an interface).
 - **Guard Rationale:** Before removing, bypassing, or simplifying non-obvious logic, inspect comments, tests, blame, owning contracts, and rejected alternatives. Label inferred reasons explicitly; missing rationale alone does not prove the guard unnecessary or defective.
@@ -46,3 +48,4 @@ subsystem contract. Keep trade-off rationale in DesignLore and link it from the
 contract; edit existing entries in place.
 
 Record accepted trade-offs in `.context/design-lore-taxonomy.json` and update `.context/architecture.l1-l3.md` before implementation begins.
+
