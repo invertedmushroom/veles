@@ -67,7 +67,7 @@ live modes. Verified readers in parentheses.
 
 Ask the workbench agent to run `workspace.verify` with a source path and a test path. The source exports its functions with `module.exports`. The test is a synchronous JavaScript function body that calls those functions through `subject`, returns `true` on success, and throws or returns a diagnostic string on failure. Both files must be self-contained. The Code Inspector shows the latest result and the two SHA-256 hashes. Changing either input marks that result stale.
 
-The [task board example](examples/task-board/preview/index.html) uses the same move function in its preview and its test. Open the example in a browser to try the board. With the workbench's OpenAI key configured, `npm run eval:board` seeds a temporary workspace with a duplication bug and asks the model to repair the move and pass the original test.
+Open the [task board example](examples/task-board/preview/index.html) in a browser to move cards offline. Complete and Reopen use the compiled Bend move function. With the workbench's OpenAI key configured, `npm run eval:board` seeds a temporary workspace with the [JavaScript repair fixture](examples/task-board/checks/repair-board.js), introduces a duplication bug, and asks the model to repair the move and pass the original test.
 
 The [Bend comparison](examples/task-board/bend/README.md) checks the card-ID law over arbitrary finite boards and runs the same JavaScript test against the compiled move function in Chromium. It is an opt-in experiment.
 

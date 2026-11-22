@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { bundleBoardPreview } from "./bend-board-preview.ts";
 import { chromium, type Page } from "@playwright/test";
 import { loadEnv } from "vite";
 import { OpenAICompatibleAdapter } from "../../src/inference/openai-compatible.ts";
@@ -18,7 +19,8 @@ const [core, driver, source, proof, testBody] = await Promise.all([
   readFile(corePath, "utf8"), readFile(new URL("./bend-board-worker.js", import.meta.url), "utf8"),
   example("bend/Board.bend"), example("bend/Proof.bend"), example("checks/card-ids.js"),
 ]);
-const workerSource = core + "\n" + driver;
+const adapter = await example("bend/board-adapter.js");
+const workerSource = [core, adapter, driver].join("\n");
 const row = "card{id, destination} <> rest";
 const duplicate = "card{id, old} <> " + row;
 assert.equal(source.split(row).length, 2, "Mutation must target exactly one branch");
@@ -34,7 +36,7 @@ def put_rare(rare: Bool, +id: U32, old: Bool, destination: Bool, rest: List<Card
 const rare = source.replace(row, "put_rare(U32.is_eq(id, 99), id, old, destination, rest)")
   .replace("def put(", rareHelper + "\ndef put(");
 
-interface Verdict { checked: boolean; proof: string; testPassed: boolean; diagnostic: string; copiesOf99: number }
+interface Verdict { checked: boolean; proof: string; testPassed: boolean; diagnostic: string; copiesOf99: number; emitted: string }
 
 async function evaluate(page: Page, board: string): Promise<Verdict> {
   return page.evaluate(async ({ workerSource, board, proof, testBody }) => {
@@ -80,7 +82,8 @@ async function repair(page: Page, failure: Verdict) {
       const expression = next.slice(prefix.length, -suffix.length);
       if (!/^[\w \t{},<>]+$/.test(expression)) throw new Error("Expected one Bend constructor/list expression");
       const check = await evaluate(page, next);
-      return { fileUpdates: result.fileUpdates, outputText: JSON.stringify(check) };
+      const { emitted, ...verdict } = check;
+      return { fileUpdates: result.fileUpdates, outputText: JSON.stringify(verdict) };
     },
   });
   const runtime = new AgentKernelRuntime(store, new OpenAICompatibleAdapter(), registry, registry.getToolDefinitions());
@@ -112,6 +115,13 @@ try {
     const result = await evaluate(page, scenario.board);
     assert.deepEqual([result.checked, result.testPassed, result.copiesOf99], [scenario.checked, scenario.tested, scenario.copies], scenario.name + ": " + result.proof);
     console.log(`${scenario.name}: ID proof ${result.checked ? "pass" : "fail"}, JS test ${result.testPassed ? "pass" : "fail"}, ID 99 count ${result.copiesOf99}.`);
+    if (scenario.name === "correct") {
+      const script = await bundleBoardPreview(result.emitted, adapter);
+      if (process.argv.includes("--write-preview")) {
+        await writeFile(new URL("../../examples/task-board/preview/board.js", import.meta.url), script);
+      }
+      assert.equal(await example("preview/board.js"), script, "Rebuild the Bend preview with --write-preview");
+    }
     if (scenario.name === "duplicate") {
       assert.match(result.proof, /id <> id <> ids\(rest\)/);
       assert.match(result.diagnostic, /occurs 2 times/);

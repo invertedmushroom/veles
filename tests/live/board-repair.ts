@@ -18,7 +18,8 @@ const lease = await new InMemoryLockProvider().acquireWorkspaceLease("board-eval
 const store = new WorkspaceKernelStore(new InMemoryJournalBackend(), new ContentAddressedBlobStore(new InMemoryBlobBackend()), lease);
 await store.initWorkspace("Editorial board");
 for (const path of [sourcePath, testPath, "preview/index.html"]) {
-  const text = await readFile(new URL("../../examples/task-board/" + path, import.meta.url), "utf8");
+  const fixture = path === sourcePath ? "checks/repair-board.js" : path;
+  const text = await readFile(new URL("../../examples/task-board/" + fixture, import.meta.url), "utf8");
   await store.writeWorkspaceFile(path, path === sourcePath ? text.replace("cards.filter(card => card !== id)", "cards.slice()") : text);
 }
 const before = await store.getFileTree();

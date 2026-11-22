@@ -6,7 +6,7 @@ test("checks a generated board, repairs the duplicate and marks later edits stal
   const sourcePath = "preview/board.js";
   const testPath = "checks/card-ids.js";
   const fixture = (path: string) => readFile(new URL("../../examples/task-board/" + path, import.meta.url), "utf8");
-  const [source, check, html] = await Promise.all([sourcePath, testPath, "preview/index.html"].map(fixture));
+  const [source, check, html] = await Promise.all(["checks/repair-board.js", testPath, "preview/index.html"].map(fixture));
   const correct = "cards.filter(card => card !== id)";
   const broken = source.replace(correct, "cards.slice()");
   expect(broken).not.toBe(source);
