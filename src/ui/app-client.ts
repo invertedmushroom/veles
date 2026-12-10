@@ -41,6 +41,7 @@ export interface AppClientStateView {
 }
 
 export interface PendingUserTurn {
+  readonly attachments?: readonly import("../protocol/chat-attachments.ts").ChatAttachment[];
   readonly runId: RunId;
   readonly sessionId: string;
   readonly prompt: string;
@@ -257,12 +258,13 @@ export class VelesAppClient {
     prompt: string,
     overrideConfig?: ProviderModelConfigSpec,
     sessionId?: string,
+    attachments?: PendingUserTurn["attachments"],
   ): Promise<WorkspaceStateSnapshot> {
     if (this.inFlightRunId || isActiveRun(this.snapshot?.runState)) throw new Error("ERR_RUN_ALREADY_ACTIVE: Stop the current run before sending another message");
     const originWsKey = this.wsKey;
     const previousSnapshot = this.snapshot;
     const effectiveSessionId = sessionId ?? this.snapshot?.activeSessionId ?? "session-main";
-    this.pendingTurnByWorkspace.set(originWsKey, { runId, sessionId: effectiveSessionId, prompt, status: "sending" });
+    this.pendingTurnByWorkspace.set(originWsKey, { runId, sessionId: effectiveSessionId, prompt, attachments, status: "sending" });
     this.draftByWorkspace.delete(originWsKey);
     this.lastError = null;
     this.inFlightByWorkspace.set(originWsKey, runId);
@@ -281,6 +283,7 @@ export class VelesAppClient {
     try {
       const res = await this.sendRequest({
         type: "START_RUN",
+        attachments,
         runId,
         prompt,
         providerConfig,

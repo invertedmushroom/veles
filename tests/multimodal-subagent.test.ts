@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { validateChatAttachments } from "../src/protocol/chat-attachments.ts";
 import {
   OpenAICompatibleAdapter,
   type FetchLike,
@@ -47,6 +48,33 @@ async function createTestWorkspace(id = "ws-mm-sub") {
 }
 
 describe("Multimodal Vision (workspace.inspect_image), Subagent Delegation (agent.delegate), & Gateway Tool Catalog", () => {
+  it("keeps attached documents on their session's user turn, folds older attachments to names and rejects invalid input before journaling", async () => {
+    const { store } = await createTestWorkspace("ws-chat-docs");
+    const tools = new BrowserToolRegistry(store);
+    const runtime = new AgentKernelRuntime(store, {
+      async *streamChat({ config }) {
+        yield { providerId: config.providerId, model: config.model, deltaText: "Received", toolCalls: [], finishReason: "stop", usage: null };
+      },
+    }, tools, tools.getToolDefinitions());
+    const attachments = [{ kind: "text" as const, name: "notes.md", data: "Only in the first chat" }];
+    await runtime.startRun("doc1", "Read this", TEST_MODEL_CONFIG, { sessionId: "first", attachments });
+    await runtime.startRun("doc2", "Second turn", TEST_MODEL_CONFIG, { sessionId: "first" });
+    await runtime.startRun("doc3", "Other chat", TEST_MODEL_CONFIG, { sessionId: "other" });
+    const journal = await store.getJournal();
+    const messages = (sessionId: string, hotRunWindow: number) => ContextBuilder.buildMessages(journal, { sessionId, hotRunWindow });
+    assert.deepEqual(messages("first", 2).find(m => m.content === "Read this")?.attachments, attachments);
+    const folded = messages("first", 1).find(m => m.content.startsWith("Read this"));
+    assert.match(folded!.content, /Earlier attachments: notes\.md/);
+    assert.equal(folded!.attachments, undefined);
+    assert.doesNotMatch(JSON.stringify(messages("other", 2)), /notes\.md|Only in the first chat/);
+    const invalid = [{ kind: "image" as const, name: "x.png", data: "data:image/png;base64,@@@@@" }];
+    await assert.rejects(runtime.startRun("invalid", "", TEST_MODEL_CONFIG, { attachments: invalid }), /encoding/);
+    assert.equal((await store.getJournal()).length, journal.length);
+    assert.throws(() => validateChatAttachments([...attachments, ...attachments, ...attachments, ...attachments]), /three files/);
+    assert.throws(() => validateChatAttachments([{ ...attachments[0], data: "x".repeat(24001) }]), /24,000/);
+    assert.throws(() => validateChatAttachments([{ kind: "image", name: "url", data: "https://example.test/a.jpg" }]), /Unsupported/);
+  });
+
   it("workspace.inspect_image loads OPFS PNG/SVG into multimodal image_url content parts for vision LLMs", async () => {
     const { store } = await createTestWorkspace("ws-vision");
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

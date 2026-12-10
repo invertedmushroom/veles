@@ -579,7 +579,7 @@ export class KernelWorkerHost {
       unrestrictedTools: existing?.unrestrictedTools,
       status: "idle",
     });
-    await slot.agentManager.runWithId(sessionId, req.prompt, req.runId);
+    await slot.agentManager.runWithId(sessionId, req.prompt, req.runId, undefined, req.attachments);
   }
 
   private async handleSwitchSessionRequest(

@@ -278,6 +278,9 @@ html, body, #root {
   border-top: 1px solid #283942;
   background: #121f28;
 }
+.chat-attachments { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; }
+.chat-attachments span { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.chat-attachments img { max-width: 90px; max-height: 60px; object-fit: contain; }
 .prompt-bar input {
   flex: 1;
   min-width: 0;

@@ -107,6 +107,9 @@ The Node application suites cover storage, inference, sessions, tools, previews,
 - Duplicate-call protection permits a workspace read/image inspection after its committed target version changes, and a listing after its path set changes. Unchanged duplicates remain bounded; unrelated file changes do not reset a target read, and non-read tools retain their existing guard. Unavailable freshness metadata falls back to the existing argument-only bound so guard bookkeeping cannot prevent normal tool dispatch/error recovery (`DL-0004`).
 - The Code Mode console preserves Error/DOMException names and messages in both execution backends. Ordinary objects retain JSON formatting; caught failures remain visible without converting a caught error into a thrown tool failure.
 
+- Chat attachments persist on the originating `RunCreated` record. Hot user turns carry typed text, image or PDF parts to the conversation provider. Cold turns retain filenames. Workspace files and standalone page export have a separate data source.
+- `preview.test` pins one workspace file manifest. The worker sends this bundle and up to four input actions to the tab through a per-call reply port. The tab runs the compiled HTML in a fresh opaque-origin frame with disposable state, accepts only the matching frame's response, and removes it on result, Stop or timeout. The report includes synthetic input outcomes, DOM observations, frame intervals, a callback-limit counter and the first canvas image, if readable. The duplicate-call guard accepts identical inputs after any manifest edit, including linked scripts and assets.
+
 ## Verification
 
 Preview image substitution preserves enclosing JavaScript strings, comments, and templates; HTML image rewriting skips script bodies. Relative image literals still resolve through workspace assets. This is covered by a regression proven to fail when the isolated compiler fix is reverted.
@@ -118,4 +121,4 @@ rtk proxy npm test
 rtk proxy npm run test:browser
 ```
 
-Verified by 113/113 Node application tests, 15/15 offline Chromium cases, `npm run check`, and `npm run build`. Live OpenAI/TypeSafe cases were not rerun. Conversation-derived read-freshness, console-error, and routing-cache regressions fail with their production fixes reverted and pass after reapplication. Earlier review regression evidence remains recorded in the design lore.
+The Node suite checks journal, session and context semantics. Offline Chromium cases exercise the worker, storage, rendered preview and provider wire format. Live OpenAI and TypeSafe cases use configured services. Conversation-derived read-freshness, console-error, and routing-cache regressions fail with their production fixes reverted and pass after reapplication. Earlier review regression evidence remains recorded in the design lore.

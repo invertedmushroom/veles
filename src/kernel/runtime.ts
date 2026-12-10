@@ -9,6 +9,8 @@
 import { awaitWithAbort } from "./abort.ts";
 import { reportedCacheUsage, sumTokenUsage } from "../inference/token-usage.ts";
 import { isLifecycleJournalRecord, uncertainRunIds } from "./run-cancellation.ts";
+import { archivedAttachments, validateChatAttachments, type ChatAttachment } from "../protocol/chat-attachments.ts";
+import { previewManifestSignature } from "../protocol/preview-test.ts";
 import {
   type ChatMessage,
   type InferenceAdapter,
@@ -126,6 +128,7 @@ export interface ContextBuildOptions {
 }
 
 export interface StartRunOptions {
+  readonly attachments?: readonly ChatAttachment[];
   readonly sessionId?: string;
   readonly parentSessionId?: string;
   readonly allowedTools?: readonly string[];
@@ -143,6 +146,10 @@ export interface AgentKernelRuntimeOptions {
 interface RoundRoutingCacheEntry {
   readonly result: SpecialistRoutingResult;
   readonly attemptCount: number;
+}
+
+function attachmentWeight(message: ChatMessage): number {
+  return message.attachments?.reduce((sum, file) => sum + (file.kind === "text" ? file.data.length : 4000), 0) ?? 0;
 }
 
 interface ResolvedRoundRouting extends RoundRoutingCacheEntry {
@@ -681,7 +688,7 @@ export class ContextBuilder {
           0,
         );
       } else {
-        conversationChars += m.content.length;
+        conversationChars += m.content.length + attachmentWeight(m);
       }
     }
     return { conversationChars, toolIOChars, imageWeightChars };
@@ -754,7 +761,7 @@ export class ContextBuilder {
     const toolWeight = m.toolCalls?.reduce(
       (sum, call) => sum + call.name.length + call.argumentsJson.length, 0,
     ) ?? 0;
-    return m.content.length + imgWeight + toolWeight;
+    return m.content.length + imgWeight + toolWeight + attachmentWeight(m);
   }
 
   private static totalMessageChars(messages: readonly ChatMessage[]): number {
@@ -872,7 +879,10 @@ export class ContextBuilder {
   ): void {
     const p = rec.payload;
     if (rec.type === "RunCreated" && typeof p.prompt === "string") {
-      messages.push({ role: "user", content: p.prompt, runId: rec.runId });
+      const attachments = archivedAttachments(p.attachments);
+      const names = attachments.map(file => file.name).join(", ");
+      messages.push({ role: "user", content: names && !isHotRun ? `${p.prompt}\n[Earlier attachments: ${names}]` : p.prompt,
+        runId: rec.runId, ...(isHotRun && attachments.length ? { attachments } : {}) });
       return;
     }
     if (rec.type === "CheckpointCommitted" && typeof p.assistantText === "string") {
@@ -1466,21 +1476,23 @@ export class AgentKernelRuntime {
     parentSignal?: AbortSignal,
   ): Promise<RunState> {
     parentSignal?.throwIfAborted();
+    const { attachments: rawAttachments, ...sessionOptions } = runOpts;
+    const attachments = validateChatAttachments(rawAttachments);
     const isolatedConfig: ProviderModelConfig = { ...providerConfig };
     this.runConfigs.set(runId, isolatedConfig);
-    this.runOptions.set(runId, { ...runOpts });
+    this.runOptions.set(runId, sessionOptions);
     const abortController = new AbortController();
     const abortFromParent = () => abortController.abort(parentSignal?.reason);
     parentSignal?.addEventListener("abort", abortFromParent, { once: true });
     this.activeAborts.set(runId, abortController);
 
     try {
-      await this.transitionToInferring(runId, prompt, isolatedConfig, runOpts);
+      await this.transitionToInferring(runId, prompt, isolatedConfig, sessionOptions, attachments);
       return await this.executeInferenceCycle(
         runId,
         isolatedConfig,
         abortController.signal,
-        runOpts,
+        sessionOptions,
       );
     } catch (err) {
       return await this.handleRunCycleFailure(runId, abortController.signal, err);
@@ -1756,6 +1768,7 @@ export class AgentKernelRuntime {
     prompt: string,
     config: ProviderModelConfig,
     runOpts: StartRunOptions = {},
+    attachments: readonly ChatAttachment[] = [],
   ): Promise<void> {
     const preRunFileTree = await this.store.getFileTree();
     await this.store.appendEvent({
@@ -1765,6 +1778,7 @@ export class AgentKernelRuntime {
       nextState: "created",
       payload: {
         prompt,
+        ...(attachments.length ? { attachments } : {}),
         providerId: config.providerId,
         baseUrl: config.baseUrl,
         model: config.model,
@@ -2017,11 +2031,12 @@ export class AgentKernelRuntime {
   }
 
   private async toolCallWorkspaceVersion(call: ToolCallSpec): Promise<string | null> {
-    if (!["workspace.read_file", "workspace.inspect_image", "workspace.list_files", "workspace.verify"].includes(call.name)) {
+    if (!["workspace.read_file", "workspace.inspect_image", "workspace.list_files", "workspace.verify", "preview.test"].includes(call.name)) {
       return null;
     }
     try {
       const tree = await this.store.getFileTree();
+      if (call.name === "preview.test") return previewManifestSignature(tree);
       if (call.name === "workspace.list_files") return JSON.stringify(Object.keys(tree).sort());
       const args = parseToolArgs(call.argumentsJson);
       if (call.name === "workspace.verify") {

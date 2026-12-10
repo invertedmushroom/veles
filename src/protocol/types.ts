@@ -202,6 +202,7 @@ export const DEFAULT_SERVICE_CAPABILITIES_CONFIG: ServiceCapabilitiesConfigSpec 
 };
 
 export interface ChatTurnMessage {
+  readonly attachments?: readonly import("./chat-attachments.ts").ChatAttachment[];
   readonly role: "system" | "user" | "assistant" | "tool";
   readonly content: string;
   readonly runId?: RunId;
@@ -277,7 +278,7 @@ export interface WorkspaceStateSnapshot {
 }
 
 export interface WorkerPortLike {
-  postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer?: Transferable[]): void;
   addEventListener?(
     type: "message",
     listener: (ev: { readonly data: unknown }) => void,
@@ -295,6 +296,7 @@ export type UiToWorkerRequestPayload =
   | { readonly type: "GET_SNAPSHOT" }
   | {
       readonly type: "START_RUN";
+      readonly attachments?: readonly import("./chat-attachments.ts").ChatAttachment[];
       readonly runId: RunId;
       readonly prompt: string;
       readonly providerConfig: ProviderModelConfigSpec;

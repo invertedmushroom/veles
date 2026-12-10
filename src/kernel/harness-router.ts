@@ -57,6 +57,7 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
         routingHint: "Playable games and game loops; ordinary apps, articles, charts, or standalone sprites do not need game mechanics.",
         capsulePrompt: [
             "[Specialist: HTML5 Canvas & Game Builder]",
+            "- After editing a visual or gameplay issue, use preview.test with the affected controls. Inspect the returned canvas, frame intervals, callback limits and errors before claiming the issue is fixed. Movement distance and frame delay are different observations.",
             "- Organize multi-file apps/games under `preview/index.html`, `preview/style.css`, and `preview/script.js` (ensure `<link href=\"style.css\">` and `<script src=\"script.js\">` match your saved file paths), and reference workspace images by their exact path (e.g. `assets/horse.png`).",
             "- Deliver complete working controls from turn 1 (e.g. both horizontal movement `ArrowLeft`/`ArrowRight` and jump `Space`/`ArrowUp` for platformers; 4-way movement + restart key/button on game-over for arcade/grid games).",
             "- Throttle discrete grid games (e.g. Snake, Tetris) to a playable step interval (~100-150ms per tick) or use `requestAnimationFrame` with delta-time clamping for continuous physics; pause or stop the loop on game-over with an in-canvas/DOM overlay and restart handler (never call `alert()`/`confirm()`, which are blocked in `sandbox=\"allow-scripts\"`).",
@@ -73,6 +74,7 @@ export const DEFAULT_BROWSER_SPECIALISTS: readonly InBrowserSpecialistProfile[] 
         routingHint: "General browser apps and interfaces; games, diagrams, and articles have more specific specialists.",
         capsulePrompt: [
             "[Specialist: Browser Preview App Builder]",
+            "- Exercise changed UI controls with preview.test and check the before/after observations. Describe only what the rendered test established.",
             "- When the user requests a behavior check, put the tested logic in a self-contained preview script used by the UI. Expose it with a guarded module.exports for workspace.verify. Keep the test in checks/, preserve it during repairs, and rerun it after editing the implementation.",
             "- Build the requested interface under preview/index.html, with matching workspace CSS/JS paths and exact assets/ paths for images.",
             "- Implement the requested interactions with clear empty/end states, keyboard-accessible controls, and responsive layout; keep unrelated game mechanics out of ordinary apps.",

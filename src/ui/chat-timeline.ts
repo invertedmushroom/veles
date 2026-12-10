@@ -4,8 +4,10 @@ import type {
   RunState,
 } from "../protocol/types.ts";
 import { reportedCacheUsage, sumTokenUsage, type TokenUsage } from "../inference/token-usage.ts";
+import { archivedAttachments, type ChatAttachment } from "../protocol/chat-attachments.ts";
 
 export interface ChatRun {
+  readonly attachments?: readonly ChatAttachment[];
   readonly runId: string;
   readonly prompt: string;
   readonly records: RunJournalRecord[];
@@ -95,6 +97,7 @@ export function projectChatRuns(
           runs.set(owner, {
             runId: owner,
             prompt: String(record.payload.prompt ?? ""),
+            ...(record.payload.attachments ? { attachments: archivedAttachments(record.payload.attachments) } : {}),
             records: [],
           });
         }

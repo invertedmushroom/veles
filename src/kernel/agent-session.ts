@@ -17,6 +17,7 @@ import type {
   WorkspaceId,
 } from "../protocol/types.ts";
 import type { WorkspaceKernelStore } from "./journal.ts";
+import type { ChatAttachment } from "../protocol/chat-attachments.ts";
 import { type AgentKernelRuntime, ContextBuilder } from "./runtime.ts";
 
 export type AgentSessionStatus = "idle" | "running" | "completed" | "failed";
@@ -191,12 +192,13 @@ export class AgentManager implements AgentManagerContract {
     prompt: string,
     explicitRunId?: RunId,
     signal?: AbortSignal,
+    attachments?: readonly ChatAttachment[],
   ): Promise<{ readonly runId: RunId; readonly state: RunState; readonly assistantText: string }> {
     if (!this.sessions.has(sessionId)) {
       throw new Error(`ERR_SESSION_NOT_FOUND: ${sessionId}`);
     }
     return this.enqueueSessionExclusive(sessionId, () =>
-      this.executeSessionRun(sessionId, prompt, explicitRunId, signal),
+      this.executeSessionRun(sessionId, prompt, explicitRunId, signal, attachments),
     );
   }
 
@@ -205,6 +207,7 @@ export class AgentManager implements AgentManagerContract {
     prompt: string,
     explicitRunId?: RunId,
     signal?: AbortSignal,
+    attachments?: readonly ChatAttachment[],
   ): Promise<{ readonly runId: RunId; readonly state: RunState; readonly assistantText: string }> {
     signal?.throwIfAborted();
     const session = this.sessions.get(sessionId);
@@ -227,6 +230,7 @@ export class AgentManager implements AgentManagerContract {
         session.model,
         {
           sessionId: session.id,
+          attachments,
           parentSessionId: session.parentSessionId,
           allowedTools: effectiveAllowedTools,
           delegatableTools: session.delegatableTools,

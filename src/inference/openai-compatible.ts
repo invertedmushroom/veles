@@ -6,6 +6,7 @@
  * Cyclomatic complexity V(G) <= 10 per function.
  */
 import type { ToolEffectClass } from "../protocol/types.ts";
+import type { ChatAttachment } from "../protocol/chat-attachments.ts";
 import { reportedCacheUsage, type TokenUsage } from "./token-usage.ts";
 export type { TokenUsage } from "./token-usage.ts";
 
@@ -18,10 +19,12 @@ export interface ToolCallSpec {
 }
 
 export type ChatContentPart =
+  | { readonly type: "file"; readonly file: { readonly filename: string; readonly file_data: string } }
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "image_url"; readonly image_url: { readonly url: string } };
 
 export interface ChatMessage {
+  readonly attachments?: readonly ChatAttachment[];
   readonly role: ChatRole;
   readonly content: string;
   readonly name?: string;
@@ -251,12 +254,19 @@ function isRasterVisionImageUrl(url: string): boolean {
   return b64Payload.length > 0 && !b64Payload.startsWith("PHN2Zy");
 }
 
+function attachmentParts(file: ChatAttachment): ChatContentPart[] {
+  if (file.kind === "text") return [{ type: "text", text: `[Document: ${file.name}]\n${file.data}` }];
+  if (file.kind === "pdf") return [{ type: "file", file: { filename: file.name, file_data: file.data } }];
+  return [{ type: "text", text: `[Image: ${file.name}]` }, { type: "image_url", image_url: { url: file.data } }];
+}
+
 function serializeMessageContent(m: ChatMessage): string | readonly ChatContentPart[] {
-  if (!m.imageDataUrls || m.imageDataUrls.length === 0) {
+  if (!m.imageDataUrls?.length && !m.attachments?.length) {
     return m.content;
   }
   const parts: ChatContentPart[] = [{ type: "text", text: m.content }];
-  for (const url of m.imageDataUrls) {
+  for (const file of m.attachments ?? []) parts.push(...attachmentParts(file));
+  for (const url of m.imageDataUrls ?? []) {
     if (typeof url !== "string") continue;
     const svgSource = decodeSvgDataUrl(url);
     if (svgSource) {

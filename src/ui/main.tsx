@@ -10,6 +10,7 @@ import { DEFAULT_BROWSER_PROVIDER, DEFAULT_BROWSER_SERVICES, PROVIDER_PRESETS, D
 import { VelesAppClient } from "./app-client.ts";
 import { VelesWorkbenchApp } from "./VelesWorkbenchApp.tsx";
 import { loadServiceSettings } from "./service-settings.ts";
+import { attachPreviewTestHost } from "./preview-test.ts";
 
 const savedSettings = (() => {
   try { return loadServiceSettings(window.localStorage); } catch { return null; }
@@ -24,6 +25,7 @@ const worker = new Worker(
   { type: "module" },
 );
 
+attachPreviewTestHost(worker);
 const client = new VelesAppClient(
   worker as unknown as WorkerPortLike,
   { ...provider, apiKey: provider.apiKey ?? preset?.apiKey },

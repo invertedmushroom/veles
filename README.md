@@ -66,6 +66,10 @@ Run one case with `npm run eval:recall -- --case paraphrase`. Other case selecto
 
 ### Checking a generated app
 
+Paste a screenshot into the message box, drop files onto it, or use **Attach** to send images, PDFs and text documents alongside your prompt. Attachments belong to the chat and travel in a full workspace archive. Sharing a generated page exports its app files. Image and PDF interpretation depends on your selected provider and model.
+
+For a visual or interaction problem, ask the agent to reproduce the symptom with `preview.test`, edit the app, and repeat the same inputs. For example, “Press D in the game and check the sprite size and animation callbacks.” Each check opens a fresh copy of the saved page, can click controls, fill text, press keys or tap canvas coordinates, and returns visible text, control bounds, frame intervals, errors and a snapshot of the first canvas. Expand the tool result in chat to see the image. Existing chats with an older saved tool list can use **New Chat** in the same workspace to get the current tools.
+
 Ask the workbench agent to run `workspace.verify` with a source path and a test path. The source exports its functions with `module.exports`. The test is a synchronous JavaScript function body that calls those functions through `subject`, returns `true` on success, and throws or returns a diagnostic string on failure. Both files must be self-contained. The Code Inspector shows the latest result and the two SHA-256 hashes. Changing either input marks that result stale.
 
 Open the [task board example](examples/task-board/preview/index.html) in a browser to move cards offline. With the workbench's OpenAI key configured, `npm run eval:board` seeds a temporary workspace with the same [JavaScript board](examples/task-board/preview/board.js), introduces a duplication bug, and asks the model to repair the move and pass the original test.

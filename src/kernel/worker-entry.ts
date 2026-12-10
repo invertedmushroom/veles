@@ -17,6 +17,7 @@ import {
   type NormalizedStreamChunk,
 } from "../inference/openai-compatible.ts";
 import type { WorkerPortLike } from "../protocol/types.ts";
+import { createPreviewTestTool } from "./preview-test.ts";
 import {
   ContentAddressedBlobStore,
   InMemoryBlobBackend,
@@ -272,7 +273,10 @@ export async function bootBrowserKernelWorker(
   });
 
   let runtimeRef: AgentKernelRuntime | undefined;
-  const workspaceTools = createDefaultWorkspaceTools(
+  const workspaceToolsFactory: typeof createDefaultWorkspaceTools = (model, services) => [
+    ...createDefaultWorkspaceTools(model, services), createPreviewTestTool(port),
+  ];
+  const workspaceTools = workspaceToolsFactory(
     (runId) => runtimeRef?.getLatestModelConfig(runId),
     () => runtimeRef?.getServiceConfig(),
   );
@@ -302,7 +306,7 @@ export async function bootBrowserKernelWorker(
     .catch(() => {});
 
   return new KernelWorkerHost(
-    store, runtime, port, agentManager, createDefaultWorkspaceTools,
+    store, runtime, port, agentManager, workspaceToolsFactory,
   );
 }
 

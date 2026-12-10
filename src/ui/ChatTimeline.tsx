@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+import type { ChatAttachment } from "../protocol/chat-attachments.ts";
 import type {
   ContextEconomicsSummary,
   RunJournalRecord,
@@ -387,6 +389,12 @@ function SubagentActivityCard({
   );
 }
 
+function AttachmentList({ files: items = [] }: { files?: readonly ChatAttachment[] }) {
+  if (!items.length) return null;
+  return <div className="chat-attachments">{items.map((file, index) =>
+    <span key={index}>{file.kind === "image" && <img src={file.data} alt="" />} {file.name}</span>)}</div>;
+}
+
 function RunEntry({
   record,
   run,
@@ -511,6 +519,7 @@ function RunConversation({
           </div>
         </div>
         <div className="chat-content">{run.prompt}</div>
+        <AttachmentList files={run.attachments} />
       </div>
       <HarnessTelemetryStrip telemetry={telemetry} onInspect={onInspect} />
       {telemetry.isLive && <LiveHarnessPipelineBar telemetry={telemetry} />}
@@ -572,7 +581,7 @@ export function ChatTimeline({
   readonly onDelete: (runId: string, revertFiles?: boolean) => void;
   readonly onInspect: (record: RunJournalRecord) => void;
 }) {
-  const runs = projectChatRuns(journal, sessionId);
+  const runs = useMemo(() => projectChatRuns(journal, sessionId), [journal, sessionId]);
   return (
     <>
       {runs.map((run) => (
@@ -595,6 +604,7 @@ export function ChatTimeline({
                 : "Sending…"}
             </div>
             <div className="chat-content">{pending.prompt}</div>
+            <AttachmentList files={pending.attachments} />
           </div>
         )}
       {runs.length === 0 && !pending && (

@@ -39,6 +39,8 @@ import {
   type SandboxIframeLike,
 } from "./preview-sandbox.ts";
 import { FileEditor } from "./FileEditor.tsx";
+import { ChatComposer } from "./ChatComposer.tsx";
+import type { ChatAttachment } from "../protocol/chat-attachments.ts";
 import { fileVersions } from "../protocol/file-versions.ts";
 import { starterContentForPath } from "./file-tree.ts";
 import { WorkbenchLayout, type ExpandedPane } from "./WorkbenchLayout.tsx";
@@ -725,7 +727,7 @@ function CenterRunStreamPane({
   readonly promptInput: string;
   readonly isObserver: boolean;
   readonly onChangePrompt: (val: string) => void;
-  readonly onSubmitPrompt: () => void;
+  readonly onSubmitPrompt: (attachments: readonly ChatAttachment[]) => Promise<boolean>;
   readonly onSwitchChat: (sessionId: string, title?: string) => void;
   readonly onCreateChat: () => void;
   readonly onDeleteRun: (runId: string, revertFiles?: boolean) => void;
@@ -880,29 +882,9 @@ function CenterRunStreamPane({
         )}
       </div>
 
-      <form
-        className="prompt-bar"
-        onSubmit={(ev) => {
-          ev.preventDefault();
-          if (!isBusy) onSubmitPrompt();
-        }}
-      >
-        <input
-          type="text"
-          aria-label="Message Veles"
-          value={promptInput}
-          disabled={isObserver}
-          onChange={(ev) => onChangePrompt(ev.target.value)}
-          placeholder={
-            isObserver
-              ? "Read-only observer tab (locked by leader)"
-              : "Ask Veles…"
-          }
-        />
-        {isBusy ? <button type="button" className="wb-btn stop-button" disabled={isObserver || isStopping} onClick={onStop}>
-          {isStopping ? "Stopping…" : "Stop"}
-        </button> : <button type="submit" className="wb-btn" disabled={isObserver || !promptInput.trim()}>Run Prompt</button>}
-      </form>
+      <ChatComposer key={JSON.stringify([snap?.workspaceId, snap?.activeSessionId])}
+        prompt={promptInput} observer={isObserver} busy={isBusy} stopping={isStopping}
+        onChange={onChangePrompt} onSend={onSubmitPrompt} onStop={onStop} />
     </>
   );
 }
@@ -1438,12 +1420,18 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
   }, [view.inFlightRunId, autoRepairEnabled, isObserver, snap, latestPreviewError, workspaceAssetsSignature, client]);
 
   const isBusy = Boolean(view.inFlightRunId || view.stoppingRunId) || isActiveRun(snap?.runState);
-  const submitPrompt = (prompt: string) => {
-    if (isObserver || isBusy || !prompt.trim()) return;
+  const submitPrompt = async (prompt: string, attachments: readonly ChatAttachment[] = []) => {
+    if (isObserver || isBusy || (!prompt.trim() && !attachments.length)) return false;
     setPromptInput("");
-    void client.startRun(`run-${crypto.randomUUID()}`, prompt.trim()).catch(() => setPromptInput(prompt));
+    try {
+      await client.startRun(`run-${crypto.randomUUID()}`, prompt.trim() || "Inspect the attached files.", undefined, snap?.activeSessionId, attachments);
+      return true;
+    } catch {
+      const current = client.getStateView().snapshot;
+      if (current?.workspaceId === snap?.workspaceId && current?.activeSessionId === snap?.activeSessionId) setPromptInput(draft => draft || prompt);
+      return false;
+    }
   };
-  const handleRunPrompt = () => submitPrompt(promptInput);
   const inspectRecord = (record: RunJournalRecord) => {
     setSelectedRecord(record);
     setRightTab("code");
@@ -1693,13 +1681,13 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
               snap?.journal ?? [],
               snap?.activeSessionId ?? "session-main",
             ).at(-1);
-            submitPrompt(lastTurn?.prompt ?? "");
+            if (lastTurn) void submitPrompt(lastTurn.prompt, lastTurn.attachments);
           }}
           draftText={view.streamingDraftText}
           promptInput={promptInput}
           isObserver={isObserver}
           onChangePrompt={setPromptInput}
-          onSubmitPrompt={handleRunPrompt}
+          onSubmitPrompt={files => submitPrompt(promptInput, files)}
           onSwitchChat={(sessionId, title) => {
             void client.switchChatSession(sessionId, title).catch(() => {});
           }}
