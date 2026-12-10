@@ -153,6 +153,29 @@ class OfflineRoutingTests(unittest.TestCase):
     def test_multiple_specialists_can_match(self):
         self.assertTrue({"grounded-prm-debugger", "review-tribunal"}.issubset(self.matched("Review this bug fix.")))
 
+    def test_verification_and_correct_conditions_route_narrowly_without_hijacking(self):
+        cases = (
+            ("correct", ".harness/specialists/correct.md",
+             ("/correct on lease authority bugs", "Audit this recurring mistake across commits.", "Encode repeated corrections for preview paths."),
+             ("Is this approach correct?", "Correct the typo in the comment.", "Debug a crash.")),
+            ("create-verification-skill", ".harness/specialists/create-verification-skill.md",
+             ("Use create-verification-skill for this app.", "Create a verification skill for checkout.", "Build a reusable verification workflow for user journey verification."),
+             ("Create a formal verification skill.", "Write a TDD unit test.", "Verify the typo fix.")),
+            ("create-formal-verification-skill", ".harness/specialists/create-formal-verification-skill.md",
+             ("Use create-formal-verification-skill.", "Create a formal verification skill for leases.", "Model-check the retry handshake with TLA+.", "Prove this invariant in Lean 4."),
+             ("Document subsystem invariants in the architecture.", "Create a verification skill for checkout.", "Debug a crash.")),
+        )
+        for condition_id, specialist, positives, negatives in cases:
+            if not (REPO_ROOT / specialist).is_file():
+                continue
+            for prompt in positives:
+                with self.subTest(condition=condition_id, positive=prompt):
+                    self.assertIn(condition_id, self.matched(prompt))
+                    self.assertEqual(self.gate.routing.recommend(REPO_ROOT, prompt)["specialist"], specialist)
+            for prompt in negatives:
+                with self.subTest(condition=condition_id, negative=prompt):
+                    self.assertNotIn(condition_id, self.matched(prompt))
+
 
 class ClientConfigurationTests(unittest.TestCase):
     def test_codex_launches_the_same_servers_in_the_client_workspace(self):

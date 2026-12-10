@@ -207,6 +207,76 @@
           ]
         },
         {
+          "id": "correct",
+          "inject_path": ".harness/specialists/correct.md",
+          "keywords": [
+            "/correct",
+            "recurring mistake",
+            "recurring mistakes",
+            "recurring bug",
+            "recurring bugs",
+            "repeated mistake",
+            "repeated mistakes",
+            "repeated correction",
+            "repeated corrections",
+            "encode correction",
+            "encode repeated",
+            "prevent this mistake",
+            "prevent this failure class",
+            "stop making this mistake"
+          ],
+          "condition": "The user invoked /correct or wants to audit a recurring contributor or agent mistake across multiple historical occurrences and prevent that failure class with a structural change, ast-grep rule, or behavioral check. A single isolated bug fix without recurring history does not require this specialist.",
+          "cold_memory": ".context/symptom-cause-fix.md",
+          "references": [
+            ".harness/tools/ast-grep.md"
+          ],
+          "paradigm": "CONCEPTUAL_CHAINING",
+          "priority": 84
+        },
+        {
+          "id": "create-verification-skill",
+          "inject_path": ".harness/specialists/create-verification-skill.md",
+          "keywords": [
+            "create-verification-skill",
+            "create verification skill",
+            "create a verification skill",
+            "build a verification skill",
+            "app verification skill",
+            "app verification workflow",
+            "user journey verification",
+            "reusable verification workflow",
+            "verify app workflow",
+            "verify-<app>"
+          ],
+          "condition": "The user wants to create and exercise a reusable project-local verify-<app> verification skill that drives real UI, CLI, or public API user journeys end to end. Ordinary unit tests, TDD slices, or single bug reproductions do not require this specialist.",
+          "cold_memory": ".context/subsystems/tooling.md",
+          "paradigm": "CONCEPTUAL_CHAINING",
+          "priority": 86
+        },
+        {
+          "id": "create-formal-verification-skill",
+          "inject_path": ".harness/specialists/create-formal-verification-skill.md",
+          "keywords": [
+            "create-formal-verification-skill",
+            "create formal verification skill",
+            "formal verification",
+            "model check",
+            "model-check",
+            "model checker",
+            "tla+",
+            "alloy",
+            "lean 4",
+            "rocq",
+            "invariant verification skill",
+            "prove invariant",
+            "prove this invariant"
+          ],
+          "condition": "The user wants to create and exercise a reusable project-local formal verification skill for a stated safety or protocol invariant using a model checker or code verifier (such as TLA+, Alloy, Lean 4, or Rocq). Ordinary unit tests, architecture discussions mentioning invariants, or app UI checks do not require this specialist.",
+          "cold_memory": ".context/architecture.l1-l3.md",
+          "paradigm": "CHUNKED_SYMBOLISM",
+          "priority": 88
+        },
+        {
           "id": "grounded-prm-debugger",
           "inject_path": ".harness/specialists/grounded-prm-debugger.md",
           "keywords": [
