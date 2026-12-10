@@ -56,12 +56,13 @@ live modes. Verified readers in parentheses.
 - `VELES_HTTPS_KEY_PATH`, `VELES_HTTPS_CERT_PATH`: local TLS key/cert files
   under `.certs/` for `npm run dev:https` / `npm run preview:https` device
   modes (`vite.config.ts`).
-- `GROQ_API_KEY` appears in the committed env example without a current reader
-  in the tree.
+- `GROQ_API_KEY` enables the optional Groq provider in the live recall evaluation.
 
 ## Checks
 
-`npm run eval:recall` runs four label-recall trials and one historical patch trial against the workbench's OpenAI model using a configured key. The patch trial passes when the model finds and cites an earlier user instruction, quotes the reason, and retrieves the exact changed lines after a later run edits the same file. Each trial uses synthetic data in an in-memory workspace.
+`npm run eval:recall` uses the workbench's default OpenAI model and fresh synthetic data in an in-memory workspace. Four label trials and one paraphrased follow-up check whether the historical correction reached the model and whether it returned exactly the requested label. A patch trial checks the cited instruction, reason and exact changed lines after a later edit to the same file. A two-turn cache trial edits the workspace between requests, checks the retained messages on the wire and prints each turn's provider-reported usage. A reported cache hit count of zero is a valid measurement.
+
+Run one case with `npm run eval:recall -- --case paraphrase`. Other case selectors are `labels`, `patch` and `cache`. Add `--provider groq` for Groq or `--model <id>` to select an available model on either provider.
 
 ### Checking a generated app
 

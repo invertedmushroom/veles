@@ -115,7 +115,7 @@ it("projects committed turns by session, associates child activity, and honors d
         type: "CheckpointCommitted",
         committedState: "inferring",
         payload: {
-          inferenceUsage: { promptTokens: 120, completionTokens: 45, totalTokens: 165 },
+          inferenceUsage: { promptTokens: 120, completionTokens: 45, totalTokens: 165, cachedPromptTokens: 0 },
         },
       },
       {
@@ -141,6 +141,7 @@ it("projects committed turns by session, associates child activity, and honors d
     "diagram-design",
   ]);
   assert.equal(telemetry.totalTokens, 165);
+  assert.equal(telemetry.cachedPromptTokens, 0);
   assert.equal(telemetry.contextEconomics?.estimatedTokens, 510);
   assert.equal(telemetry.contextEconomics?.cacheablePrefixTokens, 265);
   assert.equal(telemetry.contextEconomics?.foldedSavedChars, 1200);

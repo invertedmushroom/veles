@@ -6,6 +6,7 @@ import {
   type InferenceAdapter,
   type ProviderModelConfig,
 } from "../src/inference/openai-compatible.ts";
+import { reportedCacheUsage, sumTokenUsage } from "../src/inference/token-usage.ts";
 import {
   ContentAddressedBlobStore,
   InMemoryBlobBackend,
@@ -53,12 +54,25 @@ async function createTestStore(workspaceId = "ws-runtime") {
 }
 
 describe("SYS-KERNEL & SYS-INFERENCE Worker Runtime (SSE Adapter, COMET Loop & Scenarios 1, 2, 3, 4, 9)", () => {
+  it("distinguishes a reported cache miss from missing or invalid token counts", () => {
+    const usage = { promptTokens: 10, completionTokens: 3, totalTokens: 13 };
+    for (const invalid of [undefined, null, "5", -1, 1.5, 11]) {
+      assert.deepEqual(reportedCacheUsage(invalid, usage.promptTokens), {});
+    }
+    assert.deepEqual(reportedCacheUsage(0, 10), { cachedPromptTokens: 0 });
+    assert.deepEqual(reportedCacheUsage(10, 10), { cachedPromptTokens: 10 });
+    assert.deepEqual(sumTokenUsage([usage, { ...usage, cachedPromptTokens: 4 }]), {
+      promptTokens: 20, completionTokens: 6, totalTokens: 26,
+    });
+    assert.equal(sumTokenUsage([]), null);
+  });
+
   it("OpenAICompatibleAdapter normalizes split SSE chunks, tool call deltas, usage, and AbortSignal", async () => {
     const rawSseChunks = [
       'data: {"choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}\n\n',
       'data: {"choices":[{"delta":{"content":"world!","tool_calls":[{"index":0,"id":"call_1","function":{"name":"workspace__","arguments":"{\\"path\\":"}}]}}]}\n',
       '\ndata: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write_file","arguments":"\\"a.txt\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n',
-      'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n',
+      'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"prompt_tokens_details":{"cached_tokens":6}}}\n\n',
       "data: [DONE]\n\n",
     ];
 
@@ -134,6 +148,7 @@ describe("SYS-KERNEL & SYS-INFERENCE Worker Runtime (SSE Adapter, COMET Loop & S
       promptTokens: 10,
       completionTokens: 5,
       totalTokens: 15,
+      cachedPromptTokens: 6,
     });
 
     // AbortSignal cancellation check

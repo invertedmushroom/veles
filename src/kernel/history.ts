@@ -7,8 +7,11 @@ import type { LocalToolExecutionContext, RegisteredBrowserTool } from "./tools.t
 const PAGE_CHARS = 2400;
 const MAX_HITS = 12;
 const MAX_QUERY_CHARS = 160;
+const MAX_ALTERNATIVES = 3;
 const SNIPPET_CHARS = 320;
 const SEARCH_TEXT_BUDGET = MAX_HITS * SNIPPET_CHARS;
+const RECENT_PAGE_SIZE = 8;
+const RECENT_PREVIEW_CHARS = 240;
 const CREDENTIAL_FIELD = /((?:["']?\b(?:api[_-]?key|password|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization)\b["']?)\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:basic|bearer)\s+[^\s,;}]+|[^\s,;}]+)/gi;
 
 export async function sessionHistory(store: WorkspaceKernelStore, caller?: LocalToolExecutionContext) {
@@ -68,39 +71,88 @@ function locateMatch(text: string, phrase: RegExp, terms: RegExp[]): number {
   return first;
 }
 
+function compileQuery(value: unknown) {
+  const query = typeof value === "string" ? value.trim() : "";
+  if (!query || query.length > MAX_QUERY_CHARS) throw new Error("Expected a query of 1–160 characters");
+  const phrase = literalPattern(query);
+  const terms = query.split(/\s+/).map(literalPattern);
+  return (text: string) => locateMatch(text, phrase, terms);
+}
+
+function historyMatcher(query: unknown, alternatives: unknown = []) {
+  if (!Array.isArray(alternatives) || alternatives.length > MAX_ALTERNATIVES) {
+    throw new Error("Expected at most three alternative queries in alternatives");
+  }
+  const matches = [query, ...alternatives].map(compileQuery);
+  return (text: string) => {
+    for (const match of matches) {
+      const offset = match(text);
+      if (offset >= 0) return offset;
+    }
+    return -1;
+  };
+}
+
 function excerpt(text: string, at: number, remaining: number) {
   const size = text.length <= Math.min(PAGE_CHARS, remaining) ? text.length : SNIPPET_CHARS;
   const offset = Math.max(0, Math.min(at - 80, text.length - size));
   return { offset, snippet: text.slice(offset, offset + size), truncated: size < text.length };
 }
 
+function recentInstructions(records: RunJournalRecord[], runId?: string, before = Infinity) {
+  const question = records.find(r => r.type === "RunCreated" && r.runId === runId);
+  const limit = Math.min(before, question?.seq ?? 0);
+  const entries = [];
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i]!;
+    if (record.seq >= limit || record.type !== "RunCreated") continue;
+    const text = historyText(record);
+    if (!text) continue;
+    if (entries.length === RECENT_PAGE_SIZE) return { entries, nextBeforeSeq: entries.at(-1)!.seq };
+    const snippet = text.slice(0, RECENT_PREVIEW_CHARS);
+    entries.push({ ...identify(record), snippet, truncated: snippet.length < text.length });
+  }
+  return { entries, nextBeforeSeq: null };
+}
+
+function literalHits(records: RunJournalRecord[], match: (text: string) => number, runId?: string) {
+  const hits = [];
+  let remaining = SEARCH_TEXT_BUDGET;
+  for (let i = records.length - 1; i >= 0 && hits.length < MAX_HITS; i--) {
+    const record = records[i]!;
+    if (record.type === "RunCreated" && record.runId === runId) continue;
+    const text = historyText(record);
+    if (!text) continue;
+    const at = match(text);
+    if (at < 0) continue;
+    const hit = excerpt(text, at, remaining);
+    hits.push({ ...identify(record), ...hit });
+    remaining -= hit.snippet.length;
+    if (remaining < SNIPPET_CHARS) break;
+  }
+  return hits;
+}
+
 const search: RegisteredBrowserTool = {
   spec: {
     name: "history.search", effectClass: "pure_read", requiresApproval: false,
-    description: "Search earlier user instructions, assistant messages and tool output, newest first. Every query word must occur literally. Start with distinctive topic words. If no hits, retry with fewer words. Use the latest applicable correction and quote exact values from it. For truncated entries, call history.read with the seq.",
+    description: "Find earlier conversation and tool output. Highest seq is newest. Use the latest relevant correction verbatim. For a paraphrase, supply alternative names the original author might have used. All words within one query must occur. If all alternatives miss, inspect the recent user messages marked recent_instruction for the same meaning. Read clipped entries with history.read(seq).",
     parametersSchema: {
-      type: "object", properties: { query: { type: "string", maxLength: MAX_QUERY_CHARS } }, required: ["query"],
+      type: "object", properties: {
+        query: { type: "string", minLength: 1, maxLength: MAX_QUERY_CHARS },
+        alternatives: { type: "array", maxItems: MAX_ALTERNATIVES,
+          description: "Synonyms or short alternate phrasings for the topic, independently matched.",
+          items: { type: "string", minLength: 1, maxLength: MAX_QUERY_CHARS } },
+      }, required: ["query"],
     },
   },
   async handler(args, store, _signal, caller) {
-    const query = typeof args.query === "string" ? args.query.trim() : "";
-    if (!query || query.length > MAX_QUERY_CHARS) throw new Error("Expected a query of 1–160 characters");
+    const match = historyMatcher(args.query, args.alternatives);
     const records = await sessionHistory(store, caller);
-    const hits = [];
-    let remaining = SEARCH_TEXT_BUDGET;
-    const phrase = literalPattern(query);
-    const terms = query.split(/\s+/).map(literalPattern);
-    for (let i = records.length - 1; i >= 0 && hits.length < MAX_HITS; i--) {
-      const record = records[i]!;
-      if (record.type === "RunCreated" && record.runId === caller?.runId) continue;
-      const text = historyText(record);
-      if (!text) continue;
-      const at = locateMatch(text, phrase, terms);
-      if (at < 0) continue;
-      const hit = excerpt(text, at, remaining);
-      hits.push({ ...identify(record), ...hit });
-      remaining -= hit.snippet.length;
-      if (remaining < SNIPPET_CHARS) break;
+    const hits = literalHits(records, match, caller?.runId);
+    if (!hits.length && Array.isArray(args.alternatives) && args.alternatives.length) {
+      const { entries } = recentInstructions(records, caller?.runId);
+      return { outputText: JSON.stringify(entries.map(entry => ({ ...entry, offset: 0, match: "recent_instruction" }))) };
     }
     return { outputText: JSON.stringify(hits) };
   },
@@ -129,4 +181,23 @@ const read: RegisteredBrowserTool = {
   },
 };
 
-export const historyTools = [search, read];
+const recent: RegisteredBrowserTool = {
+  spec: {
+    name: "history.recent", effectClass: "pure_read", requiresApproval: false,
+    description: "Browse earlier user instructions newest first when you lack a search term. Call with {} for the latest page. Read a clipped instruction with history.read(seq).",
+    parametersSchema: {
+      type: "object", properties: { beforeSeq: { type: "integer", minimum: 1,
+        description: "Omit on the first call. For older entries use the nextBeforeSeq returned by the preceding page." } },
+    },
+  },
+  async handler(args, store, _signal, caller) {
+    const before = args.beforeSeq;
+    if (before !== undefined && (typeof before !== "number" || !Number.isSafeInteger(before) || before < 1)) {
+      throw new Error("Expected a positive integer beforeSeq");
+    }
+    const records = await sessionHistory(store, caller);
+    return { outputText: JSON.stringify(recentInstructions(records, caller?.runId, before)) };
+  },
+};
+
+export const historyTools = [search, read, recent];

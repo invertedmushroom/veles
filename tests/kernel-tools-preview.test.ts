@@ -240,9 +240,52 @@ describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Is
     const [reordered] = await call("main", "history.search", { query: "TAIL.[x] password" });
     assert.equal(reordered?.seq, result.seq, "all terms may occur in a different order");
     assert.deepEqual(await call("main", "history.search", { query: "TAIL.[x] missing" }), []);
+    const alternatives = await call("main", "history.search", {
+      query: "inside the parcel", alternatives: ["slip packing", "packing slip", "sibling-only"],
+    });
+    assert.deepEqual(alternatives.map((entry: {seq: number}) => entry.seq), [decision.seq]);
+    await assert.rejects(call("main", "history.search", { query: "a", alternatives: ["b", "c", "d", "e"] }), /alternatives/);
     assert.ok((await call("main", "history.read", { seq: hit.seq, offset: hit.offset })).text.includes("tail.[x]"));
     await assert.rejects(call("main", "history.search", { query: " " }), /query/);
     await assert.rejects(call("main", "history.read", { seq: result.seq, offset: -1 }), /offset/);
+  });
+
+  it("pages prior user instructions without query words and honors recall visibility and redaction", async () => {
+    const { store } = await setupToolsStore();
+    const tools = new BrowserToolRegistry(store);
+    const start = (runId: string, sessionId: string, prompt: string) => store.appendEvent({
+      runId, eventId: runId, type: "RunCreated", nextState: "created", payload: { sessionId, prompt },
+    });
+    const original = await start("decision", "main", 'password="private value" Packing slip approved. ' + "Details. ".repeat(120));
+    for (let i = 0; i < 8; i++) await start(`other-${i}`, "main", `Prior instruction ${i}`);
+    await start("separate", "other", "private sibling instruction");
+    await start("deleted", "main", "removed instruction");
+    await store.appendEvent({ runId: "deleted", eventId: "stop-deleted", type: "RunCancelled", nextState: "cancelled", payload: {} });
+    await store.deleteRun("deleted");
+    await start("question", "main", "paperwork tucked inside each box");
+    await start("later", "main", "arrived after the question");
+    const recent = async (args: Record<string, unknown>, runId = "question") => JSON.parse((await tools.executeTool({
+      runId, operationId: "recent-page", toolName: "history.recent", effectClass: "pure_read", args,
+    })).outputText);
+    const first = await recent({});
+    assert.deepEqual(first.entries.map((entry: { runId: string }) => entry.runId),
+      ["other-7", "other-6", "other-5", "other-4", "other-3", "other-2", "other-1", "other-0"]);
+    const search = async (args: Record<string, unknown>) => JSON.parse((await tools.executeTool({
+      runId: "question", operationId: "search-page", toolName: "history.search", effectClass: "pure_read", args,
+    })).outputText);
+    assert.deepEqual(await search({ query: "carton insert" }), []);
+    const suggestions = await search({ query: "carton insert", alternatives: ["leaflet"] });
+    assert.deepEqual(suggestions, first.entries.map((entry: object) => ({ ...entry, offset: 0, match: "recent_instruction" })));
+    assert.equal(first.nextBeforeSeq, first.entries.at(-1).seq);
+    const last = await recent({ beforeSeq: first.nextBeforeSeq });
+    assert.equal(last.entries.length, 1);
+    assert.equal(last.entries[0].seq, original.seq);
+    assert.match(last.entries[0].snippet, /<REDACTED>.*Packing slip/);
+    assert.doesNotMatch(last.entries[0].snippet, /private value/);
+    assert.ok(last.entries[0].snippet.length <= 240 && last.entries[0].truncated);
+    assert.equal(last.nextBeforeSeq, null);
+    assert.deepEqual(await recent({}, "missing"), { entries: [], nextBeforeSeq: null });
+    await assert.rejects(recent({ beforeSeq: 0 }), /beforeSeq/);
   });
 
   it("gives recent history matches more space within the combined snippet budget", async () => {

@@ -6,6 +6,8 @@
  * Cyclomatic complexity V(G) <= 10 per function.
  */
 import type { ToolEffectClass } from "../protocol/types.ts";
+import { reportedCacheUsage, type TokenUsage } from "./token-usage.ts";
+export type { TokenUsage } from "./token-usage.ts";
 
 export type ChatRole = "system" | "user" | "assistant" | "tool";
 
@@ -42,12 +44,6 @@ export interface ProviderModelConfig {
   readonly baseUrl: string;
   readonly model: string;
   readonly apiKey?: string;
-}
-
-export interface TokenUsage {
-  readonly promptTokens: number;
-  readonly completionTokens: number;
-  readonly totalTokens: number;
 }
 
 export type NormalizedFinishReason =
@@ -133,7 +129,8 @@ function normalizeUsage(raw: unknown): TokenUsage | null {
     typeof u.total_tokens === "number"
       ? u.total_tokens
       : promptTokens + completionTokens;
-  return { promptTokens, completionTokens, totalTokens };
+  const details = u.prompt_tokens_details as { cached_tokens?: unknown } | null | undefined;
+  return { promptTokens, completionTokens, totalTokens, ...reportedCacheUsage(details?.cached_tokens, promptTokens) };
 }
 
 function toWireToolName(name: string): string {

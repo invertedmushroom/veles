@@ -310,6 +310,7 @@ function HarnessTelemetryStrip({
           title={`Prompt: ${telemetry.promptTokens ?? 0} · Completion: ${telemetry.completionTokens ?? 0}`}
         >
           🪙 {telemetry.totalTokens.toLocaleString()} tok
+          {telemetry.cachedPromptTokens !== null && ` · ${telemetry.cachedPromptTokens.toLocaleString()} input tokens reported cached`}
         </span>
       )}
       {telemetry.durationMs !== null && (

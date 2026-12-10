@@ -3,6 +3,7 @@ import type {
   RunJournalRecord,
   RunState,
 } from "../protocol/types.ts";
+import { reportedCacheUsage, sumTokenUsage, type TokenUsage } from "../inference/token-usage.ts";
 
 export interface ChatRun {
   readonly runId: string;
@@ -42,6 +43,7 @@ export interface RunTelemetryProjection {
   readonly latestRouting: HarnessRoutingProjection | null;
   readonly totalTokens: number | null;
   readonly promptTokens: number | null;
+  readonly cachedPromptTokens: number | null;
   readonly completionTokens: number | null;
   readonly durationMs: number | null;
   readonly toolCount: number;
@@ -171,14 +173,15 @@ export function extractHarnessRouting(
 
 function readUsageTuple(
   raw: unknown,
-): { promptTokens: number; completionTokens: number; totalTokens: number } | null {
+): TokenUsage | null {
   if (typeof raw !== "object" || raw === null) return null;
   const u = raw as Record<string, unknown>;
   if (typeof u.totalTokens !== "number" || !Number.isFinite(u.totalTokens)) {
     return null;
   }
+  const promptTokens = typeof u.promptTokens === "number" ? u.promptTokens : 0;
   return {
-    promptTokens: typeof u.promptTokens === "number" ? u.promptTokens : 0,
+    promptTokens, ...reportedCacheUsage(u.cachedPromptTokens, promptTokens),
     completionTokens:
       typeof u.completionTokens === "number" ? u.completionTokens : 0,
     totalTokens: u.totalTokens,
@@ -188,28 +191,20 @@ function readUsageTuple(
 function extractRunTokenTotals(
   records: readonly RunJournalRecord[],
   runId: string,
-): { promptTokens: number; completionTokens: number; totalTokens: number } | null {
+): TokenUsage | null {
   const completed = records.find(
     (r) => r.runId === runId && r.type === "RunCompleted",
   );
   const finalUsage = readUsageTuple(completed?.payload.usage);
   if (finalUsage) return finalUsage;
 
-  let promptTokens = 0;
-  let completionTokens = 0;
-  let totalTokens = 0;
-  let found = false;
+  const reports: TokenUsage[] = [];
   for (const r of records) {
     if (r.runId !== runId || r.type !== "CheckpointCommitted") continue;
     const step = readUsageTuple(r.payload.inferenceUsage);
-    if (step) {
-      found = true;
-      promptTokens += step.promptTokens;
-      completionTokens += step.completionTokens;
-      totalTokens += step.totalTokens;
-    }
+    if (step) reports.push(step);
   }
-  return found ? { promptTokens, completionTokens, totalTokens } : null;
+  return sumTokenUsage(reports);
 }
 
 function resolveSubagentStateLabel(
@@ -340,6 +335,7 @@ export function projectRunTelemetry(run: ChatRun): RunTelemetryProjection {
     latestRouting,
     totalTokens: usage?.totalTokens ?? null,
     promptTokens: usage?.promptTokens ?? null,
+    cachedPromptTokens: usage?.cachedPromptTokens ?? null,
     completionTokens: usage?.completionTokens ?? null,
     durationMs,
     toolCount,

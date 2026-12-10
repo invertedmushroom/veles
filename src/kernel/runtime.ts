@@ -7,6 +7,7 @@
  * Cyclomatic complexity V(G) <= 10 per function.
  */
 import { awaitWithAbort } from "./abort.ts";
+import { reportedCacheUsage, sumTokenUsage } from "../inference/token-usage.ts";
 import { isLifecycleJournalRecord, uncertainRunIds } from "./run-cancellation.ts";
 import {
   type ChatMessage,
@@ -154,7 +155,7 @@ const STATIC_SYSTEM_CONTRACT = [
   "Preview sandbox (`origin === \"null\"`): `localStorage`/`sessionStorage` and `alert()`/`confirm()`/`prompt()` modals are blocked; `window.veles` provides `kv.get(k)`, `kv.set(k, v)`, `kv.remove(k)`, `log(msg, detail?)`, and `sensors.latest` / `sensors.onUpdate(cb)`.",
   "kv.get(k) returns a value or null synchronously (do not use top-level await in classic <script> tags or call .then() on kv.get). Keep the real host bridge intact.",
   "Keep any internal reasoning brief (<150 words; do not draft full file contents inside thinking) and emit tool calls (`workspace.write_file` / `workspace.edit_file` / `workspace.run_script`) directly.",
-  "Use the final veles_workspace message as context for the user's request.",
+  "Use veles_workspace as context. Follow the user's requested answer format.",
 ].join("\n");
 
 interface ContextMessageOrigin {
@@ -1138,6 +1139,7 @@ function parseRecordedUsage(raw: unknown): TokenUsage | null {
     promptTokens: value.promptTokens as number,
     completionTokens: value.completionTokens as number,
     totalTokens: value.totalTokens as number,
+    ...reportedCacheUsage(value.cachedPromptTokens, value.promptTokens as number),
   };
 }
 
@@ -1905,13 +1907,8 @@ export class AgentKernelRuntime {
       .map((r) => parseRecordedUsage(r.payload.inferenceUsage))
       .filter((usage): usage is TokenUsage => usage !== null);
     if (finalUsage) reports.push(finalUsage);
-    if (reports.length === 0) return { durationMs };
-    const usage = reports.reduce((sum, report) => ({
-      promptTokens: sum.promptTokens + report.promptTokens,
-      completionTokens: sum.completionTokens + report.completionTokens,
-      totalTokens: sum.totalTokens + report.totalTokens,
-    }), { promptTokens: 0, completionTokens: 0, totalTokens: 0 });
-    return { durationMs, usage };
+    const usage = sumTokenUsage(reports);
+    return usage ? { durationMs, usage } : { durationMs };
   }
 
   private async executeInferenceCycle(

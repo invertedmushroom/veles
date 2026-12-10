@@ -658,7 +658,7 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
                         name: "workspace.delete_file",
                         argumentsJson: JSON.stringify({ path: `unused-${round}.txt` }),
                     }] : [],
-                    usage: { promptTokens: round * 10, completionTokens: round, totalTokens: round * 11 },
+                    usage: { promptTokens: round * 10, completionTokens: round, totalTokens: round * 11, cachedPromptTokens: (round - 1) * 5 },
                     finishReason: round < 3 ? "tool_calls" : "stop",
                 };
                 // Repeated cumulative usage chunks count once per request.
@@ -676,7 +676,7 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         assert.equal(await createRuntime().resolveApproval("run-metrics", false), "completed");
         const completed = (await store.getJournal()).at(-1)!;
         assert.equal(completed.payload.durationMs, 1_100);
-        assert.deepEqual(completed.payload.usage, { promptTokens: 60, completionTokens: 6, totalTokens: 66 });
+        assert.deepEqual(completed.payload.usage, { promptTokens: 60, completionTokens: 6, totalTokens: 66, cachedPromptTokens: 15 });
     });
 
     it("enforces the classifier deadline even when cancellation is ignored", async () => {

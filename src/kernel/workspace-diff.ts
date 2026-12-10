@@ -96,7 +96,7 @@ async function renderSegment(store: WorkspaceKernelStore, workspaceId: string, s
 export const workspaceDiffTool: RegisteredBrowserTool = {
   spec: {
     name: "workspace.diff", effectClass: "pure_read", requiresApproval: false,
-    description: "List files changed by a visible run, or give path for its historical unified patch. Pass nextOffset to page files or separate patches when another writer intervened. complete=false means older tool results lack change evidence.",
+    description: "Look up what changed in a previous run. Use the runId from its history entry. Call with runId to list paths, then call again with the same runId and a listed path to read the exact removed and added lines at that time. Pass nextOffset for another page. complete=false means some change evidence is unavailable.",
     parametersSchema: {
       type: "object", required: ["runId"], properties: {
         runId: { type: "string" }, path: { type: "string" }, offset: { type: "integer", minimum: 0 },
