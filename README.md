@@ -108,7 +108,8 @@ run offline against deterministic fixtures.
 ## Deploy to GitHub Pages
 
 The [Pages workflow](.github/workflows/pages.yml) builds the static browser PWA
-and standalone `docs/*.html` walkthroughs on pushes to `main`. In GitHub, select
+and standalone `docs/*.html` walkthroughs on pushes to `context-cleanup`. For a
+manual run, select `context-cleanup` in the workflow branch picker. In GitHub, select
 **Settings → Pages → Source → GitHub Actions**.
 
 The Pages build uses relative asset paths (`/veles/`) and defaults the browser
