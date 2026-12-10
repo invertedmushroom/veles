@@ -367,6 +367,7 @@ export interface ContextEconomicsSummary {
   readonly imageWeightChars: number;
   readonly totalChars: number;
   readonly estimatedTokens: number;
+  /** Estimated tokens preceding live workspace context in this request. */
   readonly cacheablePrefixTokens: number;
   readonly foldedSavedChars: number;
   readonly hotRunCount: number;

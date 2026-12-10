@@ -97,6 +97,72 @@ async function commitWorkspaceToolRun(
 }
 
 describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Specialist Router, & Fenced Preview)", () => {
+    it("keeps the serialized conversation prefix when workspace evidence and specialist routing change", async () => {
+        const { store } = await createSliceWorkspace("ws-wire-prefix");
+        const path = "preview/script.js";
+        await store.writeWorkspaceFile(path, "const initial = 1;");
+        await commitWorkspaceToolRun(store, "read", "workspace.read_file", { path });
+        const bodies: { messages: { role: string; content: string; name?: string; tool_call_id?: string }[] }[] = [];
+        const adapter = new OpenAICompatibleAdapter(async (_url, init) => {
+            bodies.push(JSON.parse(init.body));
+            return { ok: true, status: 200, body: new ReadableStream({ start(c) { c.close(); } }) };
+        });
+        const send = async (specialist: typeof DEFAULT_BROWSER_SPECIALISTS[number]) => {
+            const messages = ContextBuilder.buildMessages(await store.getJournal(), {
+                fileTree: await store.getFileTree(), specialistCapsules: [specialist],
+            });
+            for await (const _chunk of adapter.streamChat({ config: TEST_CONFIG, messages })) { /* drain */ }
+            return bodies.at(-1)!.messages;
+        };
+        const before = await send(DEFAULT_BROWSER_SPECIALISTS[0]!);
+        await store.writeWorkspaceFile(path, "const revised = 2;");
+        const after = await send(DEFAULT_BROWSER_SPECIALISTS[1]!);
+        assert.deepEqual(after.slice(0, -1), before.slice(0, -1));
+        assert.equal(before[0]!.role, "system");
+        assert.equal(after.at(-2)!.role, "assistant");
+        assert.ok(after.slice(1, -1).some(m => m.tool_call_id === "read-call" && m.content.includes("initial")));
+        assert.equal(after.at(-1)!.role, "user");
+        assert.equal(after.at(-1)!.name, "veles_workspace");
+        assert.match(after.at(-1)!.content, /Current Committed OPFS Workspace Tree/);
+        assert.match(after.at(-1)!.content, /DRIFT NOTE/);
+        assert.ok(after.at(-1)!.content.includes(DEFAULT_BROWSER_SPECIALISTS[1]!.capsulePrompt));
+        assert.notEqual(after.at(-1)!.content, before.at(-1)!.content);
+
+        await commitWorkspaceToolRun(store, "list", "workspace.list_files", {});
+        const nextTurn = await send(DEFAULT_BROWSER_SPECIALISTS[1]!);
+        assert.deepEqual(nextTurn.slice(0, before.length - 1), before.slice(0, -1));
+        assert.equal(nextTurn[before.length - 1]!.content, "workspace.list_files");
+        assert.equal(nextTurn.filter(m => m.name === "veles_workspace").length, 1);
+        const trimmed = ContextBuilder.buildMessages(await store.getJournal(), {
+            fileTree: await store.getFileTree(), maxCharBudget: 1,
+        });
+        assert.deepEqual(trimmed.map(m => m.role), ["system", "user", "assistant", "tool", "assistant", "user"]);
+        assert.equal(trimmed[1]!.runId, "list");
+        assert.doesNotMatch(trimmed.at(-1)!.content, /DRIFT NOTE/);
+    });
+
+    it("trims older exchanges in an oversized first turn and keeps the prompt and latest tool pair", () => {
+        const record = (seq: number, type: RunJournalRecord["type"], payload: Record<string, unknown>): RunJournalRecord => ({
+            eventId: `budget-${seq}`, workspaceId: "ws-budget", runId: "first", seq, type,
+            schemaVersion: 1, timestampMs: seq, relatedOperationId: null, committedState: "inferring", payload,
+        });
+        const records = [
+            record(1, "RunCreated", { prompt: "Compare the reports" }),
+            record(2, "ToolIntentLogged", { toolName: "workspace.read_file", toolCallId: "a", args: { path: "a" } }),
+            record(3, "ToolResultCommitted", { toolCallId: "a", outputText: "A".repeat(4_000) }),
+            record(4, "ToolIntentLogged", { toolName: "workspace.inspect_image", toolCallId: "b", args: { path: "b" } }),
+            record(5, "ToolResultCommitted", { toolCallId: "b", outputText: "Image B", imageDataUrls: ["data:image/png;base64,QQ=="] }),
+        ];
+        const context = ContextBuilder.buildContext(records, { fileTree: {}, maxCharBudget: 1_500 });
+        assert.ok(context.economics.totalChars <= 1_500);
+        assert.deepEqual(context.messages.map(m => m.role), ["system", "user", "assistant", "tool", "user", "user"]);
+        assert.equal(context.messages[1]!.content, "Compare the reports");
+        assert.equal(context.messages[2]!.toolCalls?.[0]?.id, "b");
+        assert.equal(context.messages[3]!.toolCallId, "b");
+        assert.equal(context.messages[4]!.imageDataUrls?.length, 1);
+        assert.equal(context.messages[5]!.name, "veles_workspace");
+    });
+
     it("allows repair rereads after the target changes while guarding unchanged duplicate reads", async () => {
         const { store } = await createSliceWorkspace("ws-repair-reread");
         await store.writeWorkspaceFile("preview/a.txt", "A");
@@ -494,21 +560,16 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         });
     });
 
-    it("annotates prior tool results with [DRIFT NOTE] when a file is modified externally in OPFS and injects Specialist capsules", async () => {
+    it("reports drift from prior tool results and injects specialist guidance after the conversation", async () => {
         const { store } = await createSliceWorkspace("ws-drift");
         const tools = new BrowserToolRegistry(store);
-        const observedSystemPrompts: string[] = [];
-        const observedToolOutputs: string[] = [];
+        const workspaceContexts: string[] = [];
 
         let turn = 0;
         const inference: InferenceAdapter = {
             async *streamChat(req) {
                 turn += 1;
-                const sysMsg = req.messages.find((m) => m.role === "system");
-                if (sysMsg) observedSystemPrompts.push(sysMsg.content);
-                for (const m of req.messages) {
-                    if (m.role === "tool") observedToolOutputs.push(m.content);
-                }
+                workspaceContexts.push(req.messages.at(-1)!.content);
 
                 if (turn === 1) {
                     yield {
@@ -556,8 +617,8 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             TEST_CONFIG,
         );
         assert.ok(
-            observedSystemPrompts[0]?.includes("[Specialist: HTML5 Canvas & Game Builder]"),
-            "Expected Layer 2 Canvas Game specialist capsule in system prompt",
+            workspaceContexts[0]?.includes("[Specialist: HTML5 Canvas & Game Builder]"),
+            "Expected the Canvas Game specialist in the workspace context",
         );
 
         // External modification in OPFS (e.g. user upload or another chat session modifies preview/script.js)
@@ -572,8 +633,9 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         });
         const toolMsg = messagesForRun2.find((m) => m.role === "tool");
         assert.ok(toolMsg);
+        assert.doesNotMatch(toolMsg.content, /DRIFT NOTE/);
         assert.match(
-            toolMsg.content,
+            messagesForRun2.at(-1)!.content,
             /\[DRIFT NOTE: 'preview\/script\.js' has changed in OPFS since this turn/,
         );
     });
@@ -805,8 +867,8 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         const inference: InferenceAdapter = {
             async *streamChat(req) {
                 rounds += 1;
-                assert.match(String(req.messages[0]?.content), /Editable SVG & Vector Designer/);
-                assert.doesNotMatch(String(req.messages[0]?.content), /HTML5 Canvas & Game Builder/);
+                assert.match(String(req.messages.at(-1)?.content), /Editable SVG & Vector Designer/);
+                assert.doesNotMatch(String(req.messages.at(-1)?.content), /HTML5 Canvas & Game Builder/);
                 yield {
                     providerId: req.config.providerId, model: req.config.model,
                     deltaText: "Done", usage: null, finishReason: rounds === 1 ? "tool_calls" : "stop",
@@ -2409,7 +2471,7 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         );
     });
 
-    it("bounds structural signature fields and their aggregate system-header contribution", () => {
+    it("bounds structural signature fields and their aggregate workspace context contribution", () => {
         const longField = "x".repeat(100_000);
         const cases = [
             ["assets/object.json", JSON.stringify({ [longField + "\nextra"]: 1 })],
@@ -2431,16 +2493,16 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         const fileSignatures = Object.fromEntries(Object.keys(fileTree).map((path) => [path, signature]));
         const baseMessages = ContextBuilder.buildMessages([], { fileTree });
         const messages = ContextBuilder.buildMessages([], { fileTree, fileSignatures, maxCharBudget: 48_000 });
-        assert.ok(messages[0]!.content.length - baseMessages[0]!.content.length <= 8_000);
-        assert.ok(messages[0]!.content.length <= 48_000);
-        assert.match(messages[0]!.content, /assets\/data-199\.json/);
+        assert.ok(messages.at(-1)!.content.length - baseMessages.at(-1)!.content.length <= 8_000);
+        assert.ok(messages.reduce((sum, m) => sum + m.content.length, 0) <= 48_000);
+        assert.match(messages.at(-1)!.content, /assets\/data-199\.json/);
         const injected = ContextBuilder.buildMessages([], {
             fileTree: { "assets/data.json": "a".repeat(64) },
             fileSignatures: { "assets/data.json": `${longField}\nignored` },
             maxCharBudget: 1_000,
         });
-        assert.ok(injected[0]!.content.length <= 1_000, "Direct signature inputs must obey the header budget too");
-        assert.doesNotMatch(injected[0]!.content, /\nignored/);
+        assert.ok(injected.reduce((sum, m) => sum + m.content.length, 0) <= 1_000, "Direct signature inputs must obey the shared budget too");
+        assert.doesNotMatch(injected.at(-1)!.content, /\nignored/);
     });
 
     it("skips unsupported assets and reuses file signatures until their content hash changes", async (t) => {
@@ -2453,7 +2515,7 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         let round = 0;
         const runtime = new AgentKernelRuntime(store, {
             async *streamChat(req) {
-                observedPrompts.push(req.messages[0]!.content);
+                observedPrompts.push(req.messages.at(-1)!.content);
                 round += 1;
                 yield {
                     providerId: req.config.providerId, model: req.config.model,
@@ -2509,7 +2571,7 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         const runtime = new AgentKernelRuntime(store, {
             async *streamChat(req) {
                 round += 1;
-                prompts.push(req.messages[0]!.content);
+                prompts.push(req.messages.at(-1)!.content);
                 yield {
                     providerId: req.config.providerId, model: req.config.model, deltaText: "", usage: null,
                     finishReason: round === 1 ? "tool_calls" : "stop",
@@ -2586,7 +2648,7 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         const { store } = await createSliceWorkspace("ws-preflight-sig");
         const tools = new BrowserToolRegistry(store);
 
-        // 1. Mechanical Preflight ("Bend Law Check"): catches top-level await in classic <script>, unloaded Chart.js, placeholder stubs, and localStorage/kv.then
+        // 1. Mechanical preflight catches top-level await, unloaded Chart.js, placeholder stubs, and localStorage/kv.then.
         const badHtml = [
             "<!doctype html><html><body><canvas id='scatterCanvas'></canvas><script>",
             "const data = await fetch('stats.json').then(r => r.json());",
@@ -2656,12 +2718,12 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             "json: array[1], itemKeys: [eruption, waiting]",
         );
 
-        let capturedSystemPrompt = "";
+        let workspaceContext = "";
         const runtime = new AgentKernelRuntime(
             store,
             {
                 async *streamChat(req) {
-                    capturedSystemPrompt = req.messages.find((m) => m.role === "system")?.content ?? "";
+                    workspaceContext = req.messages.at(-1)!.content;
                     yield {
                         providerId: req.config.providerId,
                         model: req.config.model,
@@ -2678,26 +2740,26 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         );
         await runtime.startRun("run-sig-check", "Plot OldFaithful scatter chart", TEST_CONFIG);
         assert.match(
-            capturedSystemPrompt,
+            workspaceContext,
             /assets\/OldFaithful\.csv \[sha256:[0-9a-f]{8}\] \(csv: 2 rows, cols: \[rownames, TimeEruption, TimeWaiting\]\)/,
         );
         assert.match(
-            capturedSystemPrompt,
+            workspaceContext,
             /preview\/stats\.json \[sha256:[0-9a-f]{8}\] \(json: array\[2\], itemKeys: \[eruption, waiting\]\)/,
         );
         assert.match(
-            capturedSystemPrompt,
+            workspaceContext,
             /preview\/index\.html \[sha256:[0-9a-f]{8}\] \(html: <canvas>, refs: \[style\.css, script\.js\], ids: \[#scatterCanvas, #filterSelect\]\)/,
         );
         assert.match(
-            capturedSystemPrompt,
+            workspaceContext,
             /preview\/script\.js \[sha256:[0-9a-f]{8}\] \(js: fns: \[renderScatter, applyFilter\]\)/,
         );
 
-        // 3. Verify Prompt-Cache-Friendly ordering (Specialist Guidance precedes volatile OPFS Workspace Tree)
-        const specialistIdx = capturedSystemPrompt.indexOf("--- Active In-Browser Specialist Guidance ---");
-        const treeIdx = capturedSystemPrompt.indexOf("Current Committed OPFS Workspace Tree:");
-        assert.ok(specialistIdx > 0 && specialistIdx < treeIdx, "Specialist capsules must precede volatile OPFS tree for prefix caching");
+        const specialistIdx = workspaceContext.indexOf("--- Active In-Browser Specialist Guidance ---");
+        const treeIdx = workspaceContext.indexOf("Current Committed OPFS Workspace Tree:");
+        assert.equal(specialistIdx, 0);
+        assert.ok(treeIdx > specialistIdx, "Specialist capsules precede the workspace tree in the final message");
 
         // 4. Verify ContextEconomicsSummary checkpointing and cold-run folding savings
         const journalAfterSig = await store.getJournal();
@@ -2707,7 +2769,8 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         assert.ok(econ1.systemContractChars! > 100);
         assert.ok(econ1.specialistCapsuleChars! > 100);
         assert.ok(econ1.workspaceTreeChars! > 100);
-        assert.ok(econ1.cacheablePrefixTokens! >= Math.ceil((econ1.systemContractChars! + econ1.specialistCapsuleChars!) / 4));
+        assert.equal(econ1.cacheablePrefixTokens, Math.ceil((econ1.systemContractChars! + econ1.conversationChars!) / 4));
+        assert.equal(econ1.totalChars, econ1.systemContractChars! + econ1.conversationChars! + workspaceContext.length);
 
         // Simulate a cold run with large tool content and measure folded savings
         const synthJournal = [

@@ -115,7 +115,7 @@ describe("Multimodal Vision (workspace.inspect_image), Subagent Delegation (agen
     const inference: InferenceAdapter = {
       async *streamChat(req) {
         observedModels.push(`${req.config.providerId}:${req.config.model}`);
-        const lastMsg = req.messages[req.messages.length - 1];
+        const lastMsg = req.messages.filter(m => m.name !== "veles_workspace").at(-1);
 
         // 1. Parent turn 1: delegates physics implementation to child subagent
         if (
@@ -257,7 +257,7 @@ describe("Multimodal Vision (workspace.inspect_image), Subagent Delegation (agen
 
     const inference: InferenceAdapter = {
       async *streamChat(req) {
-        const lastMsg = req.messages[req.messages.length - 1];
+        const lastMsg = req.messages.filter(m => m.name !== "veles_workspace").at(-1);
         if (
           req.config.model === "gpt-4o" &&
           lastMsg?.role === "user" &&
@@ -472,7 +472,7 @@ describe("Multimodal Vision (workspace.inspect_image), Subagent Delegation (agen
     const inference: InferenceAdapter = {
       async *streamChat(req) {
         turn += 1;
-        const lastMsg = req.messages[req.messages.length - 1];
+        const lastMsg = req.messages.filter(m => m.name !== "veles_workspace").at(-1);
         // Turn 1 & Turn 2: model stubbornly calls the exact same tool with identical arguments
         if (turn <= 2) {
           yield {

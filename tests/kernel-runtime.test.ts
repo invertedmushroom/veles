@@ -532,7 +532,7 @@ describe("SYS-KERNEL & SYS-INFERENCE Worker Runtime (SSE Adapter, COMET Loop & S
       },
     );
     assert.equal(tieredMsgs[0]?.role, "system");
-    assert.ok(tieredMsgs[0]?.content.includes("preview/script.js [sha256:abcdef01]"));
+    assert.ok(tieredMsgs.at(-1)?.content.includes("preview/script.js [sha256:abcdef01]"));
     assert.ok(
       tieredMsgs[2]?.toolCalls?.[0]?.argumentsJson.includes(
         "read from OPFS if needed",
@@ -557,7 +557,7 @@ describe("SYS-KERNEL & SYS-INFERENCE Worker Runtime (SSE Adapter, COMET Loop & S
           tools: toolNames,
         });
 
-        const lastMsg = req.messages[req.messages.length - 1];
+        const lastMsg = req.messages.filter(m => m.name !== "veles_workspace").at(-1);
         if (lastMsg?.role === "user" && lastMsg.content.includes("use-tool")) {
           yield {
             providerId: req.config.providerId,

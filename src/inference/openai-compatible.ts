@@ -22,6 +22,7 @@ export type ChatContentPart =
 export interface ChatMessage {
   readonly role: ChatRole;
   readonly content: string;
+  readonly name?: string;
   readonly runId?: string;
   readonly imageDataUrls?: readonly string[];
   readonly toolCallId?: string;
@@ -280,6 +281,7 @@ function buildChatCompletionsBody(request: InferenceStreamRequest): string {
     messages: request.messages.map((m) => ({
       role: m.role,
       content: serializeMessageContent(m),
+      ...(m.name ? { name: m.name } : {}),
       ...(m.toolCallId ? { tool_call_id: m.toolCallId } : {}),
       ...(m.toolCalls && m.toolCalls.length > 0
         ? {

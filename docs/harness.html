@@ -43,7 +43,7 @@
   reconstructs the conversation from the append-only journal and the live OPFS
   file tree rather than mutating an in-memory message array:</p>
   <figure>
-    <svg viewBox="0 0 880 280" role="img" aria-label="Four-layer ContextBuilder pipeline: system workspace header and specialist capsules, hot/cold run window folding, OPFS sha256 drift annotations, and character budget with interrupted tool pairing">
+    <svg viewBox="0 0 880 280" role="img" aria-label="ContextBuilder assembles a fixed header, folds history, checks for drift and appends current workspace context within the character budget">
       <defs>
         <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
           <path d="M 0 0 L 10 5 L 0 10 z" fill="#5a6b84"/>
@@ -53,8 +53,6 @@
       <text x="112" y="103" text-anchor="middle" class="boxtitle">1. System header</text>
       <text x="112" y="126" text-anchor="middle" class="small">workspace folders</text>
       <text x="112" y="144" text-anchor="middle" class="small">window.veles contract</text>
-      <text x="112" y="162" text-anchor="middle" class="small">OPFS tree [sha256:8-hex]</text>
-      <text x="112" y="180" text-anchor="middle" class="small">+ ≤ 2 specialist capsules</text>
 
       <rect x="240" y="76" width="184" height="124" rx="10" fill="#f4f7fb" stroke="#2b6cb0" stroke-width="1.5"/>
       <text x="332" y="103" text-anchor="middle" class="boxtitle">2. Hot / cold folding</text>
@@ -81,9 +79,9 @@
       <line x1="425" y1="137" x2="458" y2="137" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
       <line x1="645" y1="137" x2="678" y2="137" stroke="#5a6b84" stroke-width="1.5" marker-end="url(#arrow)"/>
     </svg>
-    <figcaption>Every round is assembled purely from committed state: the live
-    OPFS tree, the session's journaled turns, and the current round's routed
-    specialist capsules.</figcaption>
+    <figcaption>The fixed system contract and retained journal history precede a final
+    workspace message with up to two specialist capsules, the current OPFS tree and
+    file-change notices for earlier tool results.</figcaption>
   </figure>
 
   <ul>
@@ -98,8 +96,9 @@
     <code>ToolResultCommitted</code> records the <code>sha256</code> hashes of
     files it read or wrote (<code>observedFileHashes</code>). If a user upload
     or another chat session later modifies or deletes one of those files,
-    <code>buildDriftAnnotation</code> appends a <code>[DRIFT NOTE]</code>
-    telling the model to call <code>workspace.read_file</code> before editing.</li>
+    the final workspace message identifies the affected tool result by journal
+    sequence and reports the change. For modified files it tells the model
+    to call <code>workspace.read_file</code> before editing.</li>
     <li><strong>Interrupted tool-call repair.</strong> If a prior run was
     stopped or interrupted after <code>ToolIntentLogged</code> before
     <code>ToolResultCommitted</code> could be written (for example, when

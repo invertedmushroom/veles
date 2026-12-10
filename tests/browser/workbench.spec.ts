@@ -65,7 +65,8 @@ async function installBrokenPreviewProvider(context: BrowserContext, approvalPat
   let repairAttempts = 0;
   await context.route("https://api.openai.com/v1/chat/completions", async (route) => {
     const body = route.request().postDataJSON();
-    const messages = body.messages as { role: string; content: string }[];
+    const messages = (body.messages as { role: string; content: string; name?: string }[])
+      .filter(m => m.name !== "veles_workspace");
     const userIndex = messages.map((m) => m.role).lastIndexOf("user");
     const isRepair = messages[userIndex]!.content.includes("preview-repair child agent");
     const hasResults = messages.slice(userIndex + 1).some((m) => m.role === "tool");

@@ -1,6 +1,6 @@
 /**
  * @module SYS-KERNEL/workspace-intelligence
- * Mechanical pre-commit verification ("Bend Law Checks") for workspace writes
+ * Mechanical pre-commit verification for workspace writes
  * and zero-round structural file signature extraction for `ContextBuilder`.
  *
  * Enforces !INVARIANT [Coupling_Cohesion_Law] (Data Coupling) and
@@ -203,7 +203,7 @@ function verifyJsonPreflight(path: string, content: string): string[] {
 }
 
 /**
- * Runs sub-millisecond mechanical verification ("Bend Law Checks") on workspace
+ * Runs mechanical verification on workspace
  * files written via `workspace.write_file` or `workspace.edit_file`.
  */
 export function verifyWorkspaceFilePreflight(

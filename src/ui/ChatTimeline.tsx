@@ -204,7 +204,7 @@ function formatContextEconomicsTooltip(econ: ContextEconomicsSummary): string {
     econ.foldedSavedChars > 0
       ? ` · Saved ${Math.ceil(econ.foldedSavedChars / 4)}t across ${econ.coldFoldedRunCount} cold run(s)`
       : "";
-  return `Context Budget (~${econ.estimatedTokens} est. tok | ${econ.cacheablePrefixTokens}t cache prefix): System ${sysTok}t · Specialists ${specTok}t · Tree ${treeTok}t · Chat ${chatTok}t · Tools ${toolTok}t${foldNote}`;
+  return `Context Budget (~${econ.estimatedTokens} est. tok | ~${econ.cacheablePrefixTokens}t potential cache prefix): System ${sysTok}t · Specialists ${specTok}t · Tree ${treeTok}t · Chat ${chatTok}t · Tools ${toolTok}t${foldNote}`;
 }
 
 function ContextEconomicsPill({

@@ -451,7 +451,7 @@ it("keeps a new workspace selected while an old workspace run continues concurre
   const release = deferred();
   const registry = new BrowserToolRegistry(store);
   const inference: InferenceAdapter = { async *streamChat(req) {
-    const userPrompt = [...req.messages].reverse().find((m) => m.role === "user")?.content ?? "";
+    const userPrompt = [...req.messages].reverse().find((m) => m.role === "user" && m.runId)?.content ?? "";
     const hasToolOutput = req.messages.some((m) => m.role === "tool");
     if (userPrompt === "Wait" && !hasToolOutput) {
       entered.resolve(); await release.promise;

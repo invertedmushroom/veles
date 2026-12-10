@@ -101,9 +101,9 @@
   <code>ERR_BLOB_MISSING</code> error, not truncated output. Writes stage to a
   temporary name and are published to the canonical hash only after staging
   succeeds, so a failed write cannot leave a partial blob behind a valid
-  address. The journal's file tree maps paths to those hashes; context
-  building surfaces each committed file with an 8-hex prefix and annotates
-  folded prior runs when a file's hash has since drifted.</p>
+  address. The journal’s file tree maps paths to those hashes. The final
+  workspace message lists each file with an eight-digit hash prefix and
+  identifies earlier tool results whose observed files have changed.</p>
 
   <h2>One writer per workspace</h2>
   <p>Multi-tab safety comes from Web Locks: the first tab's Worker takes the

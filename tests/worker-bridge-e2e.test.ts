@@ -766,7 +766,7 @@ describe("SYS-UI & SYS-KERNEL Worker MessagePort Bridge, Release Journey, & All 
 
     const inference: InferenceAdapter = {
       async *streamChat(req) {
-        const lastUser = [...req.messages].reverse().find((m) => m.role === "user");
+        const lastUser = [...req.messages].reverse().find((m) => m.role === "user" && m.runId);
         const promptText = lastUser?.content ?? "";
         yield {
           providerId: req.config.providerId,

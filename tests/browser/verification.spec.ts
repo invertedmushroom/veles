@@ -6,7 +6,7 @@ test("checks a generated board, repairs the duplicate and marks later edits stal
   const sourcePath = "preview/board.js";
   const testPath = "checks/card-ids.js";
   const fixture = (path: string) => readFile(new URL("../../examples/task-board/" + path, import.meta.url), "utf8");
-  const [source, check, html] = await Promise.all(["checks/repair-board.js", testPath, "preview/index.html"].map(fixture));
+  const [source, check, html] = await Promise.all([sourcePath, testPath, "preview/index.html"].map(fixture));
   const correct = "cards.filter(card => card !== id)";
   const broken = source.replace(correct, "cards.slice()");
   expect(broken).not.toBe(source);
@@ -15,7 +15,8 @@ test("checks a generated board, repairs the duplicate and marks later edits stal
   const verify = call("workspace__verify", { sourcePath, testPath });
   await context.route("https://api.openai.com/v1/chat/completions", async route => {
     const body = route.request().postDataJSON();
-    const messages = body.messages as { role: string; content: string }[];
+    const messages = (body.messages as { role: string; content: string; name?: string }[])
+      .filter(m => m.name !== "veles_workspace");
     const turn = messages.slice(messages.map(m => m.role).lastIndexOf("user"));
     const results = turn.filter(m => m.role === "tool");
     const prompt = turn[0]!.content;

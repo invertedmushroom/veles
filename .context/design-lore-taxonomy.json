@@ -88,7 +88,7 @@
     "subsystem": "SYS-KERNEL",
     "quality_tradeoff": "Bounded prompt and cache memory vs. complete structural names and unlimited cache reuse",
     "context": "Workspace-derived field lengths can dominate protected system context, repeated blob scans add unnecessary work, and raw-record folding counters disagree with serialized retained messages.",
-    "chosen_decision": "Bound summary fields and total header contribution; use a runtime-owned bounded cache keyed by content hash and format with guarded manifest reads; measure folding deltas on emitted messages and count only retained origins.",
+    "chosen_decision": "Keep a fixed system contract. Regenerate one workspace context message after the retained conversation so current routing, hashes, signatures and drift warnings can change without rewriting that conversation. This repeats the latest snapshot on each request and avoids accumulating stale copies. Bound structural summaries, cache by content hash and format with guarded manifest reads, and count folding savings only for retained origins.",
     "rejected_alternative": "Keep unlimited field text, rescan all workspace assets, cache by mutable path, or credit raw records removed by budget trimming.",
     "failure_if_violated": "Prompt expansion can exceed its budget, unchanged binary assets are reread each round, concurrent writes can poison cached summaries, and reported folding savings become inaccurate.",
     "canonical_evidence": "tests/harness-slices.test.ts",

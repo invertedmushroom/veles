@@ -129,8 +129,8 @@ class VelesHybridInferenceAdapter implements InferenceAdapter {
     request: InferenceStreamRequest,
   ): AsyncIterable<NormalizedStreamChunk> {
     const lastUserIdx = request.messages
-      .map((m) => m.role)
-      .lastIndexOf("user");
+      .map((m) => m.role === "user" && m.runId !== undefined)
+      .lastIndexOf(true);
     const activeTurnMessages =
       lastUserIdx >= 0
         ? request.messages.slice(lastUserIdx + 1)

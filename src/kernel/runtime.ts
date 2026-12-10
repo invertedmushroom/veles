@@ -114,11 +114,11 @@ export interface ContextBuildOptions {
   readonly sessionId?: string;
   /** Number of most-recent runs to keep with full uncompressed tool outputs (default: 2). */
   readonly hotRunWindow?: number;
-  /** Current workspace file tree (path -> sha256) injected as Layer 1 system context. */
+  /** Current workspace file tree (path -> sha256) attached after the conversation. */
   readonly fileTree?: Readonly<Record<string, string>>;
   /** Optional structural signatures per file path (CSV columns, JSON keys, HTML IDs, JS fns). */
   readonly fileSignatures?: Readonly<Record<string, string>>;
-  /** Matched Layer 2 in-browser specialist capsules injected into the system prompt. */
+  /** Matched in-browser specialist capsules for the current request. */
   readonly specialistCapsules?: readonly InBrowserSpecialistProfile[];
   /** Optional character budget (~4 chars per token; default 48_000 chars ~ 12k tokens). */
   readonly maxCharBudget?: number;
@@ -148,25 +148,33 @@ interface ResolvedRoundRouting extends RoundRoutingCacheEntry {
   readonly cacheHit: boolean;
 }
 
-const STATIC_SYSTEM_CONTRACT_LINES = [
+const STATIC_SYSTEM_CONTRACT = [
   "You are the Veles Browser-Native Agent.",
   "Workspace folders: `preview/` (live HTML/CSS/JS/SVG rendered in sandbox), `assets/` (images/media), `scripts/` (CLI/gateway scripts), `notes/` (plans/memory).",
   "Preview sandbox (`origin === \"null\"`): `localStorage`/`sessionStorage` and `alert()`/`confirm()`/`prompt()` modals are blocked; `window.veles` provides `kv.get(k)`, `kv.set(k, v)`, `kv.remove(k)`, `log(msg, detail?)`, and `sensors.latest` / `sensors.onUpdate(cb)`.",
   "kv.get(k) returns a value or null synchronously (do not use top-level await in classic <script> tags or call .then() on kv.get). Keep the real host bridge intact.",
   "Keep any internal reasoning brief (<150 words; do not draft full file contents inside thinking) and emit tool calls (`workspace.write_file` / `workspace.edit_file` / `workspace.run_script`) directly.",
-] as const;
+  "Use the final veles_workspace message as context for the user's request.",
+].join("\n");
 
 interface ContextMessageOrigin {
   readonly runId: RunId;
   readonly foldedSavedChars: number;
+  readonly driftNote: string;
 }
 
 /** Provenance stays outside ChatMessage so it cannot enter the inference wire format. */
-interface CompiledContext {
+interface CompiledHistory {
   readonly messages: ChatMessage[];
   readonly origins: Map<ChatMessage, ContextMessageOrigin>;
   readonly hotRunIds: ReadonlySet<RunId>;
   readonly supersededSeqs: ReadonlySet<number>;
+}
+
+interface CompiledContext extends CompiledHistory {
+  readonly workspaceTreeChars: number;
+  readonly specialistCapsuleChars: number;
+  readonly workspaceContextChars: number;
 }
 
 interface ToolStepObservation {
@@ -211,7 +219,7 @@ export class ContextBuilder {
     const compiled = ContextBuilder.compileContext(records, opts);
     return {
       messages: compiled.messages,
-      economics: ContextBuilder.measureCompiledContext(compiled, opts),
+      economics: ContextBuilder.measureCompiledContext(compiled),
     };
   }
 
@@ -229,11 +237,9 @@ export class ContextBuilder {
       runOrder,
       byRun,
     );
-    const compiled: CompiledContext = {
+    const compiled: CompiledHistory = {
       messages: [], origins: new Map(), hotRunIds, supersededSeqs,
     };
-    const messages = compiled.messages;
-
     for (let i = 0; i < runOrder.length; i++) {
       const rId = runOrder[i]!;
       const recs = byRun.get(rId) ?? [];
@@ -248,25 +254,7 @@ export class ContextBuilder {
       }
     }
 
-    const activeStart = ContextBuilder.findLastUserTurnIndex(messages, 0);
-    const activePrompt = activeStart >= 0 ? (messages[activeStart]?.content ?? "") : "";
-    const activeChars = ContextBuilder.totalMessageChars(
-      messages.slice(Math.max(0, activeStart)),
-    );
-    const headerBudget = opts.maxCharBudget === undefined
-      ? Infinity
-      : Math.max(0, opts.maxCharBudget - activeChars);
-    const sysHeader = ContextBuilder.formatWorkspaceHeader(
-      opts.fileTree, opts.specialistCapsules, opts.fileSignatures,
-      headerBudget, activePrompt,
-    );
-    if (sysHeader !== null) messages.unshift({ role: "system", content: sysHeader });
-    return {
-      ...compiled,
-      messages: opts.maxCharBudget === undefined
-        ? messages
-        : ContextBuilder.enforceCharBudget(messages, opts.maxCharBudget),
-    };
+    return ContextBuilder.assembleRequest(compiled, opts);
   }
 
   private static normalizeContinuationUserMessage(
@@ -294,7 +282,7 @@ export class ContextBuilder {
   }
 
   private static appendTrackedRecord(
-    compiled: CompiledContext,
+    compiled: CompiledHistory,
     rec: RunJournalRecord,
     liveFileTree: Readonly<Record<string, string>> | undefined,
     committedCallIds: ReadonlySet<string>,
@@ -303,13 +291,13 @@ export class ContextBuilder {
     const isHot = compiled.hotRunIds.has(rec.runId) && !isSuperseded;
     const emitted: ChatMessage[] = [];
     ContextBuilder.appendRecordMessage(
-      emitted, rec, isHot, liveFileTree, committedCallIds, isSuperseded,
+      emitted, rec, isHot, committedCallIds, isSuperseded,
     );
     let savedChars = 0;
     if (!isHot) {
       const unfolded: ChatMessage[] = [];
       ContextBuilder.appendRecordMessage(
-        unfolded, rec, true, liveFileTree, committedCallIds, false,
+        unfolded, rec, true, committedCallIds, false,
       );
       savedChars = Math.max(
         0,
@@ -323,6 +311,8 @@ export class ContextBuilder {
       );
       compiled.origins.set(message, {
         runId: rec.runId, foldedSavedChars: savedChars,
+        driftNote: message.role === "tool" && rec.type === "ToolResultCommitted"
+          ? ContextBuilder.buildDriftAnnotation(rec, liveFileTree) : "",
       });
       savedChars = 0;
       compiled.messages.push(message);
@@ -628,40 +618,48 @@ export class ContextBuilder {
     return `Current Committed OPFS Workspace Tree:\n${treeLines}`;
   }
 
-  /**
-   * Orders system context from most-static to most-volatile for LLM Prompt Caching:
-   * 1) Static Veles System Contract (100% invariant across sessions)
-   * 2) Run-Stable Specialist Capsules (invariant across all tool rounds of a run)
-   * 3) Live OPFS Workspace Tree + Signatures (updates only when files change)
-   */
-  private static formatWorkspaceHeader(
-    fileTree?: Readonly<Record<string, string>>,
-    capsules?: readonly InBrowserSpecialistProfile[],
-    fileSignatures?: Readonly<Record<string, string>>,
-    maxHeaderChars = Infinity,
-    activePrompt = "",
-  ): string | null {
-    const hasCapsules = Boolean(capsules && capsules.length > 0);
-    if (!fileTree && !hasCapsules) {
-      return null;
+  private static assembleRequest(history: CompiledHistory, opts: ContextBuildOptions): CompiledContext {
+    const activeStart = ContextBuilder.findLastUserTurnIndex(history.messages);
+    const budget = opts.maxCharBudget ?? Infinity;
+    const trim = (available: number) =>
+      ContextBuilder.enforceCharBudget(history, available, activeStart);
+    const specialist = ContextBuilder.formatSpecialistBlock(opts.specialistCapsules);
+    if (!opts.fileTree && !specialist) {
+      return {
+        ...history, messages: trim(budget),
+        specialistCapsuleChars: 0, workspaceTreeChars: 0, workspaceContextChars: 0,
+      };
     }
-    const sections: string[] = [STATIC_SYSTEM_CONTRACT_LINES.join("\n")];
-    const specialistBlock = ContextBuilder.formatSpecialistBlock(capsules);
-    if (specialistBlock) {
-      sections.push(specialistBlock);
-    }
-    const bareTree = ContextBuilder.formatWorkspaceTreeBlock(fileTree);
-    const bareHeaderChars = [...sections, bareTree].join("\n\n").length;
-    const signatureBudget = Math.max(
-      0, Math.min(MAX_WORKSPACE_SIGNATURE_CHARS, maxHeaderChars - bareHeaderChars),
+
+    const guidance = specialist ? specialist + "\n\n" : "";
+    const available = budget - STATIC_SYSTEM_CONTRACT.length - guidance.length;
+    const activeChars = history.messages.slice(activeStart).reduce(
+      (sum, m) => sum + ContextBuilder.historyMessageChars(m, history), 0,
     );
-    sections.push(ContextBuilder.formatWorkspaceTreeBlock(
-      fileTree, fileSignatures, signatureBudget, activePrompt,
-    ));
-    return sections.join("\n\n");
+    const bareTree = ContextBuilder.formatWorkspaceTreeBlock(opts.fileTree);
+    const signatureBudget = Math.min(
+      MAX_WORKSPACE_SIGNATURE_CHARS, Math.max(0, available - activeChars - bareTree.length),
+    );
+    const tree = ContextBuilder.formatWorkspaceTreeBlock(
+      opts.fileTree, opts.fileSignatures, signatureBudget, history.messages[activeStart]?.content,
+    );
+    const retained = trim(available - tree.length);
+    const drift = retained.map(m => history.origins.get(m)!.driftNote).join("");
+    const workspaceContext = guidance + tree + drift;
+    return {
+      ...history,
+      messages: [
+        { role: "system", content: STATIC_SYSTEM_CONTRACT },
+        ...retained,
+        { role: "user", name: "veles_workspace", content: workspaceContext },
+      ],
+      workspaceTreeChars: tree.length + drift.length,
+      specialistCapsuleChars: specialist.length,
+      workspaceContextChars: workspaceContext.length,
+    };
   }
 
-  private static tallyNonSystemMessages(messages: readonly ChatMessage[]): {
+  private static tallyHistoryMessages(compiled: CompiledContext): {
     conversationChars: number;
     toolIOChars: number;
     imageWeightChars: number;
@@ -669,8 +667,8 @@ export class ContextBuilder {
     let conversationChars = 0;
     let toolIOChars = 0;
     let imageWeightChars = 0;
-    for (const m of messages) {
-      if (m.role === "system") continue;
+    for (const m of compiled.messages) {
+      if (!compiled.origins.has(m)) continue;
       imageWeightChars +=
         m.imageDataUrls?.reduce((s, u) => s + Math.min(u.length, 4000), 0) ?? 0;
       if (m.role === "tool") {
@@ -721,25 +719,15 @@ export class ContextBuilder {
 
   private static measureCompiledContext(
     compiled: CompiledContext,
-    opts: ContextBuildOptions,
   ): ContextEconomicsSummary {
-    const messages = compiled.messages;
-    const sysHeader = messages.find((message) => message.role === "system")?.content ?? "";
-    const hasSysHeader = sysHeader.length > 0;
-    const systemContractChars = hasSysHeader
-      ? STATIC_SYSTEM_CONTRACT_LINES.join("\n").length
-      : 0;
-    const specialistCapsuleChars = hasSysHeader
-      ? ContextBuilder.formatSpecialistBlock(opts.specialistCapsules).length
-      : 0;
-    const treeStart = sysHeader.indexOf("Current Committed OPFS Workspace Tree:");
-    const workspaceTreeChars = treeStart >= 0 ? sysHeader.length - treeStart : 0;
+    const { workspaceTreeChars, specialistCapsuleChars, workspaceContextChars } = compiled;
+    const systemContractChars = workspaceContextChars ? STATIC_SYSTEM_CONTRACT.length : 0;
     const { conversationChars, toolIOChars, imageWeightChars } =
-      ContextBuilder.tallyNonSystemMessages(messages);
+      ContextBuilder.tallyHistoryMessages(compiled);
     const { hotRunCount, coldFoldedRunCount, foldedSavedChars } =
       ContextBuilder.tallyHotAndColdRunFolding(compiled);
     const totalChars =
-      sysHeader.length +
+      systemContractChars + workspaceContextChars +
       conversationChars +
       toolIOChars +
       imageWeightChars;
@@ -752,9 +740,7 @@ export class ContextBuilder {
       imageWeightChars,
       totalChars,
       estimatedTokens: Math.ceil(totalChars / 4),
-      cacheablePrefixTokens: Math.ceil(
-        (systemContractChars + specialistCapsuleChars) / 4,
-      ),
+      cacheablePrefixTokens: Math.ceil((totalChars - workspaceContextChars) / 4),
       foldedSavedChars,
       hotRunCount,
       coldFoldedRunCount,
@@ -776,37 +762,47 @@ export class ContextBuilder {
     );
   }
 
+  private static historyMessageChars(message: ChatMessage, history: CompiledHistory): number {
+    return ContextBuilder.messageCharWeight(message) + history.origins.get(message)!.driftNote.length;
+  }
+
+  private static isToolReply(message: ChatMessage): boolean {
+    return message.role === "tool" || Boolean(message.imageDataUrls?.length);
+  }
+
+  private static latestExchangeStart(messages: readonly ChatMessage[]): number {
+    let index = messages.length - 1;
+    while (index > 0 && ContextBuilder.isToolReply(messages[index]!)) index--;
+    return index;
+  }
+
   private static enforceCharBudget(
-    messages: ChatMessage[],
+    history: CompiledHistory,
     maxChars: number,
+    activeTurnStart: number,
   ): ChatMessage[] {
-    let total = messages.reduce(
-      (sum, m) => sum + ContextBuilder.messageCharWeight(m),
-      0,
-    );
-    if (total <= maxChars || messages.length <= 2) return messages;
-    const startIdx = messages[0]?.role === "system" ? 1 : 0;
-    const activeTurnStart = ContextBuilder.findLastUserTurnIndex(messages, startIdx);
-    const result = [...messages];
-    let limitIdx = activeTurnStart > startIdx ? activeTurnStart : result.length - 1;
-    while (total > maxChars && startIdx < limitIdx) {
-      const removed = result.splice(startIdx, 1)[0]!;
-      total -= ContextBuilder.messageCharWeight(removed);
-      limitIdx -= 1;
-      while (startIdx < limitIdx && result[startIdx]?.role === "tool") {
-        const orphanTool = result.splice(startIdx, 1)[0]!;
-        total -= ContextBuilder.messageCharWeight(orphanTool);
-        limitIdx -= 1;
-      }
+    const messages = history.messages;
+    if (maxChars === Infinity) return messages;
+    let total = messages.reduce((sum, m) => sum + ContextBuilder.historyMessageChars(m, history), 0);
+    if (total <= maxChars) return messages;
+    // With only the active turn available, compact between its prompt and latest exchange.
+    const trimFrom = activeTurnStart === 0 ? 1 : 0;
+    const trimUntil = activeTurnStart === 0 ? ContextBuilder.latestExchangeStart(messages) : activeTurnStart;
+    let start = trimFrom;
+    while (total > maxChars && start < trimUntil) {
+      total -= ContextBuilder.historyMessageChars(messages[start]!, history);
+      start++;
     }
-    return result;
+    while (start < trimUntil && ContextBuilder.isToolReply(messages[start]!)) {
+      start++;
+    }
+    return messages.slice(0, trimFrom).concat(messages.slice(start));
   }
 
   private static findLastUserTurnIndex(
     messages: readonly ChatMessage[],
-    minIndex: number,
   ): number {
-    for (let i = messages.length - 1; i >= minIndex; i--) {
+    for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i]?.role === "user" && !messages[i]?.imageDataUrls?.length) {
         return i;
       }
@@ -870,7 +866,6 @@ export class ContextBuilder {
     messages: ChatMessage[],
     rec: RunJournalRecord,
     isHotRun = true,
-    liveFileTree?: Readonly<Record<string, string>>,
     committedCallIds?: ReadonlySet<string>,
     isSuperseded = false,
   ): void {
@@ -907,7 +902,6 @@ export class ContextBuilder {
         messages,
         rec,
         isHotRun,
-        liveFileTree,
         isSuperseded,
       );
       return;
@@ -918,9 +912,10 @@ export class ContextBuilder {
   }
 
   private static buildDriftAnnotation(
-    observedHashes: unknown,
+    rec: RunJournalRecord,
     liveFileTree?: Readonly<Record<string, string>>,
   ): string {
+    const observedHashes = rec.payload.observedFileHashes;
     if (
       !liveFileTree ||
       typeof observedHashes !== "object" ||
@@ -944,7 +939,7 @@ export class ContextBuilder {
         );
       }
     }
-    return notes.length > 0 ? `\n${notes.join("\n")}` : "";
+    return notes.length > 0 ? `\nTool result seq=${rec.seq}: ${notes.join("\n")}` : "";
   }
 
   private static formatFoldedToolOutput(
@@ -971,7 +966,6 @@ export class ContextBuilder {
     messages: ChatMessage[],
     rec: RunJournalRecord,
     isHotRun: boolean,
-    liveFileTree?: Readonly<Record<string, string>>,
     isSuperseded = false,
   ): void {
     const p = rec.payload;
@@ -981,16 +975,12 @@ export class ContextBuilder {
       isHotRun,
       isSuperseded,
     );
-    const driftNote = ContextBuilder.buildDriftAnnotation(
-      p.observedFileHashes,
-      liveFileTree,
-    );
     const reference = text !== rawText && !String(p.toolName).startsWith("history.") && p.toolName !== "workspace.diff"
       ? ` [history.read seq=${rec.seq}]`
       : "";
     messages.push({
       role: "tool",
-      content: `${text}${reference}${driftNote}`,
+      content: `${text}${reference}`,
       toolCallId: typeof p.toolCallId === "string" ? p.toolCallId : undefined,
     });
     if (!isHotRun || !Array.isArray(p.imageDataUrls) || p.imageDataUrls.length === 0) {

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("the standalone Bend board appends completed and reopened cards offline", async ({ page, context }) => {
+test("the standalone board appends completed and reopened cards offline", async ({ page, context }) => {
   await context.setOffline(true);
   await page.goto(new URL("../../examples/task-board/preview/index.html", import.meta.url).href);
   const column = (id: string) => page.locator(`#${id} button`).evaluateAll(buttons =>
