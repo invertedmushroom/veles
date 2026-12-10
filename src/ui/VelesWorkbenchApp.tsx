@@ -29,6 +29,8 @@ import {
 } from "./app-client.ts";
 import {
   PreviewSandboxHost,
+  compileStandaloneShareHtml,
+  listPreviewEntries,
   pickDefaultWorkspaceFile,
   resolvePreviewEntryPath,
   type MessageEventLike,
@@ -36,10 +38,17 @@ import {
   type SandboxEnvironmentLike,
   type SandboxIframeLike,
 } from "./preview-sandbox.ts";
+import { FileEditor } from "./FileEditor.tsx";
+import { fileVersions } from "../protocol/file-versions.ts";
+import { starterContentForPath } from "./file-tree.ts";
 import { WorkbenchLayout, type ExpandedPane } from "./WorkbenchLayout.tsx";
 import { ChatTimeline } from "./ChatTimeline.tsx";
 import { projectChatRuns } from "./chat-timeline.ts";
-import { WorkspaceBrowser, type BrowserPanel } from "./WorkspaceBrowsers.tsx";
+import {
+  WorkspaceBrowser,
+  type BrowserPanel,
+  type FileUploadEntry,
+} from "./WorkspaceBrowsers.tsx";
 import {
   usePwaDeviceSession,
   type PwaDeviceSessionView,
@@ -899,17 +908,43 @@ function CenterRunStreamPane({
 }
 
 function PreviewBridgeToolbar({
+  previewEntries,
+  activePreviewEntry,
   sensorsEnabled,
+  onSelectPreviewEntry,
   onToggleSensors,
+  onExportPage,
   onMountPreviewNow,
 }: {
+  readonly previewEntries: readonly string[];
+  readonly activePreviewEntry: string | null;
   readonly sensorsEnabled: boolean;
+  readonly onSelectPreviewEntry: (path: string) => void;
   readonly onToggleSensors: (enabled: boolean) => void;
+  readonly onExportPage: () => void;
   readonly onMountPreviewNow: () => void;
 }) {
   return (
     <div className="preview-toolbar">
-      <span className="preview-isolation" title="Sandboxed iframe with an isolated origin">🔒 Isolated preview</span>
+      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+        <span className="preview-isolation" title="Sandboxed iframe with an isolated origin">
+          🔒 Isolated preview
+        </span>
+        {previewEntries.length > 0 && (
+          <select
+            aria-label="Preview entry file"
+            className="preview-entry-select"
+            value={activePreviewEntry ?? previewEntries[0]}
+            onChange={(ev) => onSelectPreviewEntry(ev.target.value)}
+          >
+            {previewEntries.map((entry) => (
+              <option key={entry} value={entry}>
+                {entry}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
         <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11 }}>
           <input
@@ -919,6 +954,15 @@ function PreviewBridgeToolbar({
           />
           📡 Sensors
         </label>
+        <button
+          type="button"
+          className="wb-btn"
+          disabled={previewEntries.length === 0}
+          onClick={onExportPage}
+          title="Download this page and linked assets. To include extra data files, use Project."
+        >
+          ↥ Export HTML
+        </button>
         <button type="button" className="wb-btn" onClick={onMountPreviewNow}>
           Remount Preview
         </button>
@@ -968,9 +1012,14 @@ function RightArtifactAndPreviewPane({
   verification,
   rightTab, expanded, onExpand,
   previewGen,
+  previewEntries,
+  activePreviewEntry,
   activeFilePath,
   activeFileHash,
   activeFileContent,
+  workspaceId,
+  versions,
+  onRestoreFile,
   selectedRecord,
   isObserver,
   autoRepairEnabled,
@@ -979,6 +1028,11 @@ function RightArtifactAndPreviewPane({
   diagnostics,
   iframeHostContainerRef,
   onSelectRightTab,
+  onSelectPreviewEntry,
+  onSaveFile,
+  onDeleteFile,
+  onDownloadFile,
+  onExportPage,
   onMountPreviewNow,
   onToggleSensors,
   onToggleAutoRepair,
@@ -989,9 +1043,14 @@ function RightArtifactAndPreviewPane({
   readonly onExpand: () => void;
   readonly rightTab: "code" | "preview";
   readonly previewGen: number;
+  readonly previewEntries: readonly string[];
+  readonly activePreviewEntry: string | null;
   readonly activeFilePath: string | null;
   readonly activeFileHash: string | null | undefined;
   readonly activeFileContent: string | null | undefined;
+  readonly workspaceId: string;
+  readonly versions: ReturnType<typeof fileVersions>;
+  readonly onRestoreFile: (path: string, version: string, expectedHash: string) => Promise<void>;
   readonly selectedRecord: RunJournalRecord | null;
   readonly isObserver: boolean;
   readonly runBusy: boolean;
@@ -1001,6 +1060,11 @@ function RightArtifactAndPreviewPane({
   readonly diagnostics: readonly PreviewRuntimeDiagnostic[];
   readonly iframeHostContainerRef: React.RefObject<HTMLDivElement | null>;
   readonly onSelectRightTab: (tab: "code" | "preview") => void;
+  readonly onSelectPreviewEntry: (path: string) => void;
+  readonly onSaveFile: (path: string, content: string, expectedHash: string) => Promise<void>;
+  readonly onDeleteFile: (path: string) => Promise<boolean>;
+  readonly onDownloadFile: (path: string, content: string) => void;
+  readonly onExportPage: () => void;
   readonly onMountPreviewNow: () => void;
   readonly onToggleSensors: (enabled: boolean) => void;
   readonly onToggleAutoRepair: (enabled: boolean) => void;
@@ -1047,40 +1111,19 @@ function RightArtifactAndPreviewPane({
               </details>
             </div>
           </section>}
-          {!selectedRecord && <div className="section-box">
-            <div className="section-title">
-              <span>File: {activeFilePath ?? "(none)"}</span>
-              <span className="hash-badge">
-                SHA-256: {activeFileHash ?? "n/a"}
-              </span>
-            </div>
-            {activeFileContent &&
-              (activeFileContent.startsWith("data:image/") ||
-                activeFilePath?.endsWith(".svg")) && (
-                <div
-                  style={{
-                    padding: 12,
-                    background: "#0d171f",
-                    borderBottom: "1px solid #24353d",
-                    display: "flex",
-                    justifyContent: "center",
-                  }}
-                >
-                  <img
-                    src={
-                      activeFileContent.startsWith("data:")
-                        ? activeFileContent
-                        : `data:image/svg+xml;utf8,${encodeURIComponent(activeFileContent)}`
-                    }
-                    alt={activeFilePath ?? "Artifact preview"}
-                    style={{ maxWidth: "100%", maxHeight: 240, objectFit: "contain" }}
-                  />
-                </div>
-              )}
-            <pre className="code-pre">
-              {activeFileContent ?? "// Run prompt to generate OPFS files"}
-            </pre>
-          </div>}
+            <FileEditor
+              hidden={Boolean(selectedRecord)}
+              workspaceId={workspaceId}
+              versions={versions}
+              onRestore={onRestoreFile}
+              filePath={activeFilePath}
+              fileHash={activeFileHash}
+              committedContent={activeFileContent}
+              isObserver={isObserver}
+              onSave={onSaveFile}
+              onDelete={onDeleteFile}
+              onDownload={onDownloadFile}
+            />
           {selectedRecord && (
             <div className="section-box">
               <div className="section-title">
@@ -1097,8 +1140,12 @@ function RightArtifactAndPreviewPane({
         </div>
         <div className="preview-pane" style={{ display: rightTab === "preview" ? "flex" : "none" }}>
           <PreviewBridgeToolbar
+            previewEntries={previewEntries}
+            activePreviewEntry={activePreviewEntry}
             sensorsEnabled={sensorsEnabled}
+            onSelectPreviewEntry={onSelectPreviewEntry}
             onToggleSensors={onToggleSensors}
+            onExportPage={onExportPage}
             onMountPreviewNow={onMountPreviewNow}
           />
           <div ref={iframeHostContainerRef} className="preview-frame-container" />
@@ -1205,6 +1252,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     } catch { setSettingsError("Service settings could not be saved in this browser."); }
   }, [view.selectedProvider, view.serviceConfig, rememberKeys]);
   const [selectedFile, setSelectedFile] = useState<string | null>("index.html");
+  const [previewEntryOverride, setPreviewEntryOverride] = useState<string | null>(null);
   const [selectedRecord, setSelectedRecord] = useState<RunJournalRecord | null>(null);
   const [browserPanel, setBrowserPanel] = useState<BrowserPanel | null>(null);
   const [showServicesPanel, setShowServicesPanel] = useState(false);
@@ -1246,6 +1294,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     }
     const firstFile = nextSnap ? pickDefaultWorkspaceFile(nextSnap.files) : null;
     setSelectedFile(firstFile);
+    setPreviewEntryOverride(null);
     setSelectedRecord(null);
     setDiagnostics([]);
     if (!firstFile) {
@@ -1276,7 +1325,28 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     };
   }, [client]);
 
-  const mountPreviewNow = () => {
+  const previewEntries = useMemo(
+    () => listPreviewEntries(view.snapshot?.files ?? {}),
+    [view.snapshot?.files],
+  );
+  const hasRenderableEntry = previewEntries.length > 0;
+  const activePreviewEntry = useMemo(() => {
+    const files = view.snapshot?.files ?? {};
+    if (previewEntryOverride && files[previewEntryOverride] !== undefined) {
+      return previewEntryOverride;
+    }
+    if (!hasRenderableEntry) return null;
+    return selectedFile && previewEntries.includes(selectedFile) ? selectedFile : previewEntries[0]!;
+  }, [view.snapshot?.files, previewEntryOverride, hasRenderableEntry, selectedFile, previewEntries]);
+
+  const workspaceAssetsSignature = `${view.snapshot?.workspaceId ?? ""}|${Object.entries(
+    view.snapshot?.fileHashes ?? {},
+  )
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}:${v}`)
+    .join("|")}`;
+
+  const mountPreviewNow = (explicitEntry?: string) => {
     const container = iframeHostContainerRef.current;
     if (!container || !view.snapshot) return;
     if (!sandboxHostRef.current || sandboxHostRef.current.isDisposed) {
@@ -1286,10 +1356,10 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
       );
       sandboxHostRef.current.setSensorsEnabled(sensorsEnabled);
     }
-    const candidateEntry = resolvePreviewEntryPath(
-      view.snapshot.files,
-      selectedFile,
-    );
+    const candidateEntry =
+      explicitEntry ??
+      activePreviewEntry ??
+      resolvePreviewEntryPath(view.snapshot.files, selectedFile);
     setDiagnostics([]);
     const gen = client.mountWorkspacePreview(
       sandboxHostRef.current,
@@ -1303,17 +1373,8 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     setPreviewGen(gen);
   };
 
-  const hasRenderableEntry = Object.keys(view.snapshot?.files ?? {}).some(
-    (p) => /\.(html|svg|png|jpe?g|webp|gif)$/i.test(p),
-  );
-  const workspaceAssetsSignature = `${view.snapshot?.workspaceId ?? ""}|${Object.entries(
-    view.snapshot?.fileHashes ?? {},
-  )
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => `${k}:${v}`)
-    .join("|")}`;
   useEffect(() => {
-    if (!hasRenderableEntry || !workspaceAssetsSignature) {
+    if (!hasRenderableEntry || !workspaceAssetsSignature || !activePreviewEntry) {
       if (iframeHostContainerRef.current) {
         mountedPreviewRef.current = null;
         iframeHostContainerRef.current.innerHTML = "";
@@ -1323,20 +1384,16 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
     if (rightTab !== "preview") {
       return;
     }
-    const candidateEntry = resolvePreviewEntryPath(
-      view.snapshot?.files ?? {},
-      selectedFile,
-    );
     const mounted = mountedPreviewRef.current;
     if (
       mounted &&
       mounted.assetsSignature === workspaceAssetsSignature &&
-      mounted.entryPath === candidateEntry
+      mounted.entryPath === activePreviewEntry
     ) {
       return;
     }
-    mountPreviewNow();
-  }, [hasRenderableEntry, workspaceAssetsSignature, selectedFile, rightTab]);
+    mountPreviewNow(activePreviewEntry);
+  }, [hasRenderableEntry, workspaceAssetsSignature, activePreviewEntry, rightTab]);
 
   const snap = view.snapshot;
   const verification = useMemo(() => snap && latestVerification(snap, view.manifestSeq), [snap, view.manifestSeq]);
@@ -1347,6 +1404,9 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
       : null) ?? (snap ? pickDefaultWorkspaceFile(snap.files) : null);
   const activeFileContent = activeFilePath ? snap?.files[activeFilePath] : null;
   const activeFileHash = activeFilePath ? snap?.fileHashes[activeFilePath] : null;
+  const versions = useMemo(() => snap && activeFilePath
+    ? fileVersions(snap.journal, activeFilePath).filter(v => v.hash !== activeFileHash) : [],
+  [snap?.journal, activeFilePath, activeFileHash]);
   const latestPreviewError = [...diagnostics]
     .reverse()
     .find((d) => d.type === "preview_error");
@@ -1440,6 +1500,99 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
       .catch(() => {});
   };
 
+  const handleExportStandalonePage = (dataPaths: readonly string[] = []) => {
+    if (!snap || !activePreviewEntry) return;
+    const entryHtml = snap.files[activePreviewEntry];
+    if (entryHtml === undefined) return;
+    const compiledHtml = compileStandaloneShareHtml({
+      workspaceId: snap.workspaceId,
+      entryPath: activePreviewEntry,
+      entryHtml,
+      files: snap.files,
+    }, dataPaths);
+    const wsSlug =
+      (snap.title || snap.workspaceId)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "veles-page";
+    const entryBase =
+      activePreviewEntry
+        .split("/")
+        .pop()
+        ?.replace(/\.[^.]+$/, "")
+        .replace(/[^a-z0-9_-]+/gi, "-") || "index";
+    const blob = new Blob([compiledHtml], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${wsSlug}-${entryBase}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleSaveFile = async (path: string, content: string, expectedHash: string) => {
+    try {
+      await client.uploadWorkspaceFile(path, content, expectedHash);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("File changed")) await client.refreshSnapshot();
+      throw error;
+    }
+  };
+
+  const handleDeleteFile = async (path: string) => {
+    if (isObserver || !window.confirm(`Delete "${path}" from this workspace?`)) return false;
+    const next = await client.deleteWorkspaceFile(path, snap?.fileHashes[path]);
+    if (client.getStateView().snapshot?.workspaceId === next.workspaceId) {
+      if (selectedFile === path) setSelectedFile(pickDefaultWorkspaceFile(next.files));
+      if (previewEntryOverride === path) setPreviewEntryOverride(null);
+    }
+    return true;
+  };
+
+  const handleDownloadFile = (path: string, content: string) => {
+    const fileName = path.split("/").pop() || "file.txt";
+    const a = document.createElement("a");
+    if (content.startsWith("data:")) {
+      a.href = content;
+      a.download = fileName;
+      a.click();
+      return;
+    }
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCreateFile = (rawPath: string) => {
+    if (isObserver) return;
+    const cleaned = rawPath.trim().replace(/^\/+/, "");
+    if (!cleaned) return;
+    const starter = starterContentForPath(cleaned);
+    void client
+      .uploadWorkspaceFile(cleaned, starter, null)
+      .then((nextSnap) => {
+        if (client.getStateView().snapshot?.workspaceId === nextSnap.workspaceId) inspectFile(cleaned);
+      })
+      .catch(() => {});
+  };
+
+  const handleUploadFiles = (uploads: readonly FileUploadEntry[]) => {
+    if (!snap || isObserver || uploads.length === 0) return;
+    void (async () => {
+      let lastPath: string | null = null;
+      for (const entry of uploads) {
+        await client.uploadWorkspaceFile(entry.path, entry.content, undefined, snap.workspaceId);
+        lastPath = entry.path;
+      }
+      if (lastPath && !selectedFile && client.getStateView().snapshot?.workspaceId === snap.workspaceId) {
+        setSelectedFile(lastPath);
+      }
+    })().catch(() => {});
+  };
+
   const handleExport = () => {
     void client
       .exportWorkspace()
@@ -1514,10 +1667,13 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
       overlay={<><input ref={importFileRef} type="file" accept=".json,application/json" hidden aria-label="Import project JSON"
         onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void handleImportFile(file); }} />
         {browserPanel && <WorkspaceBrowser panel={browserPanel} snapshot={snap} selectedFile={activeFilePath}
-        selectedRecord={selectedRecord} onClose={closeBrowser} onChangePanel={setBrowserPanel}
+        selectedRecord={selectedRecord} canExportPage={Boolean(snap && activePreviewEntry)}
+        onClose={closeBrowser} onChangePanel={setBrowserPanel}
         onSelectFile={inspectFile} onSelectRecord={inspectRecord}
-        onImport={handleImportPrompt} onExport={handleExport}
-        onUpload={(path, content) => { void client.uploadWorkspaceFile(path, content).catch(() => {}); }} />}</>}
+        onCreateFile={handleCreateFile}
+        onUploadFiles={handleUploadFiles}
+        onExportPage={handleExportStandalonePage}
+        onImport={handleImportPrompt} onExport={handleExport} />}</>}
       chatPane={
         <CenterRunStreamPane
           snap={snap}
@@ -1580,9 +1736,16 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           onExpand={() => setExpandedPane((pane) => pane === "inspector" ? null : "inspector")}
           rightTab={rightTab}
           previewGen={previewGen}
+          previewEntries={previewEntries}
+          activePreviewEntry={activePreviewEntry}
           activeFilePath={activeFilePath}
           activeFileHash={activeFileHash}
           activeFileContent={activeFileContent}
+          workspaceId={snap?.workspaceId ?? ""}
+          versions={versions}
+          onRestoreFile={async (path, version, expectedHash) => {
+            await client.restoreFileVersion(path, version, expectedHash);
+          }}
           selectedRecord={selectedRecord}
           isObserver={Boolean(isObserver)}
           runBusy={isBusy}
@@ -1592,7 +1755,12 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           diagnostics={diagnostics}
           iframeHostContainerRef={iframeHostContainerRef}
           onSelectRightTab={setRightTab}
-          onMountPreviewNow={mountPreviewNow}
+          onSelectPreviewEntry={(path) => setPreviewEntryOverride(path)}
+          onSaveFile={handleSaveFile}
+          onDeleteFile={handleDeleteFile}
+          onDownloadFile={handleDownloadFile}
+          onExportPage={() => handleExportStandalonePage()}
+          onMountPreviewNow={() => mountPreviewNow()}
           onToggleSensors={(enabled) => {
             setSensorsEnabled(enabled);
             sandboxHostRef.current?.setSensorsEnabled(enabled);

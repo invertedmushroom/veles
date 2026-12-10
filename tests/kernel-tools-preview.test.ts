@@ -23,11 +23,18 @@ import {
   PreviewSandboxHost,
   assertIsolatedSandboxAttribute,
   compileMultiFileSrcdoc,
+  compileStandaloneShareHtml,
+  listPreviewEntries,
   type MessageEventLike,
   type PreviewRuntimeDiagnostic,
   type SandboxEnvironmentLike,
   type SandboxIframeLike,
 } from "../src/ui/preview-sandbox.ts";
+import {
+  buildWorkspaceFileTree,
+  inferUploadTargetPath,
+  starterContentForPath,
+} from "../src/ui/file-tree.ts";
 
 const DEFAULT_CONFIG: ProviderModelConfig = {
   providerId: "openai",
@@ -734,5 +741,63 @@ describe("SYS-KERNEL & SYS-UI Browser Tools, Approval Flow, & Preview Sandbox Is
       manager.getSession("session-main:repair-1")?.parentSessionId,
       "session-main",
     );
+  });
+
+  it("compiles standalone shareable HTML without host bridge or chat data and builds nested file trees", () => {
+    const entries = listPreviewEntries({
+      "assets/logo.svg": "<svg/>",
+      "preview/about.html": "<h1>About</h1>",
+      "preview/index.html": "<h1>Main</h1>",
+      "index.html": "<h1>Root</h1>",
+      "styles.css": "body{}",
+    });
+    assert.deepEqual(entries, [
+      "preview/index.html",
+      "index.html",
+      "preview/about.html",
+      "assets/logo.svg",
+    ]);
+
+    const standalone = compileStandaloneShareHtml({
+      workspaceId: "ws-share-1",
+      entryPath: "preview/index.html",
+      entryHtml:
+        '<!doctype html><html><head><link rel="stylesheet" href="style.css"></head><body><img src="../assets/badge.svg"><script src="app.js"></script></body></html>',
+      files: {
+        "preview/style.css": "body { color: #d7e7e4; }",
+        "preview/app.js": "const saved = window.veles.kv.get('score');",
+        "assets/badge.svg": '<svg viewBox="0 0 10 10"><circle r="4"/></svg>',
+        "data/items.json": '{"ok":true}',
+        "notes.txt": "PRIVATE-WORKSPACE-NOTE",
+      },
+    });
+    assert.ok(standalone.includes("body { color: #d7e7e4; }"));
+    assert.ok(standalone.includes("window.veles.kv.get('score')"));
+    assert.ok(standalone.includes("data:image/svg+xml;utf8,"));
+    assert.ok(standalone.includes('data-veles-standalone-shim="true"'));
+    assert.ok(!standalone.includes('data-veles-error-bridge="true"'));
+    assert.ok(!standalone.includes("parent.postMessage"));
+    assert.ok(!standalone.includes("PRIVATE-WORKSPACE-NOTE"));
+    assert.ok(!standalone.includes("ws-share-1"));
+
+    const tree = buildWorkspaceFileTree([
+      "index.html",
+      "preview/about.html",
+      "preview/index.html",
+      "assets/sprites/hero.png",
+    ]);
+    assert.equal(tree[0]?.kind, "folder");
+    assert.equal(tree[0]?.name, "assets");
+    assert.equal(tree[0]?.kind === "folder" ? tree[0].fileCount : 0, 1);
+    assert.equal(tree[1]?.kind, "folder");
+    assert.equal(tree[1]?.name, "preview");
+    assert.equal(tree[1]?.kind === "folder" ? tree[1].fileCount : 0, 2);
+    assert.equal(tree[2]?.kind, "file");
+    assert.equal(tree[2]?.name, "index.html");
+
+    assert.equal(inferUploadTargetPath("photo.png"), "assets/photo.png");
+    assert.equal(inferUploadTargetPath("notes.md"), "notes.md");
+    assert.equal(inferUploadTargetPath("app.js", "scripts"), "scripts/app.js");
+    assert.ok(starterContentForPath("preview/page.html").includes("<title>page</title>"));
   });
 });

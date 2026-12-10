@@ -711,6 +711,28 @@ describe("SYS-UI & SYS-KERNEL Worker MessagePort Bridge, Release Journey, & All 
       const withPng = await client.uploadWorkspaceFile("assets/pixel.png", pngMagicBytes);
       assert.ok(withPng.files["assets/pixel.png"]?.startsWith("data:image/png;base64,"));
       assert.ok(withPng.fileHashes["assets/pixel.png"]);
+
+      // Verify direct file deletion removes the entry atomically while preserving remaining files
+      const afterDelete = await client.deleteWorkspaceFile("assets/pixel.png");
+      assert.equal(afterDelete.files["assets/pixel.png"], undefined);
+      assert.equal(afterDelete.fileHashes["assets/pixel.png"], undefined);
+      assert.ok(afterDelete.files["index.html"]?.includes("Veles Sandboxed Counter"));
+
+      const path = "notes.txt";
+      const first = await client.uploadWorkspaceFile(path, "first", null);
+      const base = first.fileHashes[path]!;
+      const saved = await client.uploadWorkspaceFile(path, "edited", base);
+      await assert.rejects(client.uploadWorkspaceFile(path, "stale draft", base), /file changed/i);
+      await assert.rejects(client.deleteWorkspaceFile(path, base), /file changed/i);
+      await assert.rejects(client.uploadWorkspaceFile(path, "duplicate new file", null), /file changed/i);
+      const head = await client.refreshSnapshot();
+      assert.equal(head.headSeq, saved.headSeq);
+      assert.equal(head.files[path], "edited");
+      await assert.rejects(client.restoreFileVersion(path, first.fileHashes["index.html"]!, saved.fileHashes[path]!), /version unavailable/i);
+      const restored = await client.restoreFileVersion(path, base, saved.fileHashes[path]!);
+      assert.equal(restored.files[path], "first");
+      assert.equal(restored.headSeq, saved.headSeq + 1);
+      assert.deepEqual(restored.messages, first.messages);
     } finally {
       client.dispose();
       host.dispose();

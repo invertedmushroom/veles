@@ -1868,6 +1868,7 @@ export class AgentKernelRuntime {
         type: "CheckpointCommitted",
         nextState: "inferring",
         payload: {
+          workspaceContextSeq: journal.at(-1)?.seq ?? 0,
           harnessRouting: {
             source: routed.source,
             specialistIds: routed.profiles.map((p) => p.id),

@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 
 test("remembers service settings and selected models across refresh with optional API keys", async ({ page }) => {
@@ -262,6 +263,137 @@ test("exposes PWA manifest, install prompt, screen wake lock, document fullscree
   await expect(page.getByTestId("pwa-status")).toContainText("An app update is ready");
   await page.getByTestId("pwa-update").click();
   await expect(page.getByTestId("pwa-status")).toContainText("Applying update");
+});
+
+test("supports nested folder tree, direct code editing, multi-file upload, entry switching, and standalone HTML export", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await configureOfflineRun(page);
+
+  // Create a nested stylesheet and HTML page via the upgraded Files browser
+  await page.getByRole("button", { name: "Browse files", exact: true }).click();
+  await page.getByRole("button", { name: "+ New File", exact: true }).click();
+  await page.getByLabel("New file path").fill("styles/theme.css");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.locator(".inspector-pane")).toContainText("File: styles/theme.css");
+
+  const cssEditor = page.getByLabel("Edit styles/theme.css");
+  const originalCss = await cssEditor.inputValue();
+  await cssEditor.fill("body { background: rgb(16, 48, 32); color: #fff; }");
+  await expect(page.locator(".editor-dirty-badge")).toHaveText("Unsaved");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator(".editor-dirty-badge")).toHaveCount(0);
+
+  await page.reload();
+  await page.getByRole("button", { name: "Code", exact: true }).click();
+  await expect(cssEditor).toHaveValue("body { background: rgb(16, 48, 32); color: #fff; }");
+  await page.getByRole("button", { name: "Restore version", exact: true }).click();
+  await expect(cssEditor).toHaveValue(originalCss);
+  await cssEditor.fill("discard me");
+  await page.getByRole("button", { name: "Discard draft" }).click();
+  await expect(cssEditor).toHaveValue(originalCss);
+  await cssEditor.fill("body { background: rgb(16, 48, 32); color: #fff; }");
+  await cssEditor.press("Control+s");
+  await expect(page.locator(".editor-dirty-badge")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Browse files", exact: true }).click();
+  await page.getByRole("button", { name: "+ New File", exact: true }).click();
+  await page.getByLabel("New file path").fill("preview/about.html");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+
+  const htmlEditor = page.getByLabel("Edit preview/about.html");
+  await htmlEditor.fill(
+    '<!doctype html><html><head><link rel="stylesheet" href="../styles/theme.css"></head><body><h1 id="headline">Edited Live</h1><script>window.veles.kv.set("greeting", "hi");</script></body></html>',
+  );
+  await htmlEditor.press("Control+s");
+  await expect(page.locator(".editor-dirty-badge")).toHaveCount(0);
+
+  // Verify collapsible folder tree groups nested paths and collapses/expands cleanly
+  await page.getByRole("button", { name: "Browse files", exact: true }).click();
+  const previewFolder = page.locator(".folder-row", { hasText: "preview" });
+  await expect(previewFolder).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(".item-row", { hasText: "about.html" })).toBeVisible();
+  await previewFolder.click();
+  await expect(previewFolder).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(".item-row", { hasText: "about.html" })).toHaveCount(0);
+  await previewFolder.click();
+  await expect(page.locator(".item-row", { hasText: "about.html" })).toBeVisible();
+
+  // Multi-file upload places text files at root and images in assets/
+  const uploadChooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "+ Upload", exact: true }).click();
+  await (await uploadChooser).setFiles([
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("user notes") },
+    { name: "scores.json", mimeType: "application/json", buffer: Buffer.from('{"sample":"bonus points"}') },
+    {
+      name: "sprite.png",
+      mimeType: "image/png",
+      buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    },
+  ]);
+  await expect(page.locator(".item-row[data-file-path='notes.txt']")).toBeVisible();
+  await expect(page.locator(".item-row[data-file-path='assets/sprite.png']")).toBeVisible();
+
+  // Delete notes.txt from the Code Editor and verify it disappears
+  await page.locator(".item-row[data-file-path='notes.txt']").click();
+  await expect(page.locator(".inspector-pane")).toContainText("File: notes.txt");
+  const notesEditor = page.getByLabel("Edit notes.txt");
+  await notesEditor.fill("pending local draft");
+  await page.getByRole("button", { name: "Browse files", exact: true }).click();
+  await page.locator(".item-row[data-file-path='scores.json']").click();
+  await page.getByRole("button", { name: "Browse files", exact: true }).click();
+  const replacement = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "+ Upload", exact: true }).click();
+  await (await replacement).setFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("updated elsewhere") });
+  await page.locator(".item-row[data-file-path='notes.txt']").click();
+  await expect(notesEditor).toHaveValue("pending local draft");
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Discard draft" }).click();
+  await expect(notesEditor).toHaveValue("updated elsewhere");
+  page.once("dialog", (dialog) => { void dialog.accept(); });
+  await page.getByRole("button", { name: "🗑 Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Browse files", exact: true }).click();
+  await expect(page.locator(".item-row[data-file-path='notes.txt']")).toHaveCount(0);
+  await page.getByRole("button", { name: "Close browser", exact: true }).click();
+
+  // Switch to Live Preview, verify entry selector and rendered edited HTML
+  await page.getByRole("button", { name: /Live Preview/ }).click();
+  const entrySelect = page.getByLabel("Preview entry file");
+  await entrySelect.selectOption("preview/about.html");
+  const frame = page.frameLocator(".preview-frame-container iframe");
+  await expect(frame.locator("#headline")).toHaveText("Edited Live");
+
+  // Export standalone shareable HTML page and verify CSS inlining, standalone shim, and zero chat history
+  const htmlDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "↥ Export HTML", exact: true }).click();
+  const download = await htmlDownload;
+  expect(download.suggestedFilename()).toMatch(/\.html$/);
+  const exportedPath = await download.path();
+  expect(exportedPath).not.toBeNull();
+  const exportedHtml = await readFile(exportedPath!, "utf8");
+  expect(exportedHtml).toContain("Edited Live");
+  expect(exportedHtml).toContain("background: rgb(16, 48, 32)");
+  expect(exportedHtml).toContain('data-veles-standalone-shim="true"');
+  expect(exportedHtml).not.toContain("Build a sandboxed Counter App");
+  expect(exportedHtml).not.toContain("parent.postMessage");
+  expect(exportedHtml).not.toContain("bonus points");
+  await openWorkspacePanel(page, "project");
+  await page.getByText(/^Additional data files/).click();
+  await page.getByRole("checkbox", { name: "scores.json", exact: true }).check();
+  const withData = page.waitForEvent("download");
+  await page.getByRole("button", { name: "↥ Export standalone HTML" }).click();
+  const withDataPath = (await (await withData).path())!;
+  const standalone = await page.context().newPage();
+  await standalone.route(/^https?:/, route => route.abort());
+  // Playwright's download storage uses extensionless filenames. Serve the
+  // downloaded bytes as HTML so Chromium executes the actual standalone page.
+  await standalone.route("https://export.example.test/", async route =>
+    route.fulfill({ contentType: "text/html", body: await readFile(withDataPath) }));
+  await standalone.goto("https://export.example.test/");
+  await expect(standalone.locator("#headline")).toHaveText("Edited Live");
+  expect(await standalone.evaluate(async () => (await (await fetch("scores.json")).json()).sample)).toBe("bonus points");
+  await standalone.close();
 });
 
 

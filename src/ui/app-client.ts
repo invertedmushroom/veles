@@ -525,11 +525,31 @@ export class VelesAppClient {
   public async uploadWorkspaceFile(
     path: string,
     content: string | Uint8Array,
+    expectedHash?: string | null,
+    workspaceId = this.snapshot?.workspaceId,
   ): Promise<WorkspaceStateSnapshot> {
     return this.requestWorkspaceSnapshot({
       type: "WRITE_WORKSPACE_FILE",
+      workspaceId,
       path,
       content,
+      expectedHash,
+    });
+  }
+
+  public async restoreFileVersion(path: string, version: string, expectedHash: string): Promise<WorkspaceStateSnapshot> {
+    return this.requestWorkspaceSnapshot({ type: "RESTORE_FILE_VERSION", workspaceId: this.snapshot?.workspaceId, path, version, expectedHash });
+  }
+
+  public async deleteWorkspaceFile(
+    path: string,
+    expectedHash?: string,
+  ): Promise<WorkspaceStateSnapshot> {
+    return this.requestWorkspaceSnapshot({
+      type: "DELETE_WORKSPACE_FILE",
+      workspaceId: this.snapshot?.workspaceId,
+      path,
+      expectedHash,
     });
   }
 

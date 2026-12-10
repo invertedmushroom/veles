@@ -630,3 +630,258 @@ button.harness-pill:hover:not(:disabled) {
   border: 1px solid #253741;
 }
 
+
+/* Slice 1 UX: Direct Code Editor, Collapsible Folder Tree, Dropzone, & Preview Entry Selector */
+.preview-entry-select {
+  background: #0e1820;
+  color: #dbe5e4;
+  border: 1px solid #30434b;
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 11px;
+  max-width: 190px;
+}
+
+.browser-files-dropzone {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  border: 2px solid transparent;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.browser-files-dropzone.is-dragover {
+  border-color: #8ec7a8;
+  background: #17302a;
+}
+
+.browser-drop-hint {
+  margin: 0 12px 6px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px dashed #8ec7a8;
+  background: #132823;
+  color: #c2ebd2;
+  font-size: 12px;
+  text-align: center;
+}
+
+.browser-new-file-form {
+  display: flex;
+  gap: 8px;
+  padding: 0 12px 10px;
+}
+
+.browser-new-file-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid #3b504e;
+  border-radius: 4px;
+  background: #0e1820;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+
+.file-tree-root,
+.tree-children {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.file-tree-root {
+  padding: 4px 10px 12px;
+}
+
+.folder-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 8px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #c1d5bd;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.folder-row:hover {
+  background: #1a2e39;
+}
+
+.folder-chevron {
+  width: 12px;
+  flex-shrink: 0;
+  color: #8ea69f;
+}
+
+.folder-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.file-row-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.file-row-icon {
+  flex-shrink: 0;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.project-export-card {
+  padding: 12px;
+  border: 1px solid #2b3e47;
+  border-radius: 6px;
+  background: #111e27;
+}
+
+.project-export-card + .project-export-card {
+  margin-top: 12px;
+}
+
+.export-data-file { display: block; overflow-wrap: anywhere; }
+.file-editor-box {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.file-editor-header {
+  align-items: center;
+}
+
+.file-editor-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.file-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.editor-dirty-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #332714;
+  border: 1px solid #a87c38;
+  color: #f3d299;
+}
+
+.editor-save-btn:not(:disabled) {
+  border-color: #4f8a6b;
+  background: #1c3d2f;
+  color: #dcf7e6;
+}
+
+.editor-error-bar {
+  padding: 6px 10px;
+  background: #3b181c;
+  border-bottom: 1px solid #8c383e;
+  color: #f7b4b8;
+  font-size: 11px;
+}
+
+.editor-media-preview {
+  padding: 12px;
+  background: #0d171f;
+  border-bottom: 1px solid #24353d;
+  display: flex;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.editor-media-preview img {
+  max-width: 100%;
+  max-height: 200px;
+  object-fit: contain;
+}
+
+.editor-media-preview.large img {
+  max-height: 360px;
+}
+
+.editor-binary-meta {
+  padding: 10px;
+  font-size: 11px;
+  color: #a6bdb5;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.code-editor-shell {
+  flex: 1;
+  min-height: 260px;
+  display: flex;
+  background: #0d171e;
+  overflow: hidden;
+}
+
+.code-editor-gutter {
+  flex: 0 0 auto;
+  min-width: 40px;
+  padding: 10px 8px;
+  background: #0a1319;
+  border-right: 1px solid #20313a;
+  color: #5f7a74;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: right;
+  white-space: pre;
+  overflow: hidden;
+  user-select: none;
+}
+
+.code-editor-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  padding: 10px 12px;
+  background: transparent;
+  color: #d7e7e4;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+}
+
+.code-editor-statusbar {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  border-top: 1px solid #22333b;
+  background: #121f28;
+  color: #88a49c;
+  font-size: 10px;
+}

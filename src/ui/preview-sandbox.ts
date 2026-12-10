@@ -54,6 +54,22 @@ export interface PreviewArtifactBundle {
   readonly files: Readonly<Record<string, string>>;
 }
 
+function previewEntryRank(path: string): number {
+  if (path === "preview/index.html") return 0;
+  if (path === "index.html") return 1;
+  if (/\.html$/i.test(path)) return 2;
+  if (/\.svg$/i.test(path)) return 3;
+  return 4;
+}
+
+export function listPreviewEntries(
+  files: Readonly<Record<string, string>>,
+): string[] {
+  return Object.keys(files)
+    .filter((p) => /\.(html|svg|png|jpe?g|webp|gif)$/i.test(p))
+    .sort((a, b) => previewEntryRank(a) - previewEntryRank(b) || a.localeCompare(b));
+}
+
 export function pickDefaultWorkspaceFile(
   files: Readonly<Record<string, string>>,
 ): string | null {
@@ -442,22 +458,117 @@ function populateInlinedScriptLineMap(srcdoc: string): string {
   return srcdoc.replace(token, safeJsonForInlineScript(spans));
 }
 
-/**
- * Resolves relative workspace assets (`style.css`, `script.js`, `.svg`/data-URL images)
- * from `bundle.files` and inlines them into `srcdoc` so multi-file apps and games
- * execute inside `<iframe sandbox="allow-scripts">` without a virtual HTTP server.
- */
-export function compileMultiFileSrcdoc(
+function injectHeadScript(html: string, scriptTag: string): string {
+  if (/<head\b[^>]*>/i.test(html)) {
+    return html.replace(/<head\b[^>]*>/i, (m) => `${m}\n${scriptTag}`);
+  }
+  return `${scriptTag}\n${html}`;
+}
+
+function buildStandaloneVelesShim(
   bundle: PreviewArtifactBundle,
-  generation = 1,
-  initialKv?: Readonly<Record<string, unknown>>,
+  baseDir: string,
+  dataPaths: readonly string[],
 ): string {
+  const filesJson = safeJsonForInlineScript(Object.fromEntries(dataPaths
+    .filter(path => Object.hasOwn(bundle.files, path))
+    .map(path => [path, bundle.files[path]])));
+  const baseDirJson = safeJsonForInlineScript(baseDir);
+  return `<script data-veles-standalone-shim="true">
+(function() {
+  var _storageKey = "veles_standalone_kv:" + window.location.pathname;
+  var _kv = Object.create(null);
+  try {
+    var saved = window.localStorage && window.localStorage.getItem(_storageKey);
+    if (saved) Object.assign(_kv, JSON.parse(saved));
+  } catch (_e) {}
+  function _persistKv() {
+    try {
+      if (window.localStorage) window.localStorage.setItem(_storageKey, JSON.stringify(_kv));
+    } catch (_e) {}
+  }
+  var _files = Object.assign(Object.create(null), ${filesJson});
+  var _baseDir = ${baseDirJson};
+  var _origFetch = typeof window.fetch === "function" ? window.fetch.bind(window) : null;
+  function _resolveLocalFile(rawUrl) {
+    var clean = String(rawUrl || "").split(/[?#]/)[0].trim().replace(/^\\.?\\/+/, "");
+    if (!clean) return null;
+    var cands = [_baseDir ? _baseDir + "/" + clean : clean, clean, "preview/" + clean, "assets/" + clean];
+    for (var i = 0; i < cands.length; i++) {
+      if (Object.prototype.hasOwnProperty.call(_files, cands[i])) return { path: cands[i], body: _files[cands[i]] };
+    }
+    var base = clean.split("/").pop();
+    var keys = Object.keys(_files);
+    for (var k = 0; k < keys.length; k++) {
+      if (keys[k].split("/").pop() === base) return { path: keys[k], body: _files[keys[k]] };
+    }
+    return null;
+  }
+  if (_origFetch && typeof Response === "function") {
+    window.fetch = function(input, init) {
+      if (typeof input === "string" && !/^(https?:|data:|blob:)/i.test(input)) {
+        var hit = _resolveLocalFile(input);
+        if (hit) {
+          var mime = /\\.json$/i.test(hit.path) ? "application/json" : /\\.csv$/i.test(hit.path) ? "text/csv" : "text/plain";
+          return Promise.resolve(new Response(hit.body, { status: 200, headers: { "Content-Type": mime } }));
+        }
+      }
+      return _origFetch(input, init);
+    };
+  }
+  function _kvGet(k) { return _kv[String(k)] !== undefined ? _kv[String(k)] : null; }
+  function _kvSet(k, v) { _kv[String(k)] = v; _persistKv(); return Promise.resolve(); }
+  function _kvRemove(k) { delete _kv[String(k)]; _persistKv(); return Promise.resolve(); }
+  var _sensorListeners = [];
+  var _latestSensor = { tiltX: 0, tiltY: 0, accelX: 0, accelY: 0, accelZ: 0, pointerX: 0, pointerY: 0, timestampMs: 0 };
+  window.veles = {
+    files: _files,
+    kv: {
+      get: _kvGet, getItem: _kvGet,
+      set: _kvSet, setItem: _kvSet,
+      remove: _kvRemove, removeItem: _kvRemove, delete: _kvRemove,
+      all: function() { return Object.assign({}, _kv); },
+      keys: function() { return Object.keys(_kv); }
+    },
+    log: function(msg, detail) {
+      if (typeof console !== "undefined" && console.log) console.log(msg, detail !== undefined ? detail : "");
+    },
+    sensors: {
+      get latest() { return _latestSensor; },
+      onUpdate: function(cb) {
+        if (typeof cb === "function") _sensorListeners.push(cb);
+        return function() { _sensorListeners = _sensorListeners.filter(function(f) { return f !== cb; }); };
+      }
+    }
+  };
+})();
+</script>`;
+}
+
+interface InlinedHtmlResult {
+  readonly html: string;
+  readonly baseDir: string;
+  readonly inlinedAny: boolean;
+  readonly isWrappedMedia: boolean;
+}
+
+function inlineWorkspaceAssets(bundle: PreviewArtifactBundle): InlinedHtmlResult {
   const rawHtml = bundle.entryHtml;
   if (rawHtml.trim().startsWith("<svg")) {
-    return `<!doctype html><html><head><meta charset="utf-8"/><style>html,body{margin:0;height:100%;display:flex;align-items:center;justify-content:center;background:#101c25;color:#dbe5e4;}</style></head><body>${rawHtml}</body></html>`;
+    return {
+      html: `<!doctype html><html><head><meta charset="utf-8"/><style>html,body{margin:0;height:100%;display:flex;align-items:center;justify-content:center;background:#101c25;color:#dbe5e4;}</style></head><body>${rawHtml}</body></html>`,
+      baseDir: "",
+      inlinedAny: false,
+      isWrappedMedia: true,
+    };
   }
   if (rawHtml.trim().startsWith("data:image/")) {
-    return `<!doctype html><html><head><meta charset="utf-8"/><style>html,body{margin:0;height:100%;display:flex;align-items:center;justify-content:center;background:#101c25;color:#dbe5e4;}img{max-width:94%;max-height:94%;object-fit:contain;border-radius:8px;}</style></head><body><img src="${rawHtml.trim()}" alt="Preview"/></body></html>`;
+    return {
+      html: `<!doctype html><html><head><meta charset="utf-8"/><style>html,body{margin:0;height:100%;display:flex;align-items:center;justify-content:center;background:#101c25;color:#dbe5e4;}img{max-width:94%;max-height:94%;object-fit:contain;border-radius:8px;}</style></head><body><img src="${rawHtml.trim()}" alt="Preview"/></body></html>`,
+      baseDir: "",
+      inlinedAny: false,
+      isWrappedMedia: true,
+    };
   }
 
   const entryPath = bundle.entryPath ?? "index.html";
@@ -523,7 +634,7 @@ export function compileMultiFileSrcdoc(
     /<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
     (full, attrs, scriptBody) => {
       if (
-        /\b(?:src|data-veles-path|data-veles-error-bridge)\s*=/i.test(
+        /\b(?:src|data-veles-path|data-veles-error-bridge|data-veles-standalone-shim)\s*=/i.test(
           String(attrs),
         )
       ) {
@@ -555,6 +666,38 @@ export function compileMultiFileSrcdoc(
     },
   );
 
+  return { html: compiled, baseDir, inlinedAny, isWrappedMedia: false };
+}
+
+/**
+ * Compiles a workspace's HTML/CSS/JS/image files into a single self-contained HTML
+ * document for sharing or offline use outside Veles, with zero chat or journal data.
+ */
+export function compileStandaloneShareHtml(
+  bundle: PreviewArtifactBundle,
+  dataPaths: readonly string[] = [],
+): string {
+  const { html, baseDir, isWrappedMedia } = inlineWorkspaceAssets(bundle);
+  if (isWrappedMedia) return html;
+  const needsShim = /\b(?:window\.)?veles\.(?:sensors|kv|log|files)\b|\bfetch\s*\(/.test(html);
+  if (!needsShim && !dataPaths.length) return html;
+  return injectHeadScript(html, buildStandaloneVelesShim(bundle, baseDir, dataPaths));
+}
+
+/**
+ * Resolves relative workspace assets (`style.css`, `script.js`, `.svg`/data-URL images)
+ * from `bundle.files` and inlines them into `srcdoc` so multi-file apps and games
+ * execute inside `<iframe sandbox="allow-scripts">` without a virtual HTTP server.
+ */
+export function compileMultiFileSrcdoc(
+  bundle: PreviewArtifactBundle,
+  generation = 1,
+  initialKv?: Readonly<Record<string, unknown>>,
+): string {
+  const { html, baseDir, inlinedAny, isWrappedMedia } = inlineWorkspaceAssets(bundle);
+  if (isWrappedMedia) return html;
+
+  let compiled = html;
   const usesVelesBridge =
     /\b(?:window\.)?veles\.(?:sensors|kv|log|files)\b|\b(?:localStorage|sessionStorage|fetch|alert)\b/.test(
       compiled,
@@ -567,11 +710,7 @@ export function compileMultiFileSrcdoc(
       initialKv,
       baseDir,
     );
-    if (/<head\b[^>]*>/i.test(compiled)) {
-      compiled = compiled.replace(/<head\b[^>]*>/i, (m) => `${m}\n${bridge}`);
-    } else {
-      compiled = `${bridge}\n${compiled}`;
-    }
+    compiled = injectHeadScript(compiled, bridge);
     compiled = populateInlinedScriptLineMap(compiled);
   }
 

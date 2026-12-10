@@ -15,6 +15,7 @@ import {
   type WorkspaceId,
 } from "../protocol/types.ts";
 import { isValidStateTransition } from "../protocol/validation.ts";
+import { fileVersions } from "../protocol/file-versions.ts";
 import {
   ContentAddressedBlobStore,
   StorageQuotaError,
@@ -219,6 +220,12 @@ function addObservedPathsToSet(
   }
 }
 
+function manualFilePath(record: RunJournalRecord): string | undefined {
+  if (record.type !== "CheckpointCommitted") return;
+  const path = record.payload.uploadedPath ?? record.payload.deletedPath;
+  return typeof path === "string" ? path : undefined;
+}
+
 function collectRunTouchedPaths(
   journal: readonly RunJournalRecord[],
   targetRunId: RunId,
@@ -235,6 +242,11 @@ function collectRunTouchedPaths(
   }
   const touched = new Set<string>();
   for (const rec of journal) {
+    const manualPath = manualFilePath(rec);
+    if (manualPath) {
+      touched.delete(manualPath);
+      continue;
+    }
     if (!targetRuns.has(rec.runId) || isReadOnlyFileTool(rec.payload.toolName)) {
       continue;
     }
@@ -255,6 +267,12 @@ function applyRecordToPriorHashes(
     typeof rec.payload.sha256 === "string"
   ) {
     prior[rec.payload.uploadedPath] = rec.payload.sha256;
+  }
+  if (
+    rec.type === "CheckpointCommitted" &&
+    typeof rec.payload.deletedPath === "string"
+  ) {
+    delete prior[rec.payload.deletedPath];
   }
   if (rec.type === "ToolResultCommitted") {
     const obs = rec.payload.observedFileHashes;
@@ -307,7 +325,7 @@ function buildPriorFileHashes(
   }
   for (let i = 0; i < createdIdx; i++) {
     const rec = journal[i]!;
-    if (!revertedRuns.has(rec.runId)) {
+    if (manualFilePath(rec) || !revertedRuns.has(rec.runId)) {
       applyRecordToPriorHashes(rec, prior);
     }
   }
@@ -327,6 +345,9 @@ function computeRevertedFileTreeForRun(
   }
   const touched = collectRunTouchedPaths(journal, targetRunId);
   const prior = buildPriorFileHashes(journal, createdIdx);
+  for (const rec of journal.slice(createdIdx + 1)) {
+    if (manualFilePath(rec)) applyRecordToPriorHashes(rec, prior);
+  }
   const nextTree: Record<string, Sha256Hex> = { ...currentTree };
   for (const path of touched) {
     if (normalizeSafeWorkspacePath(path) !== path) throw new Error(`ERR_UNSAFE_FILE_PATH: ${path}`);
@@ -555,6 +576,7 @@ export class WorkspaceKernelStore {
   public async writeWorkspaceFile(
     relPath: string,
     content: string | Uint8Array,
+    expectedHash?: Sha256Hex | null,
   ): Promise<void> {
     this.assertLeaderWriteAuthority();
     const normalizedPath = normalizeSafeWorkspacePath(relPath);
@@ -564,15 +586,15 @@ export class WorkspaceKernelStore {
       if (!meta) {
         throw new Error(`ERR_WORKSPACE_NOT_FOUND: ${wsId}`);
       }
-      const { tree, historyBlobHashes } = await this.stageFileUpdates(
-        wsId, { [normalizedPath]: content }, meta.historyBlobHashes,
+      const { tree, historyBlobHashes, changes } = await this.stageFileUpdates(
+        wsId, { [normalizedPath]: content }, meta.historyBlobHashes, expectedHash,
       );
       const nextSeq = meta.headSeq + 1;
       const now = Date.now();
       const record: RunJournalRecord = {
         eventId: `upload-${wsId}-${nextSeq}`,
         workspaceId: wsId,
-        runId: meta.activeRunId ?? "workspace-upload",
+        runId: "workspace-upload",
         seq: nextSeq,
         type: "CheckpointCommitted",
         schemaVersion: 1,
@@ -582,10 +604,65 @@ export class WorkspaceKernelStore {
         payload: {
           uploadedPath: normalizedPath,
           sha256: tree[normalizedPath],
+          fileChanges: changes,
           byteLength:
             typeof content === "string"
               ? new TextEncoder().encode(content).byteLength
               : content.byteLength,
+        },
+      };
+      const nextMeta: WorkspaceMetadata = {
+        ...meta,
+        headSeq: nextSeq,
+        updatedAtMs: now,
+        historyBlobHashes,
+      };
+      await this.journalBackend.commitAtomic(wsId, nextMeta, record, tree);
+    });
+  }
+
+  public async restoreFileVersion(path: string, version: Sha256Hex, expectedHash: Sha256Hex): Promise<void> {
+    this.assertLeaderWriteAuthority();
+    const safePath = normalizeSafeWorkspacePath(path);
+    const versions = fileVersions(await this.getJournal(), safePath);
+    if (typeof expectedHash !== "string" || !versions.some(({ hash }) => hash === version)) {
+      throw new Error("File version unavailable for this path.");
+    }
+    const bytes = await this.readHistoricalBytes(this.activeWorkspaceId, version);
+    await this.writeWorkspaceFile(safePath, bytes, expectedHash);
+  }
+
+  public async deleteWorkspaceFile(relPath: string, expectedHash?: Sha256Hex): Promise<void> {
+    this.assertLeaderWriteAuthority();
+    const normalizedPath = normalizeSafeWorkspacePath(relPath);
+    return this.enqueueCommit(async () => {
+      const wsId = this.activeWorkspaceId;
+      const meta = await this.journalBackend.getMetadata(wsId);
+      if (!meta) {
+        throw new Error(`ERR_WORKSPACE_NOT_FOUND: ${wsId}`);
+      }
+      const { tree, historyBlobHashes, changes } = await this.stageFileUpdates(
+        wsId,
+        { [normalizedPath]: null },
+        meta.historyBlobHashes,
+        expectedHash,
+      );
+      if (changes.length === 0) return;
+      const nextSeq = meta.headSeq + 1;
+      const now = Date.now();
+      const record: RunJournalRecord = {
+        eventId: `delete-file-${wsId}-${nextSeq}`,
+        workspaceId: wsId,
+        runId: "workspace-file-delete",
+        seq: nextSeq,
+        type: "CheckpointCommitted",
+        schemaVersion: 1,
+        timestampMs: now,
+        relatedOperationId: null,
+        committedState: meta.runState ?? "completed",
+        payload: {
+          deletedPath: normalizedPath,
+          fileChanges: changes,
         },
       };
       const nextMeta: WorkspaceMetadata = {
@@ -775,6 +852,11 @@ export class WorkspaceKernelStore {
       );
     }
 
+    // A user can commit a newer file while the provider or an approval is pending.
+    // Check inside the commit queue so a late tool result cannot overwrite that save.
+    if (input.type === "ToolResultCommitted" && input.fileUpdates) {
+      input = await this.checkManualEdits(wsId, input);
+    }
     // Step 1: Write content-addressed blobs BEFORE committing the journal transaction
     const { tree, historyBlobHashes, changes } = await this.stageFileUpdates(
       wsId, input.fileUpdates, meta.historyBlobHashes,
@@ -815,10 +897,30 @@ export class WorkspaceKernelStore {
     return record;
   }
 
+  private async checkManualEdits(wsId: WorkspaceId, input: AppendJournalInput): Promise<AppendJournalInput> {
+    const records = await this.journalBackend.getJournalRecords(wsId);
+    const round = records.findLast(r => r.runId === input.runId && typeof r.payload.workspaceContextSeq === "number");
+    const seq = round?.payload.workspaceContextSeq;
+    if (typeof seq !== "number") return input;
+    const paths = new Set(Object.keys(input.fileUpdates!).map(normalizeSafeWorkspacePath));
+    for (let i = records.length - 1; i >= 0 && records[i]!.seq > seq; i--) {
+      const path = manualFilePath(records[i]!);
+      if (path && paths.has(path)) {
+        return { ...input, fileUpdates: undefined, payload: {
+          toolName: input.payload.toolName, toolCallId: input.payload.toolCallId,
+          gatewayInstanceId: input.payload.gatewayInstanceId,
+          outputText: `ToolError: File changed: ${path}. Workspace edits from this call were not applied. Read the current file before editing.`,
+        } };
+      }
+    }
+    return input;
+  }
+
   private async stageFileUpdates(
     wsId: WorkspaceId,
     fileUpdates?: Readonly<Record<string, Uint8Array | string | null>>,
     ownedHashes?: readonly Sha256Hex[],
+    expectedHash?: Sha256Hex | null,
   ) {
     const tree = await this.journalBackend.getFileTree(wsId);
     const changes: { path: string; before: Sha256Hex | null; after: Sha256Hex | null }[] = [];
@@ -829,6 +931,9 @@ export class WorkspaceKernelStore {
     for (const [relPath, content] of Object.entries(fileUpdates)) {
       const safePath = normalizeSafeWorkspacePath(relPath);
       const before = Object.hasOwn(tree, safePath) ? tree[safePath]! : null;
+      if (expectedHash !== undefined && before !== expectedHash) {
+        throw new Error(`File changed: ${safePath}. Open the latest saved version before retrying.`);
+      }
       if (content === null) {
         delete tree[safePath];
         if (before !== null) changes.push({ path: safePath, before, after: null });
@@ -878,11 +983,26 @@ export class WorkspaceKernelStore {
   }
 
   public async readFileTextOrDataUrl(relPath: string): Promise<string> {
+    const tree = await this.getFileTree();
+    if (!Object.hasOwn(tree, relPath)) throw new Error(`ERR_FILE_NOT_FOUND: ${relPath}`);
+    return this.readDisplayContent(relPath, tree[relPath]!);
+  }
+
+  public async getFileSnapshot() {
+    const fileHashes = await this.getFileTree();
+    const files: Record<string, string> = Object.create(null);
+    for (const path of Object.keys(fileHashes).sort()) {
+      files[path] = await this.readDisplayContent(path, fileHashes[path]!);
+    }
+    return { fileHashes, files };
+  }
+
+  private async readDisplayContent(relPath: string, hash: Sha256Hex): Promise<string> {
     const mime = inferBinaryMimeType(relPath);
     if (!mime) {
-      return this.readFileText(relPath);
+      return this.blobStore.getTextVerified(hash);
     }
-    const bytes = await this.readFileBytes(relPath);
+    const bytes = await this.blobStore.getBytesVerified(hash);
     const prefix = new TextDecoder().decode(bytes.subarray(0, 16)).trimStart();
     if (prefix.startsWith("data:")) {
       return new TextDecoder().decode(bytes);

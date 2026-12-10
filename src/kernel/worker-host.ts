@@ -466,8 +466,19 @@ export class KernelWorkerHost {
       const nextSlot = await this.handleDeleteWorkspaceRequest(req.workspaceId);
       return this.okSnapshotResponse(requestId, nextSlot);
     }
+    if ("path" in req && "workspaceId" in req && req.workspaceId !== undefined && req.workspaceId !== slot.workspaceId) {
+      throw new Error("Workspace changed before the file operation completed.");
+    }
     if (req.type === "WRITE_WORKSPACE_FILE") {
-      await this.withSlotLease(slot, () => slot.store.writeWorkspaceFile(req.path, req.content));
+      await this.withSlotLease(slot, () => slot.store.writeWorkspaceFile(req.path, req.content, req.expectedHash));
+      return this.okSnapshotResponse(requestId, slot);
+    }
+    if (req.type === "DELETE_WORKSPACE_FILE") {
+      await this.withSlotLease(slot, () => slot.store.deleteWorkspaceFile(req.path, req.expectedHash));
+      return this.okSnapshotResponse(requestId, slot);
+    }
+    if (req.type === "RESTORE_FILE_VERSION") {
+      await this.withSlotLease(slot, () => slot.store.restoreFileVersion(req.path, req.version, req.expectedHash));
       return this.okSnapshotResponse(requestId, slot);
     }
     if (req.type === "SWITCH_SESSION") {
@@ -811,12 +822,7 @@ export class KernelWorkerHost {
     }
     const journal = await slot.store.getJournal();
     const visible = visibleSessionRun(journal, slot.activeSessionId);
-    const fileHashes = await slot.store.getFileTree();
-    const filePaths = Object.keys(fileHashes).sort();
-    const files: Record<string, string> = {};
-    for (const relPath of filePaths) {
-      files[relPath] = await slot.store.readFileTextOrDataUrl(relPath);
-    }
+    const { fileHashes, files } = await slot.store.getFileSnapshot();
     const messages = ContextBuilder.buildMessages(journal, {
       sessionId: slot.activeSessionId,
       hotRunWindow: 2,

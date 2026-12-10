@@ -97,6 +97,40 @@ async function commitWorkspaceToolRun(
 }
 
 describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Specialist Router, & Fenced Preview)", () => {
+    it("preserves an editor save made while an agent request is in flight", async () => {
+        const { store } = await createSliceWorkspace();
+        const path = "notes.txt";
+        await store.writeWorkspaceFile(path, "original");
+        const tools = new BrowserToolRegistry(store);
+        let round = 0;
+        const runtime = new AgentKernelRuntime(store, {
+            async *streamChat(req) {
+                round++;
+                if (round === 1) {
+                    await store.writeWorkspaceFile(path, "human edit", (await store.getFileTree())[path]);
+                } else {
+                    assert.ok(req.messages.some(m => m.role === "tool" && m.content.includes("File changed")));
+                }
+                yield { providerId: req.config.providerId, model: req.config.model, deltaText: "", usage: null,
+                    finishReason: round === 1 ? "tool_calls" : "stop",
+                    toolCalls: round === 1 ? [{ id: "stale-write", name: "workspace.write_file",
+                        argumentsJson: JSON.stringify({ path, content: "based on original" }) }] : [] };
+            },
+        }, tools, tools.getToolDefinitions(), { multiTurnWorkspaceContext: true });
+        assert.equal(await runtime.startRun("overlap", "Change notes", TEST_CONFIG), "completed");
+        assert.equal(await store.readFileText(path), "human edit");
+    });
+
+    it("keeps a later editor save when undoing the agent turn that first wrote the file", async () => {
+        const { store } = await createSliceWorkspace();
+        const path = "notes.txt";
+        await commitWorkspaceToolRun(store, "create-notes", "workspace.write_file", { path, content: "agent text" });
+        await store.writeWorkspaceFile(path, "human edit", (await store.getFileTree())[path]);
+        await store.deleteRun("create-notes", { revertFiles: true });
+        assert.equal(await store.readFileText(path), "human edit");
+        assert.equal((await store.getJournal()).at(-1)?.payload.revertedFiles, undefined);
+    });
+
     it("keeps the serialized conversation prefix when workspace evidence and specialist routing change", async () => {
         const { store } = await createSliceWorkspace("ws-wire-prefix");
         const path = "preview/script.js";
@@ -115,7 +149,8 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
             return bodies.at(-1)!.messages;
         };
         const before = await send(DEFAULT_BROWSER_SPECIALISTS[0]!);
-        await store.writeWorkspaceFile(path, "const revised = 2;");
+        const baseHash = (await store.getFileTree())[path]!;
+        await store.writeWorkspaceFile(path, "const revised = 2;", baseHash);
         const after = await send(DEFAULT_BROWSER_SPECIALISTS[1]!);
         assert.deepEqual(after.slice(0, -1), before.slice(0, -1));
         assert.equal(before[0]!.role, "system");
@@ -127,6 +162,8 @@ describe("Veles In-Browser Agent Harness (Multi-Tool Batching, sha256 Drift, Spe
         assert.match(after.at(-1)!.content, /DRIFT NOTE/);
         assert.ok(after.at(-1)!.content.includes(DEFAULT_BROWSER_SPECIALISTS[1]!.capsulePrompt));
         assert.notEqual(after.at(-1)!.content, before.at(-1)!.content);
+        await store.restoreFileVersion(path, baseHash, (await store.getFileTree())[path]!);
+        assert.deepEqual(await send(DEFAULT_BROWSER_SPECIALISTS[0]!), before);
 
         await commitWorkspaceToolRun(store, "list", "workspace.list_files", {});
         const nextTurn = await send(DEFAULT_BROWSER_SPECIALISTS[1]!);

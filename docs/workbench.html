@@ -105,11 +105,14 @@
   so a twelve-tool turn reads like a story, not a log.</p>
 
   <h2>Workspace browsers</h2>
-  <p>An overlay panel opens <strong>Files</strong> (searchable committed
-  workspace, upload into it), <strong>Journal</strong> (searchable record
-  stream — the same append-only journal the kernel commits), and
-  <strong>Project</strong> (import/export archives). The chat is never the
-  only way in: durable state is directly inspectable.</p>
+  <p>Open <strong>Files</strong> to create, import, or edit a workspace file.
+  Save with Ctrl+S or Cmd+S. <strong>Discard draft</strong> loads the current saved
+  content. To recover an earlier save, select it under <strong>Saved file versions</strong>
+  and choose <strong>Restore version</strong>. The restore creates a new revision.</p>
+  <p>Choose an entry in <strong>Live Preview</strong> and use <strong>Export HTML</strong>
+  to download the page with its linked workspace assets. If the page loads data at
+  runtime, select the extra files in <strong>Project → Additional data files</strong>
+  before exporting. A full project archive also includes the conversation and journal.</p>
 
   <h2>Installable, offline, phone-sized</h2>
   <p>The app ships as a PWA: the header exposes install, offline/online

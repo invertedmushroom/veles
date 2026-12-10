@@ -344,8 +344,23 @@ export type UiToWorkerRequestPayload =
     }
   | {
       readonly type: "WRITE_WORKSPACE_FILE";
+      readonly workspaceId?: WorkspaceId;
       readonly path: string;
       readonly content: string | Uint8Array;
+      readonly expectedHash?: Sha256Hex | null;
+    }
+  | {
+      readonly type: "DELETE_WORKSPACE_FILE";
+      readonly workspaceId?: WorkspaceId;
+      readonly path: string;
+      readonly expectedHash?: Sha256Hex;
+    }
+  | {
+      readonly type: "RESTORE_FILE_VERSION";
+      readonly workspaceId?: WorkspaceId;
+      readonly path: string;
+      readonly version: Sha256Hex;
+      readonly expectedHash: Sha256Hex;
     }
   | {
       readonly type: "SWITCH_SESSION";
