@@ -25,6 +25,7 @@
 | `src/ui/pwa-device-session.ts` | `usePwaDeviceSession` (standalone PWA installation via `beforeinstallprompt`/`appinstalled`, prompted Service Worker updates via `virtual:pwa-register`, Screen Wake Lock `navigator.wakeLock.request("screen")` with `visibilitychange` restoration, native document fullscreen, and `navigator.storage.persist()` durable storage requests) |
 | `src/ui/preview-sandbox.ts` | `PreviewSandboxHost`, `compileMultiFileSrcdoc`, `compileStandaloneShareHtml`, & `listPreviewEntries` (`<iframe sandbox="allow-scripts">` without `allow-same-origin`, multi-file relative CSS/JS/SVG asset inlining including `scripts/` and basename fallback, standalone shareable `.html` export with offline `window.veles` shim and zero chat/journal data, `window.veles.kv`/`log`/`sensors` capability bridge, opt-in sensor forwarding, generation-fenced `postMessage` diagnostics, `dispose()` teardown) |
 | `src/ui/file-tree.ts` & `src/ui/FileEditor.tsx` | `buildWorkspaceFileTree`, `inferUploadTargetPath`, `starterContentForPath`, & `FileEditor` (direct in-browser code editor with synced line-number gutter, Tab/Shift+Tab indent, Ctrl/Cmd+S save, dirty indicator, live SVG/image preview, single-file download, and atomic deletion via `DELETE_WORKSPACE_FILE`) |
+| `src/ui/program-host.ts`, `src/ui/wasi-worker.ts`, `src/ui/ProgramRunner.tsx`, & `src/protocol/program.ts` | `ProgramHost` (one user-launched WASI preview1 command per host in a hidden opaque-origin `<iframe sandbox="allow-scripts">` under `PROGRAM_FRAME_POLICY`; frame spawns one `data:` Worker and relays; host owns time limit and teardown), `wasiProgramWorker` (self-contained preview1 subset: args, environ, clocks, stdio, random, exit; no preopens; unknown calls return `ENOSYS` and are named), `ProgramRunner` (Inspector panel for `.wasm` files: Run, Stop, arguments, output, Download, Delete), `parseProgramFrameMessage`, `reduceProgramRun`, `PROGRAM_LIMITS` |
 | `src/ui/chat-timeline.ts` & `src/ui/ChatTimeline.tsx` | `projectChatRuns`, `projectRunTelemetry`, `projectSubagentRuns`, `extractHarnessRouting`, `formatToolTargetHint`, `firstToolRecord`, & `ChatTimeline` (chronological session-scoped turn projection with System-1/Tier-0 harness routing pills, specialist capsule badges, live 4-stage pipeline bar, token/duration metrics, delegated subagent cards, tool target hints, and pending user turn cards) |
 | `src/ui/WorkspaceBrowsers.tsx` | `WorkspaceBrowser` (modeless Files/Journal/Project browser opened beside Delete, with collapsible nested folder tree, inline `+ New File`, multi-file and drag-and-drop upload, searchable journal list, standalone HTML page export + full JSON project archive import/export, Escape/outside-click dismissal, and focus restoration) |
 | `src/ui/WorkbenchLayout.tsx` | `WorkbenchLayout` & `ResizablePaneDivider` (two-pane CSS-variable resizable shell with pane expansion, mobile stacking, keyboard resizing, pointer capture, and `blur`/`pagehide`/`visibilitychange` release) |
@@ -52,6 +53,22 @@ The Node application suites cover storage, inference, sessions, tools, previews,
 - `BrowserToolRegistry`: dispatches local workspace tools (`pure_read`, `idempotent_write`, `non_idempotent` with `requiresApproval`) or delegates to an optional fallback gateway adapter.
 - `OpenAICompatibleAdapter`: streams `/chat/completions` SSE responses with `AbortSignal`, serializes assistant `tool_calls`, and freezes per-run `ProviderModelConfig`.
 - `PreviewSandboxHost`: mounts generated HTML/JS inside an opaque-origin `<iframe sandbox="allow-scripts">`, validates `veles:preview` diagnostics from `origin === "null"` for the active generation, and detaches listeners/DOM on `dispose()`.
+- `READ_WORKSPACE_FILE_BYTES { path, expectedHash } -> fileBytes`: read-only Worker request (no lease); `WorkspaceKernelStore.readFileBytes(path, expectedSha256)` returns verified blob bytes or rejects with `ERR_FILE_NOT_FOUND` / `ERR_FILE_CHANGED`. Client: `VelesAppClient.readWorkspaceFileBytes`.
+- `ProgramHost`: `start({ bytes, args, env }) -> generation`, `kill()`, `dispose()`; events `started | output | exited | crashed | rejected | killed` validated by `parseProgramFrameMessage` for the active generation from `origin === "null"`.
+
+```text
+[Idle] --start[bytes <= maxProgramBytes] / create frame, arm timer--> [Loading]
+[Idle] --start[bytes > maxProgramBytes] / emit rejected--> [Idle]
+[Loading] --ready / post start(request, limits)--> [Loading]
+[Loading] --started--> [Running]
+[Loading|Running] --exited | crashed | rejected | killed(output_limit|memory_limit) / teardown--> [Idle]
+[Loading|Running] --timer / teardown, emit killed(timeout)--> [Idle]
+[Loading|Running] --kill() / teardown, emit killed(user)--> [Idle]
+[Loading|Running] --dispose() / teardown, no event--> [Disposed]
+
+@FLOW [RunProgram]:
+  ProgramRunner::run -> port::READ_WORKSPACE_FILE_BYTES => ProgramHost::start -> frame::ready => frame::Worker -> wasi::_start => output* => terminal
+```
 
 ## Persistence and authority invariants
 
@@ -64,6 +81,12 @@ The Node application suites cover storage, inference, sessions, tools, previews,
 - Commit `ToolIntentLogged` (`awaiting_tool`) and `ToolDispatched` (`executing_tool`) before invoking `ToolExecutionAdapter.executeTool` (`KERN-INV-01`).
 - Preview frames must include `allow-scripts` and strictly exclude `allow-same-origin`, `allow-top-navigation`, and `allow-popups-to-escape-sandbox` (`SEC-INV-01`).
 - Quota/denial cannot advance the committed head or report a successful save (`ERR_STORAGE_QUOTA_EXCEEDED`).
+- **PROG-INV-01 (ephemeral process):** A program run is UI-side state. It is never journaled, never restarted on reload, and writes nothing to the workspace. Enforcement: `src/ui/program-host.ts::ProgramHost`. Verification: `tests/program-runner.test.ts`, `tests/browser/programs.spec.ts`.
+- **PROG-INV-02 (program isolation):** Program frames satisfy `SEC-INV-01` and carry `PROGRAM_FRAME_POLICY` (`default-src 'none'`; adds only `'unsafe-inline'`, `'wasm-unsafe-eval'`, `worker-src data:`). Forbidden change: adding `connect-src`, `allow-same-origin`, or any host import outside `wasi_snapshot_preview1`. Failure consequence: uploaded code gains network or host-storage access. Verification: `tests/browser/programs.spec.ts` (frame and Worker requests denied; same requests succeed without the policy).
+- **PROG-INV-03 (host-owned stop):** Time limit and Stop destroy the frame from the host; they never depend on the frame or program cooperating. `workspace.run_script` remains a separate path with `WebAssembly` scrubbed; the runner is not a fallback for it (`DL-0005`, `DL-0011`).
+- **PROG-SCAR-01 (self-contained worker):** `wasiProgramWorker` is serialized with `toString()`. Forbidden change: referencing module-level values or imports from its body. Failure consequence: `ReferenceError` only inside the Worker, in dev and production builds alike. Verification: the empty-context case in `tests/program-runner.test.ts` (fails when a constant is hoisted to module scope).
+- **PROG-SCAR-02 (views per call):** The WASI host takes `DataView`/`Uint8Array` views of program memory inside each call. Forbidden change: caching a view across calls. Failure consequence: writes after `memory.grow()` are dropped or throw on a detached buffer. Verification: the memory-growth case in `tests/program-runner.test.ts` (fails when the view is cached).
+- **Opaque binaries:** `getFileSnapshot` projects `.wasm` files as a fixed notice string instead of decoded text; their bytes are read only through `readFileBytes`.
 
 ## Harness bounds and telemetry recovery
 
@@ -122,3 +145,5 @@ rtk proxy npm run test:browser
 ```
 
 The Node suite checks journal, session and context semantics. Offline Chromium cases exercise the worker, storage, rendered preview and provider wire format. Live OpenAI and TypeSafe cases use configured services. Conversation-derived read-freshness, console-error, and routing-cache regressions fail with their production fixes reverted and pass after reapplication. Earlier review regression evidence remains recorded in the design lore.
+
+Program runner: `tests/program-runner.test.ts` drives `wasiProgramWorker` with hand-assembled WASI modules (`tests/wasm-fixtures.ts`) and `ProgramHost` with a fake frame environment; `tests/browser/programs.spec.ts` uploads and runs programs in Chromium and probes `PROGRAM_FRAME_POLICY`. The self-containment and memory-growth cases each fail under a targeted mutation of `src/ui/wasi-worker.ts`. Limits of this evidence: Chrome only, and no committed fixture comes from a real compiler (a Rust `wasm32-wasip1` binary was run manually against the production build; see `DL-0011`).

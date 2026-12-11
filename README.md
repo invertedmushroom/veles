@@ -13,7 +13,7 @@ standalone [architecture walkthrough](docs/architecture.html).
 ```sh
 npm install        # React runtime + Vite/TypeScript/Playwright toolchain
 npm run dev        # 3-Pane Workbench UI on 127.0.0.1 (Vite dev server)
-npm test           # all nine Node suites, zero-dependency type-stripped run
+npm test           # all ten Node suites, zero-dependency type-stripped run
 ```
 
 `npm test` needs a Node release supporting `--experimental-strip-types`
@@ -29,6 +29,7 @@ from the committed env example (see Configuration).
 | Kernel & storage | Journal, blobs, leases, archives, `IndexedDbJournalBackend`, `OpfsBlobBackend` | `tests/kernel-storage.test.ts` |
 | Worker loop, sessions & inference | `AgentKernelRuntime`, 4-Layer `ContextBuilder`, `AgentManager`, `OpenAICompatibleAdapter` | `tests/kernel-runtime.test.ts` |
 | Browser tools & preview | `BrowserToolRegistry`, `RESOLVE_APPROVAL` resumption, `PreviewSandboxHost` & `compileMultiFileSrcdoc` (`SEC-INV-01`) | `tests/kernel-tools-preview.test.ts` |
+| Program runner | User-launched WASI preview1 `.wasm` programs in an isolated frame: `ProgramHost` (`src/ui/program-host.ts`), `wasiProgramWorker` (`src/ui/wasi-worker.ts`), `ProgramRunner` (`src/ui/ProgramRunner.tsx`); standard streams only, no file or network access | `tests/program-runner.test.ts`, `tests/browser/programs.spec.ts` |
 | Multimodal & subagents | `workspace.inspect_image` vision, `agent.delegate` delegation, gateway tool catalog | `tests/multimodal-subagent.test.ts` |
 | In-browser agent harness | Multi-tool batching, sha256 drift detection, specialist router, fenced preview | `tests/harness-slices.test.ts` |
 | Run control & projections | Durable journal projections, optimistic live commits, archive restore, Stop/cancellation | `tests/run-control.test.ts` |
@@ -36,9 +37,9 @@ from the committed env example (see Configuration).
 | Worker-to-UI bridge & 3-Pane Workbench | `KernelWorkerHost` (`src/kernel/worker-host.ts`), `bootBrowserKernelWorker` (`src/kernel/worker-entry.ts`), `VelesAppClient` (`src/ui/app-client.ts`), `VelesWorkbenchApp` (`src/ui/VelesWorkbenchApp.tsx`), `WorkbenchLayout` (`src/ui/WorkbenchLayout.tsx`) | `tests/worker-bridge-e2e.test.ts` plus the Chromium suites in `tests/browser/` |
 | Development harness | Instructions, routing, context retrieval, client adapters, skill eval preparation | `tests/test_*.py` static validation and regression suite |
 
-`npm test` runs all nine Node suites: 63 tests pass (verified in this session,
-~0.8 s). `npm run check` (strict `tsc -b`) passes. `npm run test:browser` runs
-the Chromium suites (`workbench`, `workbench-ui`, `boundaries`); live-provider
+`npm test` runs all ten Node suites: 133 tests pass (verified 2026-12-11,
+~2.6 s). `npm run check` (strict `tsc -b`) passes. `npm run test:browser` runs
+the Chromium suites in `tests/browser/`; live-provider
 cases skip when their keys are not configured (`tests/browser/workbench.spec.ts`).
 The [active plan](.context/plan.md) records the verified baseline and roadmap.
 

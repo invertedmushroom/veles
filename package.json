@@ -10,7 +10,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
     "preview:https": "npm run build && vite preview --host 0.0.0.0 --port 4173 --strictPort --mode device-https",
     "check": "tsc -b --pretty false",
-    "test": "node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-storage.test.ts tests/kernel-runtime.test.ts tests/kernel-tools-preview.test.ts tests/gateway.test.ts tests/worker-bridge-e2e.test.ts tests/multimodal-subagent.test.ts tests/harness-slices.test.ts tests/run-control.test.ts",
+    "test": "node --experimental-strip-types --test tests/protocol.test.ts tests/kernel-storage.test.ts tests/kernel-runtime.test.ts tests/kernel-tools-preview.test.ts tests/gateway.test.ts tests/worker-bridge-e2e.test.ts tests/multimodal-subagent.test.ts tests/harness-slices.test.ts tests/run-control.test.ts tests/program-runner.test.ts",
     "test:browser": "playwright test",
     "eval:recall": "node --experimental-strip-types tests/live/history-recall.ts",
     "eval:board": "node --experimental-strip-types tests/live/board-repair.ts"

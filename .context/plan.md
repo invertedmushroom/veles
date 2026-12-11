@@ -74,3 +74,64 @@ completion only after the corresponding check executes successfully.
 - Keep `src/protocol/`, `src/kernel/`, and `src/inference/` seams until a second consumer justifies more packages.
 - Preserve distinct `ToolIntentLogged` and `ToolDispatched` records for crash recovery.
 - Archive handling uses Web-standard Base64 and Crypto; `IndexedDbJournalBackend` and `OpfsBlobBackend` are verified both against injected browser API contracts in Node (`tests/kernel-storage.test.ts`) and in real Chromium (`tests/browser/workbench.spec.ts`).
+
+## Program runner and desktop shell
+
+**Goal:** The workbench becomes a window manager. Chat, Files, Journal, Preview, generated workspace apps, and uploaded programs are apps in windows. A user uploads a `.wasm` file and runs it like an executable.
+
+### Implemented (2026-12-11, branch `wasi-runner`, uncommitted)
+
+Slices 1 and 2 are done: the byte-read request on the Worker port, and a user-launched WASI preview1 runner in the Inspector. Contract and invariants: `subsystems/browser-kernel.md` (`PROG-INV-01..03`, `PROG-SCAR-01..02`). Decision record: `DL-0011`.
+
+- Verification: `npm run check` passes; `npm test` 133/133 (17 new); `npm run test:browser` 25/25 (4 new, `tests/browser/programs.spec.ts`).
+- Production build: the 4 program cases and a Rust `wasm32-wasip1` binary (91 KiB; arguments, exit code 5, panic, 8 MiB allocation, 1 MiB output limit, stop of an infinite loop in about 120 ms) passed against `vite preview`.
+- The Rust binary imports 14 preview1 functions; all are implemented. Unimplemented calls return `ENOSYS` and are named in the result.
+
+Provisional limits (`PROGRAM_LIMITS`, not yet reviewed): 32 MiB program, 30 s run, 1 MiB output, 256 MiB memory.
+
+Known limits of this slice:
+
+- No file access and no keyboard input: `fd_read` on stdin returns end of file, and every path lookup fails.
+- The memory limit is checked at start and on host calls only. A program that grows memory without calling the host is stopped by the time limit instead.
+- Output sent in the last few milliseconds before a long silent computation can stay buffered until the next write or exit.
+- Selecting another file ends a running program (its panel unmounts).
+- A failed byte read also sets the client's global `lastError`.
+- Verified in Chrome 158 only. Firefox, Safari, and mobile are untested.
+
+### Decisions
+
+| ID | Decision | Status |
+| :--- | :--- | :--- |
+| D1 | Runner inside the current Inspector before the window manager | Done |
+| D2 | In-house preview1 subset, no third-party package | Done (`DL-0011`) |
+| D3 | No stdin in the first slice; JSPI later, with an "unsupported browser" result | First part done; JSPI open |
+| D4 | File access: read-only snapshot with writes staged until exit | Open (recommended) |
+| D5 | Programs are user-launched only; no agent tool | Done (`DL-0011`) |
+| D6 | Limit values | Provisional; needs review |
+| D7 | `web.fetch_url` direct mode: an explicit, user-enabled setting for browser-direct fetching of cross-origin-readable URLs | Accepted by the user 2026-12-11; not implemented. Changes `DL-0005` and the proxy cases in `tests/browser/boundaries.spec.ts` |
+
+### Next slices (each ends in a check)
+
+3. File snapshot and staged writes, blocked for an observer tab and on a hash mismatch (D4).
+4. Window manager with chat, files, preview, and programs as windows; mobile keeps the current layout.
+5. Terminal with stdin through JSPI.
+6. Emscripten and wasm-bindgen apps through the preview frame with binary assets.
+
+Separate from the runner:
+
+- `web.search` reports the real failure reason. Today every failure, including a provider without `web_search_preview`, becomes the generic offline text. The Pages build defaults to `veles-demo`, which cannot search.
+- D7 direct fetch.
+
+### Browser evidence for later slices (throwaway probe, Chrome 158, `http://127.0.0.1`, 2026-12-10)
+
+Inside `<iframe sandbox="allow-scripts" srcdoc>` (origin `null`):
+
+- JSPI was present: a wasm call awaited an async host import (`WebAssembly.Suspending` + `WebAssembly.promising`) without `SharedArrayBuffer`. Relevant to slice 5.
+- With COOP and COEP on the page and `allow="cross-origin-isolated"` on the frame, the frame was isolated and a `blob:` Worker had `SharedArrayBuffer`; a `data:` Worker did not. GitHub Pages cannot set these headers.
+- Under the program frame policy a `blob:` Worker is blocked; only the `data:` Worker loads.
+
+### Open risks
+
+- A program that exhausts memory may take the kernel Worker with it. Committed state is durable; an active run would be interrupted. Untested.
+- Floating windows suit desktop screens; the current layout has mobile navigation that slice 4 must keep or replace.
+- An opaque-origin frame cannot use OPFS, so every file a program sees must come from the host. Synchronous WASI file calls then need a snapshot, JSPI, or `SharedArrayBuffer`.

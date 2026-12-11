@@ -544,6 +544,20 @@ export class VelesAppClient {
     return this.requestWorkspaceSnapshot({ type: "RESTORE_FILE_VERSION", workspaceId: this.snapshot?.workspaceId, path, version, expectedHash });
   }
 
+  /** Reads the committed bytes of `path`; rejects when the file no longer has `expectedHash`. */
+  public async readWorkspaceFileBytes(path: string, expectedHash: string): Promise<Uint8Array> {
+    const response = await this.sendRequest({
+      type: "READ_WORKSPACE_FILE_BYTES",
+      workspaceId: this.snapshot?.workspaceId,
+      path,
+      expectedHash,
+    });
+    if (!(response.fileBytes instanceof Uint8Array)) {
+      throw new Error("ERR_MISSING_FILE_BYTES_IN_WORKER_RESPONSE");
+    }
+    return response.fileBytes;
+  }
+
   public async deleteWorkspaceFile(
     path: string,
     expectedHash?: string,

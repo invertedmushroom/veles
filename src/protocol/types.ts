@@ -358,6 +358,12 @@ export type UiToWorkerRequestPayload =
       readonly expectedHash?: Sha256Hex;
     }
   | {
+      readonly type: "READ_WORKSPACE_FILE_BYTES";
+      readonly workspaceId?: WorkspaceId;
+      readonly path: string;
+      readonly expectedHash: Sha256Hex;
+    }
+  | {
       readonly type: "RESTORE_FILE_VERSION";
       readonly workspaceId?: WorkspaceId;
       readonly path: string;
@@ -405,6 +411,7 @@ export type WorkerToUiMessage =
       readonly ok: boolean;
       readonly snapshot?: WorkspaceStateSnapshot;
       readonly bundle?: unknown;
+      readonly fileBytes?: Uint8Array;
       readonly recoveryDecision?: {
         readonly nextState: RunState;
         readonly interruptReason?: InterruptReason;

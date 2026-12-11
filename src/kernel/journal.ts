@@ -36,11 +36,20 @@ const BINARY_MIME_BY_EXT: Readonly<Record<string, string>> = {
   ".woff": "font/woff",
 };
 
-function inferBinaryMimeType(relPath: string): string | null {
+// Binary files with no text or data-URL projection: snapshots carry this notice
+// instead of megabytes of mis-decoded bytes. Consumers read them as bytes.
+const OPAQUE_BINARY_NOTICE_BY_EXT: Readonly<Record<string, string>> = {
+  ".wasm": "WebAssembly module (binary). Its bytes are not shown as text.",
+};
+
+function fileExtension(relPath: string): string {
   const lower = relPath.toLowerCase();
   const dotIdx = lower.lastIndexOf(".");
-  if (dotIdx < 0) return null;
-  return BINARY_MIME_BY_EXT[lower.slice(dotIdx)] ?? null;
+  return dotIdx < 0 ? "" : lower.slice(dotIdx);
+}
+
+function inferBinaryMimeType(relPath: string): string | null {
+  return BINARY_MIME_BY_EXT[fileExtension(relPath)] ?? null;
 }
 
 function normalizeSafeWorkspacePath(rawPath: string): string {
@@ -958,11 +967,17 @@ export class WorkspaceKernelStore {
     return this.blobStore.getBytesVerified(hash);
   }
 
-  public async readFileBytes(relPath: string): Promise<Uint8Array> {
+  public async readFileBytes(
+    relPath: string,
+    expectedSha256?: Sha256Hex,
+  ): Promise<Uint8Array> {
     const tree = await this.journalBackend.getFileTree(this.activeWorkspaceId);
     const hash = tree[relPath];
     if (!hash) {
       throw new Error(`ERR_FILE_NOT_FOUND: ${relPath}`);
+    }
+    if (expectedSha256 !== undefined && hash !== expectedSha256) {
+      throw new Error(`ERR_FILE_CHANGED: ${relPath} no longer matches the requested manifest`);
     }
     return this.blobStore.getBytesVerified(hash);
   }
@@ -998,6 +1013,8 @@ export class WorkspaceKernelStore {
   }
 
   private async readDisplayContent(relPath: string, hash: Sha256Hex): Promise<string> {
+    const notice = OPAQUE_BINARY_NOTICE_BY_EXT[fileExtension(relPath)];
+    if (notice) return notice;
     const mime = inferBinaryMimeType(relPath);
     if (!mime) {
       return this.blobStore.getTextVerified(hash);

@@ -498,7 +498,24 @@ export class KernelWorkerHost {
       }
       return this.okSnapshotResponse(requestId);
     }
-    throw new Error("ERR_UNKNOWN_UI_REQUEST");
+    return this.dispatchFileReadRequest(requestId, req, slot);
+  }
+
+  private async dispatchFileReadRequest(
+    requestId: string,
+    req: UiToWorkerRequestPayload,
+    slot: WorkspaceRuntimeSlot,
+  ): Promise<WorkerToUiMessage> {
+    if (req.type !== "READ_WORKSPACE_FILE_BYTES") {
+      throw new Error("ERR_UNKNOWN_UI_REQUEST");
+    }
+    return {
+      channel: "veles:worker-port",
+      kind: "RESPONSE",
+      requestId,
+      ok: true,
+      fileBytes: await slot.store.readFileBytes(req.path, req.expectedHash),
+    };
   }
 
   private async handleSwitchWorkspaceRequest(

@@ -807,6 +807,43 @@ button.harness-pill:hover:not(:disabled) {
   font-size: 11px;
 }
 
+.program-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  font-size: 11px;
+  color: #a6bdb5;
+}
+
+.program-controls input {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.program-status {
+  padding: 0 10px 8px;
+  font-size: 11px;
+  color: #a6bdb5;
+}
+
+.program-status[data-status="crashed"],
+.program-status[data-status="rejected"] {
+  color: #f7b4b8;
+}
+
+.program-output {
+  flex: 1;
+  min-height: 160px;
+  margin: 0 10px 10px;
+}
+
+.program-stderr {
+  color: #f0c98a;
+}
+
 .editor-media-preview {
   padding: 12px;
   background: #0d171f;

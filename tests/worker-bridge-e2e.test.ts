@@ -741,6 +741,40 @@ describe("SYS-UI & SYS-KERNEL Worker MessagePort Bridge, Release Journey, & All 
     }
   });
 
+  it("returns committed file bytes over the port and keeps binary programs out of the text snapshot", async () => {
+    const ch = new MessageChannel();
+    const host = await bootBrowserKernelWorker(ch.port1, "ws-program-bytes");
+    const client = new VelesAppClient(ch.port2);
+    try {
+      await client.initWorkspace("Programs");
+      // Not valid UTF-8: a text projection would replace bytes and change the length.
+      const program = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0xff, 0xfe, 0x80, 0xc3]);
+      const uploaded = await client.uploadWorkspaceFile("tool.wasm", program);
+      const hash = uploaded.fileHashes["tool.wasm"]!;
+
+      assert.deepEqual(await client.readWorkspaceFileBytes("tool.wasm", hash), program);
+      assert.match(uploaded.files["tool.wasm"]!, /^WebAssembly module \(binary\)/);
+      assert.equal(uploaded.files["tool.wasm"]!.includes("\ufffd"), false);
+
+      const replaced = await client.uploadWorkspaceFile("tool.wasm", new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x02]), hash);
+      await assert.rejects(client.readWorkspaceFileBytes("tool.wasm", hash), /ERR_FILE_CHANGED/);
+      await assert.rejects(client.readWorkspaceFileBytes("missing.wasm", hash), /ERR_FILE_NOT_FOUND/);
+      assert.equal((await client.refreshSnapshot()).headSeq, replaced.headSeq);
+
+      const text = await client.uploadWorkspaceFile("notes.txt", "plain text", null);
+      assert.deepEqual(
+        await client.readWorkspaceFileBytes("notes.txt", text.fileHashes["notes.txt"]!),
+        new TextEncoder().encode("plain text"),
+      );
+      assert.equal(text.files["notes.txt"], "plain text");
+    } finally {
+      client.dispose();
+      host.dispose();
+      ch.port1.close();
+      ch.port2.close();
+    }
+  });
+
   it("re-acquires per-workspace lock lease on switchWorkspace and transitions to ReadOnly_Observer if target workspace is locked", async () => {
     const locks = new InMemoryLockProvider();
     const tab1Lease = await locks.acquireWorkspaceLease("ws-alpha", "tab-1");

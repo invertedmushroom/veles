@@ -39,6 +39,8 @@ import {
   type SandboxIframeLike,
 } from "./preview-sandbox.ts";
 import { FileEditor } from "./FileEditor.tsx";
+import { ProgramRunner } from "./ProgramRunner.tsx";
+import { isProgramPath } from "../protocol/program.ts";
 import { ChatComposer } from "./ChatComposer.tsx";
 import type { ChatAttachment } from "../protocol/chat-attachments.ts";
 import { fileVersions } from "../protocol/file-versions.ts";
@@ -1014,6 +1016,7 @@ function RightArtifactAndPreviewPane({
   onSaveFile,
   onDeleteFile,
   onDownloadFile,
+  onReadFileBytes,
   onExportPage,
   onMountPreviewNow,
   onToggleSensors,
@@ -1046,6 +1049,7 @@ function RightArtifactAndPreviewPane({
   readonly onSaveFile: (path: string, content: string, expectedHash: string) => Promise<void>;
   readonly onDeleteFile: (path: string) => Promise<boolean>;
   readonly onDownloadFile: (path: string, content: string) => void;
+  readonly onReadFileBytes: (path: string, expectedHash: string) => Promise<Uint8Array>;
   readonly onExportPage: () => void;
   readonly onMountPreviewNow: () => void;
   readonly onToggleSensors: (enabled: boolean) => void;
@@ -1094,7 +1098,7 @@ function RightArtifactAndPreviewPane({
             </div>
           </section>}
             <FileEditor
-              hidden={Boolean(selectedRecord)}
+              hidden={Boolean(selectedRecord) || isProgramPath(activeFilePath)}
               workspaceId={workspaceId}
               versions={versions}
               onRestore={onRestoreFile}
@@ -1106,6 +1110,17 @@ function RightArtifactAndPreviewPane({
               onDelete={onDeleteFile}
               onDownload={onDownloadFile}
             />
+          {isProgramPath(activeFilePath) && (
+            <ProgramRunner
+              key={JSON.stringify([workspaceId, activeFilePath])}
+              hidden={Boolean(selectedRecord)}
+              filePath={activeFilePath}
+              fileHash={activeFileHash}
+              isObserver={isObserver}
+              onReadBytes={onReadFileBytes}
+              onDelete={onDeleteFile}
+            />
+          )}
           {selectedRecord && (
             <div className="section-box">
               <div className="section-title">
@@ -1747,6 +1762,7 @@ export function VelesWorkbenchApp({ client }: { readonly client: VelesAppClient 
           onSaveFile={handleSaveFile}
           onDeleteFile={handleDeleteFile}
           onDownloadFile={handleDownloadFile}
+          onReadFileBytes={(path, expectedHash) => client.readWorkspaceFileBytes(path, expectedHash)}
           onExportPage={() => handleExportStandalonePage()}
           onMountPreviewNow={() => mountPreviewNow()}
           onToggleSensors={(enabled) => {

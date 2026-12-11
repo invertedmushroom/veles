@@ -118,5 +118,17 @@
     "canonical_evidence": "tests/harness-slices.test.ts",
     "decision_status": "accepted",
     "verification_status": "Fresh-import undo, unavailable history, cross-workspace ownership, legacy observations, conversation-only deletion, and unsafe historical path regressions pass. The unsafe-path regression fails when its publication guard is reverted."
+  },
+  {
+    "lore_id": "DL-0011",
+    "subsystem": "SYS-UI / SYS-KERNEL / SYS-PROTO",
+    "quality_tradeoff": "Isolation and host-controlled termination of uploaded programs vs. program capability (files, input, network, threads)",
+    "context": "Users upload .wasm files to run like executables. workspace.run_script scrubs WebAssembly, stops at 5 s, and needs a dev-server Worker, so it cannot host them. GitHub Pages cannot set response headers, so cross-origin isolation is unavailable there.",
+    "chosen_decision": "Run only WASI preview1 commands, launched by the user, in a hidden opaque-origin frame with a no-network policy and one data: Worker. Provide an in-house preview1 subset with standard streams only. The host owns the time limit and stop by destroying the frame. Enforce provisional size, time, output, and memory limits. A process is ephemeral UI state that writes nothing to the workspace.",
+    "rejected_alternative": "Reuse or loosen the run_script Worker, run a Worker on the app origin, add a third-party WASI package, expose an agent-callable run tool, rely on frame-owned timers or cooperative stop, or require SharedArrayBuffer with COOP/COEP for blocking input.",
+    "failure_if_violated": "Uploaded code reaches workspace storage or the network, an unresponsive program cannot be stopped, or program output enters model context as untrusted text.",
+    "canonical_evidence": "tests/program-runner.test.ts; tests/browser/programs.spec.ts; tests/worker-bridge-e2e.test.ts",
+    "decision_status": "accepted",
+    "verification_status": "16 Node and 4 Chromium cases pass. Worker self-containment and per-call memory views each fail under a targeted mutation. A Rust wasm32-wasip1 binary ran in the production build: arguments, exit code, panic, 8 MiB growth, output limit, and stop of an infinite loop. The memory limit is observed only at host calls. Chrome 158 only."
   }
 ]
